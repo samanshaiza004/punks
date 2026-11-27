@@ -197,6 +197,7 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 	}
 	regions := [?]struct {key: string, kind: alicorn.Node_Kind}{
 		{"results-surface", .Container}, {"audition-deck", .Container},
+		{"audition-deck-highlight", .Container},
 		{"audition-track-info", .Container}, {"waveform-timeline", .Grid},
 		{"audition-status-indicator", .Container},
 		{"waveform-footer", .Grid}, {"audition-transport", .Container},
@@ -251,6 +252,11 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 							scenario.width, scenario.height, scenario.scale, original[index], bounds))
 				}
 			}
+			deck := layout_test_bounds(t, &rt, "audition-deck", .Container)
+			deck_highlight := layout_test_bounds(t, &rt, "audition-deck-highlight", .Container)
+			testing.expect(t, layout_test_same_bounds(deck_highlight,
+				alicorn.Rect{deck.x+12, deck.y+1, deck.w-24, 2}),
+				"the positioned deck highlight should stay inside top padding without changing the deck layout")
 			footer, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-footer"), .Grid)
 			for child, index in rt.nodes[footer].children {
 				node := rt.nodes[child]

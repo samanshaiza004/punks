@@ -681,6 +681,25 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 		material=app.materials.mounted,
 		physical_height=1.5,
 	) {
+		// The playback deck gets a restrained illuminated top edge as an
+		// ordinary positioned surface. It stays inside the panel's top padding,
+		// so it doesn't change the track, waveform, transport, or volume layout.
+		deck_highlight_color := alicorn.style_color(ctx, .Accent)
+		deck_highlight_color.a *= 0.34
+		deck_highlight := alicorn.surface_begin(
+			ctx,
+			alicorn.surface_core_color_role(.Accent),
+			key=alicorn.key_string("audition-deck-highlight"),
+			style=ui.layout_style(.Row, width=-1, height=2),
+			shape=alicorn.Surface_Shape{kind=.Rounded_Rectangle, corner_radius=1},
+			fill=deck_highlight_color,
+			label="audition-deck-highlight",
+		)
+		alicorn.surface_end(ctx)
+		if deck_highlight != 0 {
+			_ = alicorn.position_child(ctx, deck_highlight,
+				alicorn.positioned(0, -11, clip=true))
+		}
 		if ui.row(ctx, key="audition-track-info", height=layout.header, gap=10, align=.Center, clip=true, label="audition-track-info") {
 			name := app.state.selected.name
 			source := app.state.selected.path
