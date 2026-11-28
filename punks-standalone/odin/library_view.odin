@@ -698,7 +698,7 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 		alicorn.surface_end(ctx)
 		if deck_highlight != 0 {
 			_ = alicorn.position_child(ctx, deck_highlight,
-				alicorn.positioned(0, -11, clip=true))
+				alicorn.positioned(0, -11, width_mode=.Fill_Available, clip=true))
 		}
 		if ui.row(ctx, key="audition-track-info", height=layout.header, gap=10, align=.Center, clip=true, label="audition-track-info") {
 			name := app.state.selected.name
