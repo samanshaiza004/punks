@@ -90,6 +90,14 @@ audition_play_pause_button :: proc(
 			key=alicorn.key_string("audition-play-face"), style=full_style,
 			shape=alicorn.surface_shape_circle(), fill=alicorn.style_color(ctx, .Subtle_Surface),
 			label="playback control face")
+		// Variant C: a private multi-stop radial highlight on the existing face.
+		play_gradient := alicorn.issue248_radial_gradient{
+			center={0.32, 0.24}, radii={0.68, 0.68}, count=3,
+		}
+		play_gradient.stops[0] = {position=0.0, color=ui.rgb(0x76988A)}
+		play_gradient.stops[1] = {position=0.38, color=ui.rgb(0x43534D)}
+		play_gradient.stops[2] = {position=1.0, color=alicorn.style_color(ctx, .Subtle_Surface)}
+		_ = alicorn.issue248_surface_radial_gradient_set(ctx.runtime, face, play_gradient)
 		_ = alicorn.visual_part_attach(ctx, face, id, alicorn.visual_part_core(.Surface))
 		alicorn.surface_end(ctx)
 		_ = alicorn.grid_cell(ctx, face, 0, 0)
@@ -687,9 +695,25 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 		radius=5,
 		stroke=ui.border(1, alicorn.style_color(ctx, .Border)),
 		label="Audition",
-		material=app.materials.mounted,
-		physical_height=1.5,
+		material=alicorn.MATERIAL_FLAT,
 	) {
+		// Variant C replaces the baseline bevel with a private, owner-relative
+		// three-stop surface gradient and one independently tuned soft shadow.
+		deck_owner := alicorn.current_node_parent(ctx)
+		deck_gradient := alicorn.Issue248_Linear_Gradient{
+			kind=.Linear, axis=.Vertical, count=3,
+		}
+		deck_gradient.stops[0] = {position=0.0, color=ui.rgb(0x283335)}
+		deck_gradient.stops[1] = {position=0.52, color=ui.rgb(0x20292B)}
+		deck_gradient.stops[2] = {position=1.0, color=ui.rgb(0x171E20)}
+		_ = alicorn.issue248_surface_gradient_set(ctx.runtime, deck_owner, deck_gradient)
+		deck_shadow := alicorn.Issue248_Surface_Effect_Stack{count=1}
+		deck_shadow.layers[0] = alicorn.Issue248_Surface_Effect_Layer{
+			kind=.Outer_Shadow,
+			color=ui.Color{0.015, 0.024, 0.026, 0.46},
+			offset={0, 2}, softness=6, strength=0.56,
+		}
+		_ = alicorn.issue248_surface_effect_stack_set(ctx.runtime, deck_owner, deck_shadow)
 		if ui.row(ctx, key="audition-track-info", height=layout.header, gap=10, align=.Center, clip=true, label="audition-track-info") {
 			name := app.state.selected.name
 			source := app.state.selected.path
