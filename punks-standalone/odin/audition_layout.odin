@@ -30,11 +30,13 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 			max(metrics.slider.minimum_hit_height, 20*scale+2*metrics.slider.content_padding_y))),
 		gap=6,
 	}
+	spacing_reserve := f32(24)
 	if layout.compact {
-		layout.waveform = 72
-		layout.gap = 5
+		layout.waveform = 64
+		layout.gap = 4
+		spacing_reserve = 16
 	}
-	layout.height = layout.header+layout.waveform+layout.footer+layout.transport+layout.volume+24+4*layout.gap
+	layout.height = layout.header+layout.waveform+layout.footer+layout.transport+layout.volume+spacing_reserve+4*layout.gap
 	return layout
 }
 

@@ -3,4 +3,4 @@
 	url = https://github.com/samanshaiza004/caliber.git
 [submodule "vendor/alicorn"]
 	path = vendor/alicorn
-	url = https://github.com/samanshaiza004/alicorn.git
+	url = https://github.com/Carnival-Science/Alicorn.git

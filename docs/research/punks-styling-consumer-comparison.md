@@ -21,11 +21,15 @@ Recommendations:
 | B — public APIs | `5c2a034` | Graphite/mint redesign, typed tokens and roles, revised control recipes, and an independent selection rail using public visual parts. |
 | C — private effects | `c9d93ac` | Variant B plus a three-stop radial play-face highlight, three-stop deck gradient, and one outer shadow through private #248 research hooks. |
 
-Native capture bundles reviewed:
+Current `main` also preserves the later deck highlight from `fc3ce81` and its
+width correction in `5303921`. Those changes were not present in the A/B/C
+capture or timing samples above; the merged `main` tree combines them with C's
+private effects experiment.
 
-- A: `/Users/keina/.codex/worktrees/punks-effects-consumer/punks/target/debug/punks-package-current/Punks.app`
-- B: `/Users/keina/.codex/worktrees/punks-effects-consumer/punks/target/debug/punks-package-public-refresh/Punks.app`
-- C: `/Users/keina/.codex/worktrees/punks-effects-private/punks/target/debug/punks-package-effects/Punks.app`
+The three native app bundles were built under ignored `target/debug` directories
+in the experiment worktrees. Neither the bundles nor the screenshots are
+committed. The visual observations below are from the local Metal review; this
+repository contains the source revisions and measurements, not image artifacts.
 
 The A→B authoring diff touches four Odin files (+165/−37 lines, including comments and scaffolding). B→C adds 27 lines and removes 3 in the deck/play-face description. C is therefore a small visual treatment layered on the public-API redesign; it does not replace or reorganize the application.
 
@@ -35,7 +39,9 @@ Five complete fresh-process runs were collected for each variant. One initial A 
 
 ## Visual comparison
 
-Native screenshots were captured and reviewed for A, B, and C.
+Native screenshots were captured and reviewed locally for A, B, and C, but were
+not archived with the experiment. The observations below are therefore recorded
+results rather than independently viewable screenshot evidence.
 
 - **A** retains Punks' existing dark control surfaces and warm status accents.
 - **B** gives the library and audition deck a more coherent graphite/mint hierarchy. The selected row has a narrow mint rail while the original row remains the selection and input owner.
@@ -105,10 +111,12 @@ Do not add an effect graph, a stylesheet, arbitrary shader authoring, or a gener
 
 ## Reproduction notes
 
-Source variants are available in local worktrees:
+Measured source variants are preserved in repository history:
 
-- A: `/Users/keina/.codex/worktrees/punks-effects-private/punks` at `0296473` when checked out.
-- B: `/Users/keina/.codex/worktrees/punks-effects-consumer/punks` at `5c2a034`.
-- C: this worktree at `c9d93ac`.
+- A: baseline `0296473`.
+- B: public styling redesign `5c2a034`.
+- C: private effects variant `c9d93ac`.
 
-The completed smoke logs are under `/private/tmp/punks-metrics-{A,B,C}-*.log`. One incomplete A attempt is retained separately in that directory and excluded from the five-run measurements. No diagnostic instrumentation is present in the committed source.
+The raw five-run samples are included in `punks-styling-consumer-samples.csv`.
+One incomplete A attempt was excluded from those samples. Temporary smoke logs
+and diagnostic instrumentation were not committed.

@@ -685,11 +685,12 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 
 render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 	layout := audition_layout(app, ctx)
+	deck_inset := punks_style_length(ctx, app.style_roles.deck_inset, 12)
 	if ui.panel(
 		ctx,
 		key=alicorn.key_string("audition-deck"),
 		sizing=ui.sizing(height=ui.logical(layout.height)),
-		padding=punks_style_length(ctx, app.style_roles.deck_inset, 12),
+		padding=deck_inset,
 		gap=layout.gap,
 		clip=true,
 		radius=5,
@@ -714,6 +715,24 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 			offset={0, 2}, softness=6, strength=0.56,
 		}
 		_ = alicorn.issue248_surface_effect_stack_set(ctx.runtime, deck_owner, deck_shadow)
+		// Preserve main's restrained accent line as positioned decoration. It
+		// stays inside the panel's top padding and doesn't alter the deck layout.
+		deck_highlight_color := alicorn.style_color(ctx, .Accent)
+		deck_highlight_color.a *= 0.34
+		deck_highlight := alicorn.surface_begin(
+			ctx,
+			alicorn.surface_core_color_role(.Accent),
+			key=alicorn.key_string("audition-deck-highlight"),
+			style=ui.layout_style(.Row, width=-1, height=2),
+			shape=alicorn.Surface_Shape{kind=.Rounded_Rectangle, corner_radius=1},
+			fill=deck_highlight_color,
+			label="audition-deck-highlight",
+		)
+		alicorn.surface_end(ctx)
+		if deck_highlight != 0 {
+			_ = alicorn.position_child(ctx, deck_highlight,
+				alicorn.positioned(0, 1-deck_inset, width_mode=.Fill_Available, clip=true))
+		}
 		if ui.row(ctx, key="audition-track-info", height=layout.header, gap=10, align=.Center, clip=true, label="audition-track-info") {
 			name := app.state.selected.name
 			source := app.state.selected.path

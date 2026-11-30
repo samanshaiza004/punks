@@ -74,7 +74,10 @@ test_workspace_geometry_survives_resize :: proc(t: ^testing.T) {
 		deck := layout_test_bounds(t, &rt, "audition-deck", .Container)
 		workspace := layout_test_bounds(t, &rt, "punks-workspace", .Container)
 		list := layout_test_bounds(t, &rt, "audio-results", .Scroll_Region)
-		testing.expect(t, header.y == 10 && header.h == 42,
+		workspace_inset, has_workspace_inset := alicorn.style_extension_length(&rt, app.theme, app.style_roles.workspace_inset)
+		expected_header_y := f32(10)
+		if has_workspace_inset { expected_header_y = workspace_inset.logical_units }
+		testing.expect(t, abs(header.y-expected_header_y) <= 0.02 && abs(header.h-42) <= 0.02,
 			"the header must stay at the top, without an empty expanding sibling")
 		testing.expect(t, workspace.x == 0 && workspace.y == 0 &&
 			workspace.w == f32(size[0]) && workspace.h == f32(size[1]),
@@ -197,6 +200,7 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 	}
 	regions := [?]struct {key: string, kind: alicorn.Node_Kind}{
 		{"results-surface", .Container}, {"audition-deck", .Container},
+		{"audition-deck-highlight", .Container},
 		{"audition-track-info", .Container}, {"waveform-timeline", .Grid},
 		{"audition-status-indicator", .Container},
 		{"waveform-footer", .Grid}, {"audition-transport", .Container},
@@ -251,6 +255,14 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 							scenario.width, scenario.height, scenario.scale, original[index], bounds))
 				}
 			}
+			deck := layout_test_bounds(t, &rt, "audition-deck", .Container)
+			deck_highlight := layout_test_bounds(t, &rt, "audition-deck-highlight", .Container)
+			deck_inset, has_deck_inset := alicorn.style_extension_length(&rt, app.theme, app.style_roles.deck_inset)
+			expected_deck_inset := f32(12)
+			if has_deck_inset { expected_deck_inset = deck_inset.logical_units }
+			testing.expect(t, layout_test_same_bounds(deck_highlight,
+				alicorn.Rect{deck.x+expected_deck_inset, deck.y+1, deck.w-2*expected_deck_inset, 2}),
+				"the positioned deck highlight should stay inside top padding without changing the deck layout")
 			footer, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-footer"), .Grid)
 			for child, index in rt.nodes[footer].children {
 				node := rt.nodes[child]
