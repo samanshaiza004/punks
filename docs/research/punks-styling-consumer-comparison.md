@@ -21,6 +21,12 @@ Recommendations:
 | B — public APIs | `5c2a034` | Graphite/mint redesign, typed tokens and roles, revised control recipes, and an independent selection rail using public visual parts. |
 | C — private effects | `c9d93ac` | Variant B plus a three-stop radial play-face highlight, three-stop deck gradient, and one outer shadow through private #248 research hooks. |
 
+Native capture bundles reviewed:
+
+- A: `/Users/keina/.codex/worktrees/punks-effects-consumer/punks/target/debug/punks-package-current/Punks.app`
+- B: `/Users/keina/.codex/worktrees/punks-effects-consumer/punks/target/debug/punks-package-public-refresh/Punks.app`
+- C: `/Users/keina/.codex/worktrees/punks-effects-private/punks/target/debug/punks-package-effects/Punks.app`
+
 The A→B authoring diff touches four Odin files (+165/−37 lines, including comments and scaffolding). B→C adds 27 lines and removes 3 in the deck/play-face description. C is therefore a small visual treatment layered on the public-API redesign; it does not replace or reorganize the application.
 
 All measured builds used the same local Alicorn checkout at `3da0591` (the merged #256 renderer), SDL 3.4.20, and the same Caliber checkout. The variants ran natively on an Apple M1 MacBook Air using SDL_GPU Metal. Each smoke run opened the same one-file `tone.wav` fixture with audio output disabled, selected it, searched for its name, and reached the harness's settled-idle completion condition.
