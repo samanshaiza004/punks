@@ -21,6 +21,8 @@ Recommendations:
 | B — public APIs | `5c2a034` | Graphite/mint redesign, typed tokens and roles, revised control recipes, and an independent selection rail using public visual parts. |
 | C — private effects | `c9d93ac` | Variant B plus a three-stop radial play-face highlight, three-stop deck gradient, and one outer shadow through private #248 research hooks. |
 
+The A→B authoring diff touches four Odin files (+165/−37 lines, including comments and scaffolding). B→C adds 27 lines and removes 3 in the deck/play-face description. C is therefore a small visual treatment layered on the public-API redesign; it does not replace or reorganize the application.
+
 All measured builds used the same local Alicorn checkout at `3da0591` (the merged #256 renderer), SDL 3.4.20, and the same Caliber checkout. The variants ran natively on an Apple M1 MacBook Air using SDL_GPU Metal. Each smoke run opened the same one-file `tone.wav` fixture with audio output disabled, selected it, searched for its name, and reached the harness's settled-idle completion condition.
 
 Five complete fresh-process runs were collected for each variant. One initial A run did not reach the smoke completion condition and was discarded; five completed A runs were then collected. B and C completed all five runs. Temporary diagnostics were removed from source after collection.
