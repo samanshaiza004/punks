@@ -183,8 +183,9 @@ punks_entry_button :: proc(
 	selected: bool,
 	columns: bool,
 	row_height: f32,
+	roles: Punks_Style_Roles,
 ) -> bool {
-	style := ui.layout_style(.Row, width=-1, height=row_height, padding=6, gap=10, align=.Center, clip=true)
+	style := ui.layout_style(.Row, width=-1, height=row_height, padding=6, gap=9, align=.Center, clip=true)
 	id, activated := alicorn.button_begin(
 		ctx,
 		"",
@@ -206,25 +207,33 @@ punks_entry_button :: proc(
 	if item.directory {
 		icon_id = .Folder_Closed
 	}
-	_ = ui.icon(ctx, icon_id, size=16)
-	_ = ui.text(ctx, item.name, key="entry-name", size=14,
+	rail := ui.box(ctx, key="entry-selection-rail", width=3, height=max(10, row_height-12),
+		fill=alicorn.style_color(ctx, .Accent), radius=1.5)
+	_ = alicorn.visual_part_attach(ctx, rail, id, roles.selection_rail, .Owner_Selected_Or_Hovered)
+	icon := ui.icon(ctx, icon_id, size=16)
+	_ = alicorn.visual_part_attach(ctx, icon, id, alicorn.visual_part_core(.Icon))
+	name := ui.text(ctx, item.name, key="entry-name", size=14,
 		style=ui.layout_style(width=-1, height=20, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
+	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
 	if columns && !item.directory {
-		_ = ui.text(
+		format := ui.text(
 			ctx,
 			item.format,
 			style=ui.layout_style(width=76),
 			color=alicorn.style_color(ctx, .Muted_Text),
 	)
-		_ = ui.text(
+		_ = alicorn.visual_part_attach(ctx, format, id, alicorn.visual_part_core(.Content))
+		size := ui.text(
 			ctx,
 			format_bytes(item.size),
 			style=ui.layout_style(width=88),
 			color=alicorn.style_color(ctx, .Muted_Text),
 		)
-	} else if columns {
-		_ = ui.text(ctx, "Folder", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
+		_ = alicorn.visual_part_attach(ctx, size, id, alicorn.visual_part_core(.Content))
+		} else if columns {
+		folder_label := ui.text(ctx, "Folder", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
+		_ = alicorn.visual_part_attach(ctx, folder_label, id, alicorn.visual_part_core(.Content))
 		_ = ui.text(ctx, "", style=ui.layout_style(width=88))
 	}
 	alicorn.button_end(ctx)
@@ -592,8 +601,8 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 		key=alicorn.key_string("results-surface"),
 		height=-1,
 		grow=1,
-		padding=10,
-		gap=4,
+		padding=punks_style_length(ctx, app.style_roles.workspace_inset, 10),
+		gap=punks_style_length(ctx, app.style_roles.pane_gap, 4)*0.4,
 		clip=true,
 		fill=alicorn.style_color(ctx, .Editor_Background),
 		radius=5,
@@ -632,7 +641,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 				if local >= 0 && local < len(app.window.entries) &&
 					app.window.listing_revision == app.state.listing_revision {
 					row := app.window.entries[local]
-					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, ROW_HEIGHT) {
+					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, ROW_HEIGHT, app.style_roles) {
 						op := "select"
 						if row.directory {
 							op = "enter"
@@ -672,7 +681,7 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 		ctx,
 		key=alicorn.key_string("audition-deck"),
 		sizing=ui.sizing(height=ui.logical(layout.height)),
-		padding=12,
+		padding=punks_style_length(ctx, app.style_roles.deck_inset, 12),
 		gap=layout.gap,
 		clip=true,
 		radius=5,
@@ -695,7 +704,7 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 			indicator_opacity := f64(0.38)
 			switch status {
 			case "Playing":
-				indicator_color = alicorn.style_color(ctx, .Accent)
+				indicator_color = punks_style_color(ctx, app.style_roles.active_status, alicorn.style_color(ctx, .Accent))
 				indicator_opacity = 1
 			case "Paused":
 				indicator_color = alicorn.style_color(ctx, .Accent_Hover)
@@ -819,7 +828,9 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	// A scoped UI helper must enclose its children in its positive if block.
 	// Filling panes use height=-1; the helper default is content-sized.
 	if ui.panel(ctx, key="punks-workspace", height=-1, grow=1,
-		padding=10, gap=8, clip=true, fill=alicorn.style_color(ctx, .Window_Background)) {
+		padding=punks_style_length(ctx, app.style_roles.workspace_inset, 10),
+		gap=punks_style_length(ctx, app.style_roles.pane_gap, 8),
+		clip=true, fill=alicorn.style_color(ctx, .Window_Background)) {
 		render_title_row(app, rt, ctx)
 		split := alicorn.split_begin(
 			ctx, alicorn.key_string("punks-library-split"), .Horizontal, 216,

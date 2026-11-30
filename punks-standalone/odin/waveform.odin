@@ -131,8 +131,8 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	v := &app.waveform_view
 	v.peaks_node, v.head_node = 0, 0
 	v.ready = waveform_ready(app)
-	v.accent = alicorn.style_color(ctx, .Accent)
-	v.background = alicorn.style_color(ctx, .Editor_Background)
+	v.accent = punks_style_color(ctx, app.style_roles.waveform_peak, alicorn.style_color(ctx, .Accent))
+	v.background = punks_style_color(ctx, app.style_roles.waveform_quiet, alicorn.style_color(ctx, .Editor_Background))
 	if ui.column(ctx, key="waveform-layout", height=layout.waveform, gap=2, clip=true) {
 		zoom := waveform_zoom_level(v)
 		if ui.row(ctx, key="waveform-zoom-controls", height=layout.waveform_controls,

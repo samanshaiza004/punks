@@ -26,6 +26,7 @@ App :: struct {
 	search: ui.Text_Buffer,
 	theme: alicorn.Style_Theme_ID,
 	materials: Punks_Relief_Materials,
+	style_roles: Punks_Style_Roles,
 	viewport_width: int,
 	search_node: alicorn.Node_ID,
 	list_node: alicorn.Node_ID,
