@@ -4,6 +4,13 @@ Punks is a local audio browser built around its Rust audio and library code. The
 standalone desktop frontend is written in Odin with Alicorn; Caliber connects
 the frontend to the headless Rust application.
 
+**Where it is going:** Punks is becoming a headless, local search engine for
+sound, where you find samples by giving it another sound. That does not exist
+yet. Work is at the research stage, choosing a similarity method. See the
+[roadmap](docs/roadmap.md) and the [research so far](docs/similarity-m0.md).
+
+## What works today
+
 The current interface opens a folder, navigates audio files, searches names,
 selects files, and previews or stops playback. It reads WAV (including RF64 and
 Broadcast Wave), FLAC, MP3, and OGG through the existing Rust audio engine.
@@ -13,11 +20,12 @@ Tree View over revision-tagged backend windows; Punks still owns paging and
 folder-entry commands.
 Long-file previews remain bounded. Click or drag the signed waveform to seek;
 Tab focuses it for arrow-key and Home/End seeking. Space pauses or resumes,
-and Stop resets the position. Drop a WAV, FLAC, MP3, or OGG file from your file
+and Stop resets the position. Zoom the waveform with its controls or Ctrl+wheel,
+and pan with the wheel. Drop a WAV, FLAC, MP3, or OGG file from your file
 manager onto the window to audition it without changing the active browsing
 folder. Drag an audio result out to another application to copy its file there
-(currently supported by the Windows native host). Library tagging controls,
-settings, and waveform zoom/pan remain future work.
+(currently supported by the Windows native host). Library tagging controls and
+settings remain future work.
 
 ## Build
 
@@ -59,6 +67,7 @@ compiler is not available on PATH.
 On macOS, install SDL3 3.4.18 and use `./tools/build.sh`. On Linux, install SDL3
 development files and the system audio dependencies required by CPAL, then use
 tools/build.sh. Linux remains unvalidated in this development environment.
+
 ## Run
 
 Open the macOS app bundle, or launch the executable directly:
@@ -106,9 +115,27 @@ owns SQLite identities, metadata, tags, and analysis data. `punks-audio` owns
 decoding, playback, resampling, waveform generation, and analysis. The Odin
 frontend owns layout, focus, scrolling, and presentation state. The protocol,
 resource lifetime, and shutdown rules are described in
-[`docs/caliber-protocol.md`](docs/caliber-protocol.md). The wider design and
-database repair are documented in [`docs/architecture.md`](docs/architecture.md)
-and [`docs/database-migrations.md`](docs/database-migrations.md).
+[`docs/caliber-protocol.md`](docs/caliber-protocol.md).
+
+`punks-bench` sits outside this diagram. It is a research tool for comparing
+similarity algorithms, and the application does not use it.
+
+## Documentation
+
+| document | covers |
+|---|---|
+| [Roadmap](docs/roadmap.md) | where Punks is going, milestones, open decisions |
+| [Similarity research (M0)](docs/similarity-m0.md) | prior work, the benchmark, results so far, how to run it |
+| [Architecture](docs/architecture.md) | crate boundaries, threads, worker lifecycle |
+| [Caliber protocol](docs/caliber-protocol.md) | commands and resources between the app and the Rust core |
+| [Database migrations](docs/database-migrations.md) | SQLite schema history and repair policy |
+| [Waveform timeline](docs/waveform-timeline.md) | waveform rendering, zoom and seeking |
+
+Dated investigations, kept as records:
+[foundation audit](docs/foundation-audit.md),
+[Alicorn UI audit](docs/alicorn-ui-audit.md),
+[native folder dialog](docs/native-dialog-investigation.md),
+[styling comparison](docs/research/punks-styling-consumer-comparison.md).
 
 ## License
 

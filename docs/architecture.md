@@ -44,6 +44,19 @@ The Caliber application protocol is documented in
 explicit handling of historical analysis results are documented in
 [`database-migrations.md`](database-migrations.md).
 
+## Similarity search
+
+Search by sound is planned and not part of the runtime yet; the
+[roadmap](roadmap.md) has the milestones. `punks-bench` is a standalone research
+binary that compares candidate algorithms. It depends on `punks-audio` for
+decoding, and nothing depends on it. Once a method is chosen it moves into the
+product crates, and the rest stays behind in `punks-bench`. See
+[`similarity-m0.md`](similarity-m0.md).
+
+The library already has most of the storage this needs. Analysis runs as
+background jobs keyed to a pipeline version, so changing an algorithm requeues
+affected files, and `audio_analysis` can hold binary values.
+
 ## Current interface
 
 The first native window supports opening a folder, navigating into and out of
@@ -51,8 +64,9 @@ directories, a bounded scrollable audio list, stable selection, filename
 search, preview, stop, and seeking. It reports scan progress, playback state,
 audio-device availability, and operation errors. The listening deck uses two
 retained GPU layers for signed min/max peaks and the playhead, with direct
-waveform seeking, pause/resume, Stop, and volume. Tags and metadata editing,
-settings UI, waveform zoom/pan, and external drag-out remain future work.
+waveform seeking, zoom and pan, pause/resume, Stop, and volume. Tag and
+metadata editing and a settings UI remain future work. Dragging a result out to
+another application works on the Windows native host only.
 
 The list uses 32 logical-pixel rows and the backend returns at most 128 entries
 per immutable resource. The UI requests another window only when scrolling

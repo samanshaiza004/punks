@@ -5,7 +5,7 @@ built. No algorithm has been chosen: the pilot corpus is too small, and nobody
 has taken the listening test yet.
 
 Punks is becoming a headless search engine for local samples, with the browser
-on top. M0 answers one question before any index or CLI is built: which
+on top ([roadmap](roadmap.md)). M0 answers one question before any index or CLI is built: which
 representation finds sounds a producer would call similar?
 
 ## What prior work establishes
@@ -83,6 +83,12 @@ paths.
 | `blend-3` | the same plus `pampalk-floor50` |
 | `hybrid` | `grid-floor40` shortlist of 50, re-ranked by `pampalk-floor50` |
 | `hybrid-blend` | the same shortlist, re-ranked by `blend-3` |
+
+To add a candidate, implement `Method` in
+[`methods.rs`](../crates/punks-bench/src/methods.rs) and list it in `all()`. To
+add a kind of degraded query, append to `ALL` in
+[`transforms.rs`](../crates/punks-bench/src/transforms.rs). Results are only
+comparable between runs that used the same corpus and the same transforms.
 
 ### The listening test
 
