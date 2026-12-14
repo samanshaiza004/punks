@@ -1,125 +1,289 @@
-//! Runs every candidate through the same two tasks.
+//! Runs search systems through separate tasks, because one average over all of
+//! them hides what each is good at.
 //!
-//! 1. **Known item.** Degrade a library sample and ask for it back. Objective,
-//!    but it measures robustness, not musical similarity.
-//! 2. **Class agreement.** Are the nearest neighbours the same instrument, when
-//!    same-pack same-class samples are hidden? Pampalk et al. found this proxy
-//!    tracked their listening tests.
+//! 1. **Known item.** Edit or process a library sample and ask for it back.
+//! 2. **Imperfect isolation.** The same with real music around the sample.
+//! 3. **Substitution, by proxy.** With the original and its near copies hidden,
+//!    are the nearest neighbours the same instrument from another pack? Only
+//!    listening (`rate`) can say whether they are good substitutes.
+//! 4. **Attribute search.** Graft one sound's attack onto another's body and
+//!    ask for either by name.
+//!
+//! The first two measure robustness, not musical similarity.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::corpus::{load_mono, Entry};
+use crate::corpus::{Bed, Category, Entry, Pcm};
 use crate::dsp::Rng;
-use crate::methods::{self, Blend, Clip, Grid, Method, Pampalk};
-use crate::transforms;
+use crate::engine::{order, Bank, System};
+use crate::methods::{Clip, Focus, ATTACK_MS};
+use crate::stats::{estimate, mean, Estimate};
+use crate::transforms::{self, Condition, Material, Task, LEVELS};
+use punks_core::similarity::parallel;
 
-/// Candidates the cheap index passes to the detailed comparison in the hybrid.
-const SHORTLIST: usize = 50;
-const CLASS_K: usize = 5;
+pub const CLASS_K: usize = 5;
 
 #[derive(Serialize)]
 pub struct Report {
+    pub split: String,
+    category: Category,
     samples: usize,
     queries: usize,
     packs: usize,
+    query_packs: usize,
+    beds: usize,
     classes: BTreeMap<String, usize>,
-    /// Class P@5 of a random ranking, macro-averaged like the methods' own.
+    /// Class P@5 of a random ranking, macro-averaged like the systems' own.
     class_p5_chance: Option<f32>,
-    methods: Vec<MethodReport>,
+    conditions: Vec<String>,
+    systems: Vec<SystemReport>,
 }
 
 #[derive(Serialize)]
-struct MethodReport {
+struct SystemReport {
     name: String,
-    /// transform -> share of queries whose source ranked 1st.
-    hit1: Vec<(String, f32)>,
-    hit10: Vec<(String, f32)>,
-    mean_hit1: f32,
-    /// 95% bootstrap interval over samples.
-    mean_hit1_ci: (f32, f32),
-    mean_hit10: f32,
+    tasks: Vec<TaskReport>,
+    /// Share of queries ranked first, per condition.
+    hit1: Vec<f32>,
     /// Known-item hit@1 restricted to each class.
     hit1_by_class: BTreeMap<String, f32>,
-    /// Macro-averaged precision@5 under the pack filter.
+    /// Macro-averaged precision@5 with same-pack same-class sounds hidden.
     class_p5: Option<f32>,
-    class_p5_by_class: BTreeMap<String, f32>,
+    class_p5_by_class: BTreeMap<String, Estimate>,
+    attribute: Option<Attribute>,
     extract_ms: f32,
     query_ms: f32,
     bytes_per_sample: usize,
 }
 
-struct Scored {
-    ranks: Vec<Vec<usize>>,
-    neighbours: Vec<Vec<usize>>,
-    extract_ms: f32,
-    query_ms: f32,
-    bytes: usize,
+#[derive(Serialize)]
+struct TaskReport {
+    task: String,
+    /// Mean over conditions, with intervals from resampling packs.
+    hit1: Estimate,
+    hit5: Estimate,
+    hit10: Estimate,
+    /// This system's hit@1 minus the task's best system's, on the same queries.
+    behind_best: Estimate,
 }
 
-pub fn run(entries: &[Entry], max_queries: usize, only: Option<&[&str]>) -> Result<Report, String> {
-    let clips: Vec<Clip> = entries
-        .iter()
-        .map(|e| load_mono(&e.path).map(Clip::new))
-        .collect::<Result<_, _>>()?;
-    let mut rng = Rng::new(7);
-    let mut queries: Vec<usize> = (0..entries.len()).collect();
-    for i in (1..queries.len()).rev() {
-        queries.swap(i, rng.below(i + 1));
-    }
-    queries.truncate(max_queries.max(1));
+/// hit@10 for grafted queries, looking at the whole sound or only one part.
+#[derive(Serialize)]
+struct Attribute {
+    attack_whole: Estimate,
+    attack_focused: Estimate,
+    tail_whole: Estimate,
+    tail_focused: Estimate,
+}
 
-    // Degraded queries are built once and shared, so methods see identical audio.
-    let degraded: Vec<Vec<Clip>> = parallel(queries.len(), |q| {
-        let source = queries[q];
-        transforms::ALL
+pub struct Options<'a> {
+    pub queries: usize,
+    pub category: Category,
+    pub systems: &'a [&'static System],
+}
+
+/// A number only this sound has, whatever corpus it is in.
+pub fn seed_of(e: &Entry) -> u64 {
+    u64::from_str_radix(&e.pcm_sha256[..16], 16).expect("the manifest holds hex hashes")
+}
+
+/// At most one sample per near-duplicate group, taking packs in turn, so a
+/// large pack cannot speak for the library.
+pub fn pick_queries(entries: &[Entry], wanted: usize, keep: impl Fn(&Entry) -> bool) -> Vec<usize> {
+    let mut packs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut groups = std::collections::HashSet::new();
+    for (i, e) in entries.iter().enumerate() {
+        if keep(e) && groups.insert(e.group) {
+            packs.entry(&e.pack).or_default().push(i);
+        }
+    }
+    let mut packs: Vec<Vec<usize>> = packs.into_values().collect();
+    Rng::new(7).shuffle(&mut packs);
+    let deepest = packs.iter().map(Vec::len).max().unwrap_or(0);
+    let mut out: Vec<usize> = (0..deepest)
+        .flat_map(|d| packs.iter().filter_map(move |p| p.get(d).copied()))
+        .collect();
+    out.truncate(wanted);
+    out
+}
+
+pub fn run(
+    split: &str,
+    entries: &[Entry],
+    beds: &[Bed],
+    pcm: &Pcm,
+    options: &Options,
+) -> Result<Report, String> {
+    let load = |i: usize| pcm.load(entries[i].audio);
+    let queries = pick_queries(entries, options.queries, |e| e.category == options.category);
+    if queries.is_empty() {
+        return Err(format!("no {:?} sounds to query with", options.category));
+    }
+    let conditions = transforms::all();
+    let systems = options.systems;
+    eprintln!("extracting features of {} samples", entries.len());
+    let bank = Bank::build(systems, entries.len(), |i| load(i).map(Clip::new))?;
+    let mut groups: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        groups.entry(e.group).or_default().push(i);
+    }
+
+    eprintln!(
+        "{} queries x {} conditions",
+        queries.len(),
+        conditions.len()
+    );
+    // [query][condition][system]
+    let ranks: Vec<Vec<Vec<usize>>> = parallel(queries.len(), |q| {
+        let e = &entries[queries[q]];
+        let mut rng = Rng::new(seed_of(e));
+        let other = stranger(entries, e, &mut rng).map_or(Ok(vec![0.0]), load)?;
+        let far: Vec<&Bed> = beds.iter().filter(|b| b.pack != e.pack).collect();
+        let bed = match far.is_empty() {
+            true => return Err("the corpus has no music beds".into()),
+            false => pcm.load(far[rng.below(far.len())].audio)?,
+        };
+        let x = load(queries[q])?;
+        let material = Material {
+            x: &x,
+            other: &other,
+            bed: &bed,
+        };
+        Ok(conditions
             .iter()
-            .enumerate()
-            .map(|(t, transform)| {
-                let mut rng = Rng::new((source * 1000 + t) as u64);
-                let other = (source + 1 + rng.below(clips.len() - 1)) % clips.len();
-                Clip::new((transform.apply)(
-                    &clips[source].raw,
-                    &clips[other].raw,
-                    &mut rng,
-                ))
+            .map(|c| {
+                let y = bank.extract(&Clip::new(c.query(&material, seed_of(e))));
+                systems
+                    .iter()
+                    .map(|s| bank.rank(s, &y, &groups[&e.group]))
+                    .collect()
             })
-            .collect()
+            .collect())
+    })
+    .into_iter()
+    .collect::<Result<_, String>>()?;
+
+    eprintln!("substitution proxy");
+    let labelled = pick_queries(entries, options.queries, |e| {
+        e.category == options.category && e.class.is_some()
+    });
+    // [labelled query] -> chance, then precision per system.
+    let precision: Vec<Option<(f32, Vec<f32>)>> = parallel(labelled.len(), |q| {
+        let e = &entries[labelled[q]];
+        let chance = class_chance(entries, e)?;
+        let features = bank.features(labelled[q]);
+        let of = |s: &System| {
+            let right = bank
+                .search(s, &features)
+                .into_iter()
+                .map(|i| &entries[i])
+                .filter(|o| comparable(e, o))
+                .take(CLASS_K)
+                .filter(|o| o.class == e.class)
+                .count();
+            right as f32 / CLASS_K as f32
+        };
+        Some((chance, systems.iter().map(|s| of(s)).collect()))
     });
 
-    let mut methods = methods::all();
-    let wanted = |name: &str| only.is_none_or(|o| o.contains(&name));
-    let mut reports = Vec::new();
-    for m in &mut methods {
-        if wanted(m.name()) {
-            eprintln!("running {}", m.name());
-            let scored = score(m.as_mut(), &clips, &queries, &degraded);
-            reports.push(summarize(m.name(), entries, &queries, scored));
-        }
-    }
-    // The same detailed comparisons, but only over a cheap shortlist.
-    let rerankers: [(&str, Box<dyn Method>); 2] = [
-        ("hybrid", Box::new(Pampalk::floor50())),
-        ("hybrid-blend", Box::new(Blend::all_three())),
+    eprintln!("attribute search");
+    let attribute = attribute(entries, pcm, &bank, systems, &groups)?;
+
+    eprintln!("timing");
+    let clips: Vec<Clip> = queries
+        .iter()
+        .take(100)
+        .map(|&q| load(q).map(Clip::new))
+        .collect::<Result<_, _>>()?;
+
+    let pack = |q: usize| entries[queries[q]].pack.as_str();
+    let tasks = [
+        ("known item", Task::KnownItem),
+        ("imperfect isolation", Task::Isolation),
     ];
-    for (name, mut fine) in rerankers {
-        if wanted(name) {
-            eprintln!("running {name}");
-            let scored = score_hybrid(
-                &mut Grid::floor40(),
-                fine.as_mut(),
-                &clips,
-                &queries,
-                &degraded,
-            );
-            reports.push(summarize(name, entries, &queries, scored));
+    // Per query, a system's mean success over a task's conditions.
+    let score = |s: usize, t: Task, k: usize| -> Vec<f32> {
+        let picked: Vec<usize> = (0..conditions.len())
+            .filter(|&c| conditions[c].task == t)
+            .collect();
+        ranks
+            .iter()
+            .map(|r| mean(picked.iter().map(|&c| f32::from(r[c][s] <= k))))
+            .collect()
+    };
+    let by_pack = |values: Vec<f32>| {
+        let rows = values.into_iter().enumerate().map(|(q, v)| (pack(q), v));
+        estimate(rows).expect("there are queries")
+    };
+    let best: Vec<Vec<f32>> = tasks
+        .iter()
+        .map(|(_, t)| {
+            (0..systems.len())
+                .map(|s| score(s, *t, 1))
+                .max_by(|a, b| mean(a.iter().copied()).total_cmp(&mean(b.iter().copied())))
+                .expect("there are systems")
+        })
+        .collect();
+
+    let mut reports = Vec::new();
+    for (s, (system, attribute)) in systems.iter().zip(attribute).enumerate() {
+        let mut by_class: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+        for (q, v) in score(s, Task::KnownItem, 1).into_iter().enumerate() {
+            if let Some(class) = &entries[queries[q]].class {
+                by_class.entry(class.clone()).or_default().push(v);
+            }
         }
-    }
-    if reports.is_empty() {
-        return Err("no method matched --methods".into());
+        let mut rows: BTreeMap<String, Vec<(&str, f32)>> = BTreeMap::new();
+        for (q, p) in precision.iter().enumerate() {
+            let e = &entries[labelled[q]];
+            if let (Some((_, p)), Some(class)) = (p, &e.class) {
+                rows.entry(class.clone()).or_default().push((&e.pack, p[s]));
+            }
+        }
+        let class_p5_by_class: BTreeMap<String, Estimate> = rows
+            .into_iter()
+            .filter(|(_, v)| v.len() >= MIN_CLASS_QUERIES)
+            .filter_map(|(k, v)| Some((k, estimate(v)?)))
+            .collect();
+        let (extract_ms, query_ms) = bank.cost(system, &clips);
+        reports.push(SystemReport {
+            name: system.name.into(),
+            tasks: tasks
+                .iter()
+                .zip(&best)
+                .map(|((name, t), best)| TaskReport {
+                    task: (*name).into(),
+                    hit1: by_pack(score(s, *t, 1)),
+                    hit5: by_pack(score(s, *t, 5)),
+                    hit10: by_pack(score(s, *t, 10)),
+                    behind_best: by_pack(
+                        score(s, *t, 1)
+                            .iter()
+                            .zip(best)
+                            .map(|(a, b)| a - b)
+                            .collect(),
+                    ),
+                })
+                .collect(),
+            hit1: (0..conditions.len())
+                .map(|c| mean(ranks.iter().map(|r| f32::from(r[c][s] == 1))))
+                .collect(),
+            hit1_by_class: by_class
+                .into_iter()
+                .filter(|(_, v)| v.len() >= MIN_CLASS_QUERIES)
+                .map(|(k, v)| (k, mean(v)))
+                .collect(),
+            class_p5: (!class_p5_by_class.is_empty())
+                .then(|| mean(class_p5_by_class.values().map(|e| e.mean))),
+            class_p5_by_class,
+            attribute,
+            extract_ms,
+            query_ms,
+            bytes_per_sample: bank.bytes(system),
+        });
     }
 
     let mut classes = BTreeMap::new();
@@ -129,164 +293,46 @@ pub fn run(entries: &[Entry], max_queries: usize, only: Option<&[&str]>) -> Resu
             .or_default() += 1;
     }
     let mut chance: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
-    for &q in &queries {
-        if let Some(class) = &entries[q].class {
-            if let Some(p) = class_chance(entries, &entries[q]) {
-                chance.entry(class).or_default().push(p);
-            }
+    for (p, &i) in precision.iter().zip(&labelled) {
+        if let (Some((c, _)), Some(class)) = (p, &entries[i].class) {
+            chance.entry(class).or_default().push(*c);
         }
     }
-    let mut packs: Vec<&str> = entries.iter().map(|e| e.pack.as_str()).collect();
-    packs.sort_unstable();
-    packs.dedup();
+    chance.retain(|_, v| v.len() >= MIN_CLASS_QUERIES);
+    let distinct = |packs: &mut dyn Iterator<Item = &str>| {
+        packs.collect::<std::collections::HashSet<_>>().len()
+    };
     Ok(Report {
+        split: split.into(),
+        category: options.category,
         samples: entries.len(),
         queries: queries.len(),
-        packs: packs.len(),
+        packs: distinct(&mut entries.iter().map(|e| e.pack.as_str())),
+        query_packs: distinct(&mut (0..queries.len()).map(pack)),
+        beds: beds.len(),
         classes,
         class_p5_chance: (!chance.is_empty()).then(|| mean(chance.into_values().map(mean))),
-        methods: reports,
+        conditions: conditions.iter().map(Condition::name).collect(),
+        systems: reports,
     })
 }
 
-pub fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let workers = std::thread::available_parallelism().map_or(4, |p| p.get());
-    let mut out: Vec<Option<T>> = (0..n).map(|_| None).collect();
-    std::thread::scope(|s| {
-        for (w, chunk) in out.chunks_mut(n.div_ceil(workers).max(1)).enumerate() {
-            let (f, start) = (&f, w * n.div_ceil(workers).max(1));
-            s.spawn(move || {
-                for (i, slot) in chunk.iter_mut().enumerate() {
-                    *slot = Some(f(start + i));
-                }
-            });
-        }
-    });
-    out.into_iter()
-        .map(|v| v.expect("every slot is filled"))
-        .collect()
+/// Classes with fewer queries than this are left out of per-class tables.
+const MIN_CLASS_QUERIES: usize = 10;
+
+/// A sample from another pack that is not a near copy.
+fn stranger(entries: &[Entry], e: &Entry, rng: &mut Rng) -> Option<usize> {
+    (0..1000)
+        .map(|_| rng.below(entries.len()))
+        .find(|&i| entries[i].group != e.group && entries[i].pack != e.pack)
 }
 
-/// 1-based rank of `target`; ties count against it, so a method that cannot
-/// tell samples apart gets no credit.
-fn rank(distances: &[f32], target: usize) -> usize {
-    let d = distances[target];
-    distances
-        .iter()
-        .enumerate()
-        .filter(|&(i, v)| i == target || v.total_cmp(&d).is_le())
-        .count()
-}
-
-pub fn order(distances: &[f32]) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..distances.len()).collect();
-    idx.sort_by(|&a, &b| distances[a].total_cmp(&distances[b]).then(a.cmp(&b)));
-    idx
-}
-
-pub fn index(m: &mut dyn Method, clips: &[Clip]) -> (Vec<Vec<f32>>, f32) {
-    let start = Instant::now();
-    let library: Vec<Vec<f32>> = clips.iter().map(|c| m.extract(c)).collect();
-    let ms = start.elapsed().as_secs_f32() * 1000.0 / clips.len() as f32;
-    m.fit(&library);
-    (library, ms)
-}
-
-fn mean_bytes(library: &[Vec<f32>]) -> usize {
-    library.iter().map(|v| v.len() * 4).sum::<usize>() / library.len()
-}
-
-fn score(m: &mut dyn Method, clips: &[Clip], queries: &[usize], degraded: &[Vec<Clip>]) -> Scored {
-    let (library, extract_ms) = index(m, clips);
-    let m: &dyn Method = m;
-    let scan = |f: &[f32]| -> Vec<f32> { library.iter().map(|l| m.distance(f, l)).collect() };
-    let ranks = parallel(queries.len(), |q| {
-        degraded[q]
-            .iter()
-            .map(|c| rank(&scan(&m.extract(c)), queries[q]))
-            .collect()
-    });
-    // Clean library queries, single-threaded, double as the latency measurement.
-    let start = Instant::now();
-    let distances: Vec<Vec<f32>> = queries.iter().map(|&q| scan(&library[q])).collect();
-    let query_ms = start.elapsed().as_secs_f32() * 1000.0 / queries.len() as f32;
-    Scored {
-        ranks,
-        neighbours: distances.iter().map(|d| order(d)).collect(),
-        extract_ms,
-        query_ms,
-        bytes: mean_bytes(&library),
-    }
-}
-
-/// A `coarse` scan's shortlist, re-ranked by `fine`.
-fn score_hybrid(
-    grid: &mut dyn Method,
-    image: &mut dyn Method,
-    clips: &[Clip],
-    queries: &[usize],
-    degraded: &[Vec<Clip>],
-) -> Scored {
-    let (coarse, ms_a) = index(grid, clips);
-    let (fine, ms_b) = index(image, clips);
-    let (grid, image): (&dyn Method, &dyn Method) = (grid, image);
-    let search = |g: &[f32], p: &[f32]| -> Vec<usize> {
-        let distances: Vec<f32> = coarse.iter().map(|l| grid.distance(g, l)).collect();
-        let mut idx = order(&distances);
-        let cut = SHORTLIST.min(idx.len());
-        let mut head: Vec<(f32, usize)> = idx[..cut]
-            .iter()
-            .map(|&i| (image.distance(p, &fine[i]), i))
-            .collect();
-        head.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (slot, (_, i)) in idx.iter_mut().zip(head) {
-            *slot = i;
-        }
-        idx
-    };
-    let ranks = parallel(queries.len(), |q| {
-        degraded[q]
-            .iter()
-            .map(|c| {
-                let found = search(&grid.extract(c), &image.extract(c));
-                1 + found
-                    .iter()
-                    .position(|&i| i == queries[q])
-                    .expect("search returns a permutation")
-            })
-            .collect()
-    });
-    let start = Instant::now();
-    let neighbours = queries
-        .iter()
-        .map(|&q| search(&coarse[q], &fine[q]))
-        .collect();
-    Scored {
-        ranks,
-        neighbours,
-        extract_ms: ms_a + ms_b,
-        query_ms: start.elapsed().as_secs_f32() * 1000.0 / queries.len() as f32,
-        bytes: mean_bytes(&coarse) + mean_bytes(&fine),
-    }
-}
-
-pub fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
-    let (mut sum, mut n) = (0.0, 0.0);
-    for x in v {
-        sum += x;
-        n += 1.0;
-    }
-    if n == 0.0 {
-        0.0
-    } else {
-        sum / n
-    }
-}
-
-/// Pampalk's pack filter: a labelled sample that is not a same-class sibling
-/// from the query's own pack.
+/// Pampalk's pack filter, extended to near copies: a labelled sample that is
+/// neither the same recording nor a same-class sibling from the query's pack.
 fn comparable(query: &Entry, other: &Entry) -> bool {
-    other.class.is_some() && !(other.pack == query.pack && other.class == query.class)
+    other.class.is_some()
+        && other.group != query.group
+        && !(other.pack == query.pack && other.class == query.class)
 }
 
 /// Precision a random ranking would get, or `None` when fewer than `CLASS_K`
@@ -299,86 +345,100 @@ fn class_chance(entries: &[Entry], query: &Entry) -> Option<f32> {
     (right >= CLASS_K).then(|| right as f32 / total as f32)
 }
 
-fn summarize(name: &str, entries: &[Entry], queries: &[usize], s: Scored) -> MethodReport {
-    let hits = |k: usize| -> Vec<(String, f32)> {
-        transforms::ALL
-            .iter()
-            .enumerate()
-            .map(|(t, tr)| {
-                let share = mean(s.ranks.iter().map(|r| f32::from(r[t] <= k)));
-                (tr.name.to_owned(), share)
-            })
-            .collect()
-    };
-    let (hit1, hit10) = (hits(1), hits(10));
-    let per_query: Vec<f32> = s
-        .ranks
-        .iter()
-        .map(|r| mean(r.iter().map(|&k| f32::from(k == 1))))
-        .collect();
-    let mut rng = Rng::new(11);
-    let mut boot: Vec<f32> = (0..1000)
-        .map(|_| mean((0..per_query.len()).map(|_| per_query[rng.below(per_query.len())])))
-        .collect();
-    boot.sort_by(f32::total_cmp);
+const ATTRIBUTE_QUERIES: usize = 300;
 
-    let mut by_class: BTreeMap<String, Vec<f32>> = BTreeMap::new();
-    let mut precision: BTreeMap<String, Vec<f32>> = BTreeMap::new();
-    for (q, &source) in queries.iter().enumerate() {
-        let e = &entries[source];
-        let Some(class) = &e.class else { continue };
-        by_class
-            .entry(class.clone())
-            .or_default()
-            .push(per_query[q]);
-        if class_chance(entries, e).is_none() {
-            continue;
-        }
-        let right = s.neighbours[q]
+fn attribute(
+    entries: &[Entry],
+    pcm: &Pcm,
+    bank: &Bank,
+    systems: &[&System],
+    groups: &BTreeMap<u32, Vec<usize>>,
+) -> Result<Vec<Option<Attribute>>, String> {
+    // Both sounds need something after the attack to look for.
+    let long_enough = |e: &Entry| e.category == Category::OneShot && e.seconds > 0.15;
+    let donors = pick_queries(entries, ATTRIBUTE_QUERIES, long_enough);
+    // [query][system] -> hits for attack whole/focused, tail whole/focused.
+    let hits: Vec<Vec<Option<[f32; 4]>>> = parallel(donors.len(), |q| {
+        let attack = &entries[donors[q]];
+        let mut rng = Rng::new(seed_of(attack) ^ 0xa77ac);
+        let found = (0..1000)
+            .filter_map(|_| stranger(entries, attack, &mut rng))
+            .find(|&i| long_enough(&entries[i]));
+        let Some(body) = found else {
+            return Ok(vec![None; systems.len()]);
+        };
+        let (x, y) = (pcm.load(attack.audio)?, pcm.load(entries[body].audio)?);
+        let features = bank.extract(&Clip::new(transforms::graft(&x, &y, ATTACK_MS)));
+        let hit = |distances: &[f32], group: u32| {
+            let targets = &groups[&group];
+            let top = order(distances);
+            f32::from(top.iter().take(10).any(|i| targets.contains(i)))
+        };
+        Ok(systems
             .iter()
-            .map(|&i| &entries[i])
-            .filter(|o| comparable(e, o))
-            .take(CLASS_K)
-            .filter(|o| o.class == e.class)
-            .count();
-        precision
-            .entry(class.clone())
-            .or_default()
-            .push(right as f32 / CLASS_K as f32);
-    }
-    let average = |m: BTreeMap<String, Vec<f32>>| -> BTreeMap<String, f32> {
-        m.into_iter().map(|(k, v)| (k, mean(v))).collect()
-    };
-    let class_p5_by_class = average(precision);
-    MethodReport {
-        name: name.to_owned(),
-        mean_hit1: mean(per_query.iter().copied()),
-        mean_hit1_ci: (boot[25], boot[974]),
-        mean_hit10: mean(hit10.iter().map(|h| h.1)),
-        hit1,
-        hit10,
-        hit1_by_class: average(by_class),
-        class_p5: (!class_p5_by_class.is_empty())
-            .then(|| mean(class_p5_by_class.values().copied())),
-        class_p5_by_class,
-        extract_ms: s.extract_ms,
-        query_ms: s.query_ms,
-        bytes_per_sample: s.bytes,
-    }
+            .map(|s| {
+                let on_attack = bank.focused(s, &features, Focus::Attack)?;
+                let on_tail = bank.focused(s, &features, Focus::Tail)?;
+                let whole = bank.distances(&[s.name], &features);
+                let (a, b) = (attack.group, entries[body].group);
+                Some([
+                    hit(&whole, a),
+                    hit(&on_attack, a),
+                    hit(&whole, b),
+                    hit(&on_tail, b),
+                ])
+            })
+            .collect())
+    })
+    .into_iter()
+    .collect::<Result<_, String>>()?;
+    Ok((0..systems.len())
+        .map(|s| {
+            let column = |k: usize| {
+                let rows = hits
+                    .iter()
+                    .zip(&donors)
+                    .filter_map(|(h, &d)| Some((entries[d].pack.as_str(), h[s]?[k])));
+                estimate(rows)
+            };
+            Some(Attribute {
+                attack_whole: column(0)?,
+                attack_focused: column(1)?,
+                tail_whole: column(2)?,
+                tail_focused: column(3)?,
+            })
+        })
+        .collect())
+}
+
+fn pct(v: f32) -> String {
+    format!("{:.0}", v * 100.0)
+}
+
+fn interval(e: &Estimate) -> String {
+    format!(
+        "{:.1} ({:.1}-{:.1})",
+        e.mean * 100.0,
+        e.lo * 100.0,
+        e.hi * 100.0
+    )
 }
 
 impl Report {
+    /// Aggregates only, so it can be published.
     pub fn markdown(&self) -> String {
         let mut out = String::new();
-        let pct = |v: f32| format!("{:.0}", v * 100.0);
         let w = &mut out;
         let _ = writeln!(
             w,
-            "{} samples, {} packs, {} queries x {} transforms. Chance: hit@1 {:.1}%, class P@5 {}%.\n\nClasses: {}\n",
+            "Split {}: {} samples from {} packs, {} {:?} queries from {} packs, {} music beds. Chance: hit@1 {:.3}%, class P@5 {}%.\n\nClasses: {}",
+            self.split,
             self.samples,
             self.packs,
             self.queries,
-            transforms::ALL.len(),
+            self.category,
+            self.query_packs,
+            self.beds,
             100.0 / self.samples as f32,
             self.class_p5_chance.map_or("-".into(), pct),
             self.classes
@@ -387,44 +447,118 @@ impl Report {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let _ = writeln!(
-            w,
-            "| method | hit@1 % (95% CI) | hit@10 % | class P@5 % | extract ms | query ms | bytes/sample |\n|---|---|---|---|---|---|---|"
-        );
-        for m in &self.methods {
+        for t in 0..self.systems[0].tasks.len() {
             let _ = writeln!(
                 w,
-                "| {} | {:.1} ({:.1}-{:.1}) | {:.1} | {} | {:.2} | {:.3} | {} |",
-                m.name,
-                m.mean_hit1 * 100.0,
-                m.mean_hit1_ci.0 * 100.0,
-                m.mean_hit1_ci.1 * 100.0,
-                m.mean_hit10 * 100.0,
-                m.class_p5.map_or("-".into(), pct),
-                m.extract_ms,
-                m.query_ms,
-                m.bytes_per_sample
+                "\nTask: {}. Percent, 95% intervals from resampling packs.\n\n| system | hit@1 | hit@5 | hit@10 | hit@1 against the best |\n|---|---|---|---|---|",
+                self.systems[0].tasks[t].task
+            );
+            for s in &self.systems {
+                let t = &s.tasks[t];
+                let _ = writeln!(
+                    w,
+                    "| {} | {} | {} | {} | {} |",
+                    s.name,
+                    interval(&t.hit1),
+                    pct(t.hit5.mean),
+                    pct(t.hit10.mean),
+                    if t.behind_best.mean == 0.0 {
+                        "best".into()
+                    } else {
+                        interval(&t.behind_best)
+                    }
+                );
+            }
+        }
+        let _ = writeln!(
+            w,
+            "\nSubstitution proxy and cost\n\n| system | class P@5 % | extract ms | query ms | bytes/sample |\n|---|---|---|---|---|"
+        );
+        for s in &self.systems {
+            let _ = writeln!(
+                w,
+                "| {} | {} | {:.2} | {:.2} | {} |",
+                s.name,
+                s.class_p5.map_or("-".into(), pct),
+                s.extract_ms,
+                s.query_ms,
+                s.bytes_per_sample
             );
         }
-        let mut table = |title: &str, rows: &dyn Fn(&MethodReport) -> Vec<(String, f32)>| {
-            let _ = write!(w, "\n{title}\n\n| |");
-            for m in &self.methods {
-                let _ = write!(w, " {} |", m.name);
+        let _ = writeln!(
+            w,
+            "\nAttribute search, hit@10 %\n\n| system | attack, whole sound | attack only | tail, whole sound | tail only |\n|---|---|---|---|---|"
+        );
+        for s in &self.systems {
+            if let Some(a) = &s.attribute {
+                let cells = [
+                    &a.attack_whole,
+                    &a.attack_focused,
+                    &a.tail_whole,
+                    &a.tail_focused,
+                ];
+                let _ = writeln!(w, "| {} | {} |", s.name, cells.map(interval).join(" | "));
             }
-            let _ = write!(w, "\n|---|{}\n", "---|".repeat(self.methods.len()));
-            let columns: Vec<_> = self.methods.iter().map(rows).collect();
-            for (i, (label, _)) in columns[0].iter().enumerate() {
-                let _ = write!(w, "| {label} |");
-                for c in &columns {
-                    let _ = write!(w, " {} |", pct(c[i].1));
-                }
-                let _ = writeln!(w);
+        }
+        let mut table = |title: &str, rows: Vec<(String, Vec<String>)>| {
+            let _ = write!(w, "\n{title}\n\n| |");
+            for s in &self.systems {
+                let _ = write!(w, " {} |", s.name);
+            }
+            let _ = write!(w, "\n|---|{}\n", "---|".repeat(self.systems.len()));
+            for (label, cells) in rows {
+                let _ = writeln!(w, "| {label} | {} |", cells.join(" | "));
             }
         };
-        let flat = |m: &BTreeMap<String, f32>| m.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        table("hit@1 % by transform", &|m| m.hit1.clone());
-        table("hit@1 % by class", &|m| flat(&m.hit1_by_class));
-        table("class P@5 % by class", &|m| flat(&m.class_p5_by_class));
+        // A family's three levels side by side: "97 / 80 / 41".
+        let mut rows: Vec<(String, Vec<usize>)> = Vec::new();
+        for (c, name) in self.conditions.iter().enumerate() {
+            let family = LEVELS
+                .iter()
+                .find_map(|l| name.strip_suffix(&format!(" {l}")))
+                .unwrap_or(name);
+            match rows.last_mut() {
+                Some((f, levels)) if f == family => levels.push(c),
+                _ => rows.push((family.into(), vec![c])),
+            }
+        }
+        table(
+            "hit@1 % by condition: mild / moderate / severe",
+            rows.into_iter()
+                .map(|(family, levels)| {
+                    let cell = |s: &SystemReport| {
+                        let parts: Vec<_> = levels.iter().map(|&c| pct(s.hit1[c])).collect();
+                        parts.join(" / ")
+                    };
+                    (family, self.systems.iter().map(cell).collect())
+                })
+                .collect(),
+        );
+        let keys = |m: &BTreeMap<String, f32>| m.keys().cloned().collect::<Vec<_>>();
+        table(
+            "Known item hit@1 % by class",
+            keys(&self.systems[0].hit1_by_class)
+                .into_iter()
+                .map(|k| {
+                    let cells = self.systems.iter().map(|s| pct(s.hit1_by_class[&k]));
+                    (k.clone(), cells.collect())
+                })
+                .collect(),
+        );
+        table(
+            "Class P@5 % by class",
+            self.systems[0]
+                .class_p5_by_class
+                .iter()
+                .map(|(k, e)| {
+                    let cells = self
+                        .systems
+                        .iter()
+                        .map(|s| pct(s.class_p5_by_class[k].mean));
+                    (format!("{k} ({} queries)", e.n), cells.collect())
+                })
+                .collect(),
+        );
         out
     }
 }
@@ -432,21 +566,23 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corpus::tests::entry;
 
     #[test]
-    fn ties_rank_against_the_target() {
-        assert_eq!(rank(&[0.5, 0.5, 0.5], 0), 3);
-        assert_eq!(rank(&[0.5, 0.1, 0.9], 1), 1);
-        assert_eq!(rank(&[0.5, f32::NAN, 0.9], 1), 3);
+    fn queries_take_packs_in_turn_and_one_sample_per_group() {
+        let mut entries: Vec<Entry> = (0..20).map(|i| entry("big", "kick", i)).collect();
+        entries.extend([entry("small", "kick", 20), entry("small", "kick", 20)]);
+        let picked = pick_queries(&entries, 4, |_| true);
+        let small = picked.iter().filter(|&&i| entries[i].pack == "small");
+        assert_eq!((picked.len(), small.count()), (4, 1));
     }
 
     #[test]
-    fn parallel_keeps_order_for_any_size() {
-        for n in [0, 1, 7, 8, 9, 100] {
-            assert_eq!(
-                parallel(n, |i| i * 2),
-                (0..n).map(|i| i * 2).collect::<Vec<_>>()
-            );
-        }
+    fn near_copies_and_pack_siblings_are_not_comparable() {
+        let q = entry("a", "kick", 1);
+        assert!(!comparable(&q, &entry("b", "kick", 1)), "near copy");
+        assert!(!comparable(&q, &entry("a", "kick", 2)), "sibling");
+        assert!(comparable(&q, &entry("a", "snare", 2)));
+        assert!(comparable(&q, &entry("b", "kick", 2)));
     }
 }

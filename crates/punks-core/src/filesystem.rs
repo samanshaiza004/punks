@@ -3,7 +3,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["wav", "flac", "mp3", "ogg"];
+pub use punks_library::SUPPORTED_EXTENSIONS;
 
 #[derive(Debug, Clone)]
 pub struct FileEntry {

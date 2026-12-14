@@ -1,10 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/linda",
     "crates/punks-audio",
     "crates/punks-library",
     "crates/punks-core",
     "crates/punks-caliber",
     "crates/punks-bench",
+    "crates/punks-cli",
 ]
 exclude = ["punks-standalone", "vendor/caliber", "vendor/alicorn", "vendor/alicorn-kit"]

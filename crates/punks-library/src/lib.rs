@@ -60,6 +60,15 @@ pub struct Asset {
     pub mtime_ms: i64,
 }
 
+/// A file in the library, with what identifies its contents.
+#[derive(Debug, Clone)]
+pub struct AssetContent {
+    pub uuid: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub content_hash: String,
+}
+
 /// A file found on disk during a scan, described cheaply (no hash yet).
 #[derive(Debug, Clone)]
 pub struct ScannedFile {
@@ -103,6 +112,9 @@ fn set_wal_mode_with_retry(conn: &Connection) -> Result<(), LibraryError> {
 }
 
 mod schema;
+mod similarity;
+
+pub use similarity::{Known, Outcome, SimilarityStore, SoundRecord, StoredSound};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fact {
@@ -298,6 +310,25 @@ impl Library {
               WHERE missing = 0 ORDER BY relative_path",
         )?;
         let rows = stmt.query_map([], row_to_asset)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every present file whose contents were hashed, in path order.
+    pub fn contents(&self) -> Result<Vec<AssetContent>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT uuid, relative_path, size, content_hash FROM assets
+              WHERE missing = 0 AND content_hash IS NOT NULL ORDER BY relative_path",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let relative = str_to_rel(&r.get::<_, String>(1)?);
+            Ok(AssetContent {
+                uuid: r.get(0)?,
+                // Collecting the components uses the platform's separator.
+                path: self.root.join(relative.components().collect::<PathBuf>()),
+                size: r.get::<_, i64>(2)? as u64,
+                content_hash: r.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -920,7 +951,8 @@ pub fn scan_files_cancellable(
     Ok(out)
 }
 
-const SUPPORTED_EXTENSIONS: &[&str] = &["wav", "flac", "mp3", "ogg"];
+/// Files a library holds, in lower case.
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["wav", "flac", "mp3", "ogg", "aif", "aiff"];
 
 fn collect_audio_files(
     root: &Path,
@@ -1044,6 +1076,11 @@ fn rel_to_str(rel: &Path) -> String {
 
 fn str_to_rel(s: &str) -> PathBuf {
     PathBuf::from(s)
+}
+
+/// The identity [`AssetContent::content_hash`] uses, for a file anywhere.
+pub fn content_hash(path: &Path) -> Result<String, LibraryError> {
+    hash_file(path, std::fs::metadata(path)?.len())
 }
 
 fn hash_file(abs: &Path, size: u64) -> Result<String, LibraryError> {

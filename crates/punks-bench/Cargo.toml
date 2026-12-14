@@ -7,8 +7,17 @@ description = "M0 research harness comparing sample-similarity algorithms. Not p
 publish = false
 
 [dependencies]
+punks-core = { path = "../punks-core" }
+linda = { path = "../linda" }
 punks-audio = { path = "../punks-audio" }
 realfft = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }

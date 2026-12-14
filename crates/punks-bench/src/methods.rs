@@ -1,7 +1,13 @@
-//! The similarity candidates under comparison. All are private to this crate:
-//! M0 exists to choose one, and only the winner becomes product API.
+//! The representations under comparison. Each turns one clip into numbers and
+//! measures the distance between two of them; `engine.rs` combines them into
+//! complete search systems. All are private to this crate: M0 exists to choose,
+//! and only winners get promoted.
+//!
+//! The grid and image recipes live in Linda. What is here varies them.
 
-use crate::dsp::{bark, dct, mel, peak, power_frames, terhardt_db, Filterbank, Rng, SR};
+use linda::recipe;
+
+use crate::dsp::{dct, mel, peak, power_frames, sounding, squared, Filterbank, SR};
 
 /// Audio as handed to a candidate.
 pub struct Clip {
@@ -14,19 +20,24 @@ pub struct Clip {
 impl Clip {
     pub fn new(raw: Vec<f32>) -> Self {
         let p = peak(&raw);
-        if p <= 0.0 {
-            let norm = raw.clone();
-            return Clip { raw, norm };
-        }
-        let start = raw.iter().position(|v| v.abs() > p * 0.01).unwrap_or(0);
-        let end = raw
-            .iter()
-            .rposition(|v| v.abs() > p * 0.001)
-            .map_or(raw.len(), |i| i + 1);
-        let norm = raw[start..end].iter().map(|v| v / p).collect();
+        let norm = if p > 0.0 {
+            raw[sounding(&raw)].iter().map(|v| v / p).collect()
+        } else {
+            raw.clone()
+        };
         Clip { raw, norm }
     }
 }
+
+/// The part of a sound a search is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Focus {
+    Attack,
+    Tail,
+}
+
+/// Where the attack ends and the tail begins, in ms from the onset.
+pub const ATTACK_MS: f32 = 50.0;
 
 pub trait Method: Sync {
     fn name(&self) -> &'static str;
@@ -34,14 +45,23 @@ pub trait Method: Sync {
     /// Learn per-dimension scaling from the indexed library, if any is needed.
     fn fit(&mut self, _library: &[Vec<f32>]) {}
     fn distance(&self, a: &[f32], b: &[f32]) -> f32;
+    /// The same distance, or anything greater than `limit` once the true value
+    /// is known to exceed it.
+    fn distance_within(&self, a: &[f32], b: &[f32], _limit: f32) -> f32 {
+        self.distance(a, b)
+    }
+    /// Distance over one part of the sound, if the stored numbers allow it.
+    fn focused(&self, _a: &[f32], _b: &[f32], _focus: Focus) -> Option<f32> {
+        None
+    }
+    /// Bytes needed to store one value.
+    fn value_bytes(&self) -> usize {
+        4
+    }
 }
 
 fn euclid(a: &[f32], b: &[f32]) -> f32 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y) * (x - y))
-        .sum::<f32>()
-        .sqrt()
+    squared(a, b).sqrt()
 }
 
 /// Per-dimension standardization, for features with unrelated units.
@@ -215,126 +235,134 @@ impl Method for Mfcc {
     }
 }
 
-const PK_BANDS: usize = 72;
-const PK_HOP: usize = 512;
-
-/// The best-on-average model from Pampalk et al.: 93 ms window, 1/8 hop,
-/// 72 Bark bands, Terhardt ear weighting, dB, no masking, Euclidean distance
-/// minimized over time shifts up to 100 ms. Images are capped at 2 s here.
-pub struct Pampalk {
+/// Linda's auditory image with its parameters open. Variants shrink it, since
+/// storing the original whole costs about 20 KB a sample.
+pub struct Image {
     name: &'static str,
-    bank: Filterbank,
-    ear: Vec<f32>,
-    /// dB added to full scale before clamping at 0. The paper does not state
-    /// its silence floor, and it matters a great deal.
-    range_db: f32,
+    recipe: recipe::Image,
+    /// Round each level to one of 256, as a byte would store it.
+    bytes: bool,
 }
 
-impl Pampalk {
-    pub fn new() -> Self {
-        Self::variant("pampalk-image", 96.0)
+impl Image {
+    /// The paper's recipe, keeping everything above 16-bit silence.
+    pub fn pampalk() -> Self {
+        Self::variant("image-floor96", 72, 512, 96.0, false)
     }
     pub fn floor50() -> Self {
-        Self::variant("pampalk-floor50", 50.0)
+        Self::variant("image-floor50", 72, 512, 50.0, false)
     }
-    fn variant(name: &'static str, range_db: f32) -> Self {
-        Pampalk {
+    pub fn floor50_u8() -> Self {
+        Self::variant("image-u8", 72, 512, 50.0, true)
+    }
+    /// Half the bands and a quarter of the frames, one byte each.
+    pub fn lite() -> Self {
+        Self::variant("image-lite", 36, 2048, 50.0, true)
+    }
+    fn variant(name: &'static str, bands: usize, hop: usize, range_db: f32, bytes: bool) -> Self {
+        Image {
             name,
-            range_db,
-            bank: Filterbank::new(bark, PK_BANDS, 10.0, 13_500.0, 4096),
-            ear: (0..=2048)
-                .map(|k| 10f32.powf(terhardt_db(k as f32 * SR / 4096.0) / 10.0))
-                .collect(),
+            bytes,
+            recipe: recipe::Image::new(bands, hop, range_db),
         }
+    }
+
+    /// Squared distance with `b` delayed by `shift` columns, abandoned once it
+    /// exceeds `limit`.
+    fn shifted(&self, a: &[f32], b: &[f32], shift: usize, limit: f32) -> f32 {
+        let bands = self.recipe.bands;
+        let offset = shift * bands;
+        let total = a.len().max(b.len() + offset);
+        let energy = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
+        let mut sum = 0.0;
+        let mut at = 0;
+        while at < total && sum <= limit {
+            let left = a.get(at..at + bands);
+            let right = at.checked_sub(offset).and_then(|i| b.get(i..i + bands));
+            sum += match (left, right) {
+                (Some(l), Some(r)) => squared(l, r),
+                (Some(v), None) | (None, Some(v)) => energy(v),
+                (None, None) => 0.0,
+            };
+            at += bands;
+        }
+        sum
     }
 }
 
-impl Method for Pampalk {
+impl Method for Image {
     fn name(&self) -> &'static str {
         self.name
     }
     fn extract(&self, clip: &Clip) -> Vec<f32> {
-        let x = &clip.norm[..clip.norm.len().min(2 * SR as usize)];
-        power_frames(x, 4096, PK_HOP, 4096)
-            .into_iter()
-            .flat_map(|mut f| {
-                for (p, e) in f.iter_mut().zip(&self.ear) {
-                    *p *= e;
-                }
-                // Silence maps to 0, so zero columns are silence, as the
-                // paper's padding requires.
-                self.bank
-                    .apply(&f)
-                    .into_iter()
-                    .map(|p| (10.0 * p.max(1e-12).log10() + self.range_db).max(0.0))
-            })
-            .collect()
+        let levels = self.recipe.levels(&clip.norm);
+        if self.bytes {
+            rounded(&levels, self.recipe.range_db)
+        } else {
+            levels
+        }
     }
     fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
-        let max_shift = (0.1 * SR) as usize / PK_HOP;
-        let mut best = f32::INFINITY;
-        for shift in 0..=max_shift {
-            best = best.min(image_distance(a, b, shift, best));
+        self.distance_within(a, b, f32::INFINITY)
+    }
+    fn distance_within(&self, a: &[f32], b: &[f32], limit: f32) -> f32 {
+        // A little slack, so rounding cannot abandon an exact tie.
+        let mut best = limit * limit * (1.0 + 1e-5) + 1e-12;
+        for shift in 0..=self.recipe.max_shift() {
+            best = best.min(self.shifted(a, b, shift, best));
             if shift > 0 {
-                best = best.min(image_distance(b, a, shift, best));
+                best = best.min(self.shifted(b, a, shift, best));
             }
         }
         best.sqrt()
     }
-}
-
-/// Squared distance with `b` delayed by `shift` columns, abandoning early once
-/// it exceeds `limit`.
-fn image_distance(a: &[f32], b: &[f32], shift: usize, limit: f32) -> f32 {
-    let offset = shift * PK_BANDS;
-    let total = a.len().max(b.len() + offset);
-    let mut sum = 0.0;
-    let mut at = 0;
-    while at < total && sum < limit {
-        let left = a.get(at..at + PK_BANDS);
-        let right = at.checked_sub(offset).and_then(|i| b.get(i..i + PK_BANDS));
-        sum += match (left, right) {
-            (Some(l), Some(r)) => l.iter().zip(r).map(|(x, y)| (x - y) * (x - y)).sum(),
-            (Some(v), None) | (None, Some(v)) => v.iter().map(|x| x * x).sum(),
-            (None, None) => 0.0,
-        };
-        at += PK_BANDS;
+    fn value_bytes(&self) -> usize {
+        if self.bytes {
+            1
+        } else {
+            4
+        }
     }
-    sum
 }
 
-const GRID_BANDS: usize = 32;
-/// Slice edges in ms from the onset. Roughly doubling, so the attack gets as
-/// many numbers as the tail even though it is a hundred times shorter.
-const GRID_EDGES: [f32; 9] = [0.0, 10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0];
-
-/// Candidate index descriptor: an onset-anchored mel image resampled to eight
-/// log-spaced time slices, 256 fixed dimensions. Fixed length means exact scan
-/// is a flat dot-product loop, and each slice/band keeps its meaning, so
-/// "attack" or "tail" emphasis is just a weight vector.
+/// Linda's grid with its parameters open.
 pub struct Grid {
     name: &'static str,
-    bank: Filterbank,
-    /// Levels this far below the loudest cell count as silence.
-    floor_db: f32,
+    recipe: recipe::Grid,
     /// Subtract the mean cell level, so a broadband offset costs nothing.
     centered: bool,
+    /// Round each level to one of 256, as a byte would store it.
+    bytes: bool,
+}
+
+/// What a level becomes after a trip through one byte.
+fn rounded(levels: &[f32], top: f32) -> Vec<f32> {
+    recipe::to_bytes(levels, top)
+        .into_iter()
+        .map(|b| b as f32 * top / 255.0)
+        .collect()
 }
 
 impl Grid {
     fn variant(name: &'static str, floor_db: f32, centered: bool) -> Self {
         Grid {
             name,
-            bank: Filterbank::new(mel, GRID_BANDS, 40.0, 16_000.0, 4096),
-            floor_db,
+            recipe: recipe::Grid::new(floor_db),
             centered,
+            bytes: false,
         }
     }
-    pub fn new() -> Self {
-        Self::variant("grid-256", 60.0, false)
+    pub fn floor60() -> Self {
+        Self::variant("grid-floor60", 60.0, false)
     }
     pub fn floor40() -> Self {
         Self::variant("grid-floor40", 40.0, false)
+    }
+    pub fn floor40_u8() -> Self {
+        Grid {
+            bytes: true,
+            ..Self::variant("grid-u8", 40.0, false)
+        }
     }
     pub fn centered() -> Self {
         Self::variant("grid-centered", 60.0, true)
@@ -346,139 +374,49 @@ impl Method for Grid {
         self.name
     }
     fn extract(&self, clip: &Clip) -> Vec<f32> {
-        const HOP: usize = 128;
-        let x = &clip.norm[..clip.norm.len().min((1.6 * SR) as usize)];
-        let mut power = vec![0.0_f32; 8 * GRID_BANDS];
-        let frames = power_frames(x, 1024, HOP, 4096);
-        for (slice, edge) in GRID_EDGES.windows(2).enumerate() {
-            let at = |ms: f32| (ms * SR / 1000.0 / HOP as f32).round() as usize;
-            let (from, to) = (at(edge[0]), at(edge[1]));
-            for f in frames.iter().take(to).skip(from) {
-                for (b, p) in self.bank.apply(f).into_iter().enumerate() {
-                    power[slice * GRID_BANDS + b] += p / (to - from) as f32;
-                }
-            }
-        }
-        // dB below the loudest cell, floored, mapped to [0, 1].
-        let max = power.iter().fold(1e-12_f32, |m, v| m.max(*v));
-        let mut cells: Vec<f32> = power
-            .iter()
-            .map(|p| (10.0 * (p / max).max(1e-12).log10() / self.floor_db + 1.0).max(0.0))
-            .collect();
+        let mut cells = self.recipe.levels(&clip.norm);
         if self.centered {
             let mean = cells.iter().sum::<f32>() / cells.len() as f32;
             cells.iter_mut().for_each(|c| *c -= mean);
+        }
+        if self.bytes {
+            cells = rounded(&cells, 1.0);
         }
         cells
     }
     fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
         euclid(a, b)
     }
-}
-
-/// Several methods' distances added after scaling each to a typical library
-/// distance of 1. Weights are deliberately equal: nothing here is tuned.
-pub struct Blend {
-    name: &'static str,
-    /// Each part with its feature width. The last part takes whatever is left,
-    /// so it may have variable length.
-    parts: Vec<(Box<dyn Method + Send>, usize)>,
-    scale: Vec<f32>,
-}
-
-const GRID_DIMS: usize = 8 * GRID_BANDS;
-const MFCC_DIMS: usize = 78;
-
-impl Blend {
-    /// Envelope from the grid, level-free timbre from the MFCCs.
-    pub fn grid_mfcc() -> Self {
-        Self::of(
-            "blend-2",
-            vec![
-                (Box::new(Grid::floor40()), GRID_DIMS),
-                (Box::new(Mfcc::new()), MFCC_DIMS),
-            ],
-        )
+    fn focused(&self, a: &[f32], b: &[f32], focus: Focus) -> Option<f32> {
+        let cells = match focus {
+            Focus::Attack => 0..recipe::Grid::TAIL,
+            Focus::Tail => recipe::Grid::TAIL..a.len(),
+        };
+        Some(euclid(&a[cells.clone()], &b[cells]))
     }
-    /// The same plus the fine-grained image, which is what survives noise.
-    pub fn all_three() -> Self {
-        Self::of(
-            "blend-3",
-            vec![
-                (Box::new(Grid::floor40()), GRID_DIMS),
-                (Box::new(Mfcc::new()), MFCC_DIMS),
-                (Box::new(Pampalk::floor50()), 0),
-            ],
-        )
-    }
-    fn of(name: &'static str, parts: Vec<(Box<dyn Method + Send>, usize)>) -> Self {
-        let scale = vec![1.0; parts.len()];
-        Blend { name, parts, scale }
-    }
-    fn split<'a>(&self, mut v: &'a [f32]) -> Vec<&'a [f32]> {
-        let last = self.parts.len() - 1;
-        (0..=last)
-            .map(|i| {
-                let width = if i == last { v.len() } else { self.parts[i].1 };
-                let (head, tail) = v.split_at(width);
-                v = tail;
-                head
-            })
-            .collect()
-    }
-}
-
-impl Method for Blend {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-    fn extract(&self, clip: &Clip) -> Vec<f32> {
-        self.parts
-            .iter()
-            .flat_map(|(m, _)| m.extract(clip))
-            .collect()
-    }
-    fn fit(&mut self, library: &[Vec<f32>]) {
-        for i in 0..self.parts.len() {
-            let own: Vec<Vec<f32>> = library.iter().map(|v| self.split(v)[i].to_vec()).collect();
-            let part = &mut self.parts[i].0;
-            part.fit(&own);
-            // Mean distance over a fixed, reproducible set of distinct pairs.
-            let mut rng = Rng::new(3);
-            let (mut sum, mut pairs) = (0.0, 0.0);
-            for _ in 0..1000 {
-                let (a, b) = (rng.below(own.len()), rng.below(own.len()));
-                if a != b {
-                    sum += part.distance(&own[a], &own[b]);
-                    pairs += 1.0;
-                }
-            }
-            self.scale[i] = if sum > 0.0 { pairs / sum } else { 1.0 };
+    fn value_bytes(&self) -> usize {
+        if self.bytes {
+            1
+        } else {
+            4
         }
     }
-    fn distance(&self, a: &[f32], b: &[f32]) -> f32 {
-        self.parts
-            .iter()
-            .zip(&self.scale)
-            .zip(self.split(a).into_iter().zip(self.split(b)))
-            .map(|(((m, _), s), (x, y))| s * m.distance(x, y))
-            .sum()
-    }
 }
 
-/// Every full-scan candidate, in report order.
-pub fn all() -> Vec<Box<dyn Method>> {
+/// Every representation, by the name systems refer to it with.
+pub fn all() -> Vec<Box<dyn Method + Send>> {
     vec![
         Box::new(Today::default()),
         Box::new(Mpeg7),
         Box::new(Mfcc::new()),
-        Box::new(Pampalk::new()),
-        Box::new(Pampalk::floor50()),
-        Box::new(Grid::new()),
+        Box::new(Image::pampalk()),
+        Box::new(Image::floor50()),
+        Box::new(Image::floor50_u8()),
+        Box::new(Image::lite()),
+        Box::new(Grid::floor60()),
         Box::new(Grid::floor40()),
+        Box::new(Grid::floor40_u8()),
         Box::new(Grid::centered()),
-        Box::new(Blend::grid_mfcc()),
-        Box::new(Blend::all_three()),
     ]
 }
 
@@ -527,11 +465,34 @@ mod tests {
     }
 
     #[test]
-    fn pampalk_alignment_absorbs_a_column_shift() {
-        let m = Pampalk::new();
+    fn image_alignment_absorbs_a_column_shift() {
+        let m = Image::pampalk();
         let f = m.extract(&kick(50.0, 10.0));
-        let mut late = vec![0.0; PK_BANDS * 3];
+        let mut late = vec![0.0; m.recipe.bands * 3];
         late.extend_from_slice(&f);
         assert_eq!(m.distance(&f, &late), 0.0);
+    }
+
+    #[test]
+    fn a_limit_never_hides_a_closer_sound_or_invents_one() {
+        let m = Image::floor50();
+        let clips = [kick(50.0, 10.0), kick(51.0, 11.0), kick(90.0, 25.0)];
+        let f: Vec<_> = clips.iter().map(|c| m.extract(c)).collect();
+        let (near, far) = (m.distance(&f[0], &f[1]), m.distance(&f[0], &f[2]));
+        assert!(near < far);
+        assert_eq!(m.distance_within(&f[0], &f[1], near), near);
+        assert_eq!(m.distance_within(&f[0], &f[1], far), near);
+        assert!(m.distance_within(&f[0], &f[2], near) > near);
+    }
+
+    #[test]
+    fn focus_ignores_the_other_part() {
+        let m = Grid::floor40();
+        let (a, mut b) = (m.extract(&kick(50.0, 10.0)), m.extract(&kick(50.0, 10.0)));
+        b[255] += 1.0;
+        assert_eq!(m.focused(&a, &b, Focus::Attack), Some(0.0));
+        assert_eq!(m.focused(&a, &b, Focus::Tail), Some(1.0));
+        b[0] += 1.0;
+        assert_eq!(m.focused(&a, &b, Focus::Attack), Some(1.0));
     }
 }

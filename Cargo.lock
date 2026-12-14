@@ -521,6 +521,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "linda"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+]
+
+[[package]]
 name = "lofty"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -846,11 +853,14 @@ dependencies = [
 name = "punks-bench"
 version = "0.1.0"
 dependencies = [
+ "linda",
  "punks-audio",
+ "punks-core",
  "realfft",
  "serde",
  "serde_json",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -864,10 +874,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "punks-cli"
+version = "0.1.0"
+dependencies = [
+ "linda",
+ "punks-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "punks-core"
 version = "0.3.0"
 dependencies = [
  "dirs",
+ "linda",
  "log",
  "punks-audio",
  "punks-library",

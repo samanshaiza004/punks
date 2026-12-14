@@ -13,6 +13,7 @@ mod command;
 pub mod config;
 pub mod filesystem;
 mod health;
+pub mod similarity;
 
 pub use command::{
     AssignTagCommand, BatchCommand, Command, CommandContext, CommandError, OverrideAction,

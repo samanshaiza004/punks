@@ -1,0 +1,319 @@
+use super::*;
+
+/// A library in a temporary folder, removed afterwards.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("punks-search-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+
+    fn add(&self, name: &str, samples: &[f32]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, wav(samples)).unwrap();
+        path
+    }
+
+    fn index(&self) -> (ScanSummary, IndexReport) {
+        index(&self.0, &mut |_| {}, &|| false).unwrap()
+    }
+
+    fn find(&self, query: Query, method: SearchMethod, part: MatchPart) -> Vec<String> {
+        let mut sounds = SoundIndex::open(&self.0).unwrap();
+        let query = query.prepare(&Analyzer::new()).unwrap();
+        let found = sounds.search(&query, method, part, None, 10).unwrap();
+        found.iter().map(|m| file_name(&m.path)).collect()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+fn whole(path: &Path) -> Query {
+    Query {
+        path: path.into(),
+        selection: None,
+    }
+}
+
+const RATE: u32 = 44_100;
+
+fn wav(samples: &[f32]) -> Vec<u8> {
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|v| ((v * 32767.0) as i16).to_le_bytes())
+        .collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(RATE.to_le_bytes());
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+fn tone(hz: f32, decay: f32) -> Vec<f32> {
+    (0..RATE / 2)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            0.8 * (std::f32::consts::TAU * hz * t).sin() * (-t * decay).exp()
+        })
+        .collect()
+}
+
+fn noise(decay: f32) -> Vec<f32> {
+    let mut state = 1u32;
+    tone(0.0, decay)
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = state as f32 / u32::MAX as f32 - 0.5;
+            v * (-(i as f32) / RATE as f32 * decay).exp()
+        })
+        .collect()
+}
+
+#[test]
+fn finds_the_nearest_sound_and_leaves_out_the_query_and_its_copies() {
+    let lib = Folder::new("nearest");
+    let kick = lib.add("a/kick.wav", &tone(60.0, 12.0));
+    lib.add("b/kick again.wav", &tone(60.0, 12.0));
+    lib.add("b/kick near.wav", &tone(63.0, 13.0));
+    lib.add("b/hat.wav", &noise(60.0));
+    let (_, report) = lib.index();
+    assert_eq!((report.files, report.sounds), (4, 3));
+    for method in SearchMethod::ALL {
+        let found = lib.find(whole(&kick), method, MatchPart::All);
+        assert_eq!(found, ["kick near.wav", "hat.wav"], "{method:?}");
+    }
+}
+
+#[test]
+fn indexing_again_does_only_new_work_and_follows_the_files() {
+    let lib = Folder::new("incremental");
+    let kick = lib.add("kick.wav", &tone(60.0, 12.0));
+    lib.add("hat.wav", &noise(60.0));
+    assert_eq!(lib.index().1.analyzed, 2);
+    assert_eq!(lib.index().1.analyzed, 0);
+
+    // A move and a copy need no analysis. A deletion leaves the results.
+    let moved = lib.0.join("moved.wav");
+    std::fs::rename(lib.0.join("hat.wav"), &moved).unwrap();
+    std::fs::copy(&moved, lib.0.join("moved copy.wav")).unwrap();
+    lib.add("tom.wav", &tone(120.0, 9.0));
+    let report = lib.index().1;
+    assert_eq!((report.analyzed, report.sounds), (1, 3));
+    let mut found = lib.find(whole(&kick), SearchMethod::Compact, MatchPart::All);
+    assert_eq!(found.remove(0), "tom.wav");
+    assert_eq!(found.len(), 1);
+    std::fs::remove_file(lib.0.join("tom.wav")).unwrap();
+    assert_eq!(lib.index().1.sounds, 2);
+    let found = lib.find(whole(&kick), SearchMethod::Compact, MatchPart::All);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn an_interrupted_run_keeps_the_library_usable() {
+    let lib = Folder::new("cancel");
+    lib.add("kick.wav", &tone(60.0, 12.0));
+    let cancelled = index(&lib.0, &mut |_| {}, &|| true);
+    assert!(matches!(cancelled, Err(SimilarityError::Cancelled)));
+    assert_eq!(lib.index().1.sounds, 1);
+}
+
+#[test]
+fn what_cannot_be_searched_is_reported_every_time() {
+    let lib = Folder::new("skipped");
+    lib.add("kick.wav", &tone(60.0, 12.0));
+    lib.add("silence.wav", &[0.0; 1000]);
+    lib.add("loop.wav", &vec![0.5; 5 * RATE as usize]);
+    std::fs::write(lib.0.join("broken.flac"), b"nope").unwrap();
+    for _ in 0..2 {
+        let report = lib.index().1;
+        assert_eq!((report.files, report.sounds), (4, 1));
+        assert_eq!(
+            (report.skipped["silent"], report.skipped["too_long"]),
+            (1, 1)
+        );
+        let [(path, why)] = &report.failed[..] else {
+            panic!("{:?}", report.failed)
+        };
+        assert_eq!(file_name(path), "broken.flac");
+        assert!(!why.contains("broken"), "{why}");
+    }
+}
+
+#[test]
+fn a_selection_is_searched_to_the_exact_frame() {
+    let lib = Folder::new("selection");
+    lib.add("kick.wav", &tone(60.0, 12.0));
+    lib.add("hat.wav", &noise(60.0));
+    lib.index();
+    // A "song" with a hat at 3 s, outside the library.
+    let outside = Folder::new("selection-song");
+    let mut song = vec![0.0; 6 * RATE as usize];
+    song[..RATE as usize / 2].copy_from_slice(&tone(60.0, 12.0));
+    let at = 3 * RATE as usize;
+    song[at..at + RATE as usize / 2].copy_from_slice(&noise(60.0));
+    let path = outside.add("song.wav", &song);
+
+    let cut = decode_exact(&path, 3.0, 0.25).unwrap();
+    assert_eq!(cut.interleaved.len(), RATE as usize / 4);
+    assert!((cut.interleaved[0] - song[at]).abs() < 1e-3);
+    let hat = Query {
+        path: path.clone(),
+        selection: Some((3.0, 0.5)),
+    };
+    for method in SearchMethod::ALL {
+        assert_eq!(lib.find(hat.clone(), method, MatchPart::All)[0], "hat.wav");
+    }
+    let linda = Analyzer::new();
+    let refused = |selection| {
+        let query = Query {
+            path: path.clone(),
+            selection,
+        };
+        match query.prepare(&linda) {
+            Err(SimilarityError::Query(why)) => why,
+            _ => panic!("{selection:?} was accepted"),
+        }
+    };
+    assert!(refused(Some((2.0, 0.5))).contains("silence"));
+    assert!(refused(Some((-1.0, 0.5))).contains("positive"));
+    assert!(refused(Some((1.0, f64::NAN))).contains("positive"));
+    refused(Some((60.0, 0.5)));
+    let mut busy = song;
+    busy.iter_mut().for_each(|v| *v += 0.1);
+    let busy = outside.add("busy.wav", &busy);
+    assert!(whole(&busy)
+        .prepare(&linda)
+        .is_err_and(|e| e.to_string().contains("longer than 4")));
+}
+
+#[test]
+fn one_part_can_be_matched_and_auditory_refuses() {
+    let lib = Folder::new("part");
+    let (a, b) = (tone(60.0, 4.0), noise(6.0));
+    let split = RATE as usize / 20;
+    let graft = |attack: &[f32], body: &[f32]| [&attack[..split], &body[split..]].concat();
+    lib.add("tone.wav", &a);
+    lib.add("noise.wav", &b);
+    let query = lib.add("query.wav", &graft(&b, &a));
+    lib.index();
+    let find = |part| {
+        lib.find(whole(&query), SearchMethod::Compact, part)
+            .remove(0)
+    };
+    assert_eq!(find(MatchPart::Attack), "noise.wav");
+    assert_eq!(find(MatchPart::Tail), "tone.wav");
+
+    let mut sounds = SoundIndex::open(&lib.0).unwrap();
+    let query = whole(&query).prepare(&Analyzer::new()).unwrap();
+    let auditory = SearchMethod::Auditory;
+    assert!(sounds
+        .search(&query, auditory, MatchPart::Attack, None, 5)
+        .is_err());
+}
+
+#[test]
+fn instrument_filter_uses_names_and_corrections() {
+    let lib = Folder::new("instrument");
+    let query = lib.add("query.wav", &tone(60.0, 12.0));
+    lib.add("Kicks/Boom.wav", &tone(64.0, 12.0));
+    lib.add("mystery.wav", &tone(61.0, 12.0));
+    lib.index();
+    let find = || {
+        let mut sounds = SoundIndex::open(&lib.0).unwrap();
+        let query = whole(&query).prepare(&Analyzer::new()).unwrap();
+        let found = sounds
+            .search(
+                &query,
+                SearchMethod::Compact,
+                MatchPart::All,
+                Some("kick"),
+                5,
+            )
+            .unwrap();
+        found.iter().map(|m| file_name(&m.path)).collect::<Vec<_>>()
+    };
+    assert_eq!(find(), ["Boom.wav"]);
+    let library = Library::open(&lib.0).unwrap();
+    let kick = Fact::Text("kick".into());
+    library
+        .set_override(&lib.0.join("mystery.wav"), "instrument", &kick)
+        .unwrap();
+    assert_eq!(find(), ["mystery.wav", "Boom.wav"]);
+}
+
+#[test]
+fn cases_are_kept_and_replayed_after_the_query_moves() {
+    let lib = Folder::new("cases");
+    let query = lib.add("query.wav", &tone(60.0, 12.0));
+    lib.add("near.wav", &tone(62.0, 12.0));
+    lib.add("far.wav", &noise(60.0));
+    lib.index();
+    let linda = Analyzer::new();
+    let mut sounds = SoundIndex::open(&lib.0).unwrap();
+    let prepared = whole(&query).prepare(&linda).unwrap();
+    let found = sounds
+        .search(&prepared, SearchMethod::Compact, MatchPart::All, None, 5)
+        .unwrap();
+    let case = Case {
+        query: whole(&query),
+        query_content: Some(content_hash(&query).unwrap()),
+        method: SearchMethod::Compact,
+        part: MatchPart::All,
+        instrument: None,
+        note: "a tone should find a tone".into(),
+        good: vec![Label::from(&found[0])],
+        bad: vec![Label::from(&found[1])],
+        saved_unix: 0,
+    };
+    let mut cases = Cases::load(&lib.0).unwrap();
+    cases.cases.push(case.clone());
+    cases.save(&lib.0).unwrap();
+
+    std::fs::rename(&query, lib.0.join("renamed.wav")).unwrap();
+    lib.index();
+    let cases = Cases::load(&lib.0).unwrap();
+    assert_eq!(cases.cases, [case]);
+    let mut sounds = SoundIndex::open(&lib.0).unwrap();
+    let replayed = replay(&mut sounds, &linda, &cases.cases[0]).unwrap();
+    assert_eq!(replayed.len(), SearchMethod::ALL.len());
+    for r in replayed {
+        assert_eq!((r.good, r.bad), (vec![Some(1)], vec![Some(2)]));
+    }
+}
+
+#[test]
+fn searching_before_indexing_says_so() {
+    let lib = Folder::new("unindexed");
+    assert!(matches!(
+        SoundIndex::open(&lib.0),
+        Err(SimilarityError::NotIndexed(_))
+    ));
+}
+
+#[test]
+fn parallel_keeps_order_for_any_size() {
+    for n in [0, 1, 7, 8, 9, 1000] {
+        assert_eq!(
+            parallel(n, |i| i * 2),
+            (0..n).map(|i| i * 2).collect::<Vec<_>>()
+        );
+    }
+}

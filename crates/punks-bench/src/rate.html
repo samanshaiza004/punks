@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Punks substitution test</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 22%, transparent); }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 0 auto; padding: 2rem 1.25rem; }
+  h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+  p { margin: .25rem 0 1rem; }
+  .dim { opacity: .7; font-size: .9rem; }
+  progress { width: 100%; height: 6px; margin: 0 0 1.25rem; }
+  button { font: inherit; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); }
+  button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.playing { border-color: currentColor; font-weight: 600; }
+  button[aria-checked=true] { background: currentColor; }
+  button[aria-checked=true] span { color: Canvas; }
+  #list { list-style: none; margin: 1rem 0; padding: 0; }
+  #list li { display: flex; gap: .4rem; align-items: center; padding: .4rem .5rem; border-radius: 8px; }
+  #list li.at { background: color-mix(in srgb, currentColor 8%, transparent); }
+  #list li > button { flex: 1; text-align: left; }
+  .scale { display: flex; gap: .25rem; }
+  .scale button { min-width: 2.5rem; }
+  .wide { width: 100%; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 0 .75rem; margin: 0 0 1rem; font-size: .9rem; }
+  dt { font-weight: 600; } dd { margin: 0; }
+  label { display: block; margin-bottom: 1rem; }
+  input, textarea { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea { height: 8rem; font: 13px/1.4 ui-monospace, monospace; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="trial">
+  <h1>Could you use this instead of the reference?</h1>
+  <p class="dim">Pretend the reference is gone. Rate each sound on its own; any number of them may be good or bad.</p>
+  <dl>
+    <dt>0</dt><dd>Unrelated</dd>
+    <dt>1</dt><dd>Same general kind of sound</dd>
+    <dt>2</dt><dd>Similar in some way that matters</dd>
+    <dt>3</dt><dd>A viable substitute</dd>
+    <dt>4</dt><dd>Extremely close</dd>
+  </dl>
+  <progress id="bar" value="0" max="1" aria-label="Progress"></progress>
+  <button id="ref" class="wide">Play reference (R)</button>
+  <ol id="list"></ol>
+  <button id="next" class="wide">Next reference (Enter)</button>
+  <p class="dim"><span id="count"></span> · <a href="#" id="back">Back one</a> · <a href="#" id="stop">Stop here and save</a> · 0 to 4 rate the highlighted sound and play the next, Space replays it, arrows move · progress is saved in this browser</p>
+</main>
+<main id="done" hidden>
+  <h1 id="thanks">Done, thank you</h1>
+  <p>Enter a name, then download the ratings or copy the text below.</p>
+  <label>Name <input id="rater" autocomplete="off" value="rater-1"></label>
+  <p><button id="save">Download ratings.json</button> <button id="again">Back to the last one</button></p>
+  <textarea id="text" readonly aria-label="Ratings JSON"></textarea>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const storeKey = "punks-rate-" + DATA.test;
+// Each trial is [reference, ...candidates]; answers hold one rating per candidate.
+const blank = () => DATA.trials.map(t => Array(t.length - 1).fill(null));
+let state = { at: 0, answers: blank() };
+try { state = JSON.parse(localStorage.getItem(storeKey)) || state; } catch {}
+let row = 0, sound = null, run = 0, stopped = false;
+
+function keep() { try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch {} }
+function stop() { run++; if (sound) { sound.pause(); sound = null; } document.querySelectorAll(".playing").forEach(b => b.classList.remove("playing")); }
+function play(n) {
+  stop();
+  const mine = run, button = n ? $("list").children[n - 1].firstChild : $("ref");
+  sound = new Audio("data:audio/wav;base64," + DATA.audio[DATA.trials[state.at][n]]);
+  button.classList.add("playing");
+  sound.onended = () => { if (run === mine) stop(); };
+  sound.play().catch(() => { if (run === mine) stop(); });
+}
+function select(n) {
+  const items = $("list").children;
+  row = Math.max(0, Math.min(n, items.length - 1));
+  [...items].forEach((li, i) => li.classList.toggle("at", i === row));
+  items[row]?.scrollIntoView({ block: "nearest" });
+}
+function rate(n, value) {
+  const given = state.answers[state.at];
+  given[n] = value; keep(); paint();
+  // Move on to the next unrated sound, if there is one.
+  const left = given.findIndex((v, i) => v === null && i > n);
+  const next = left < 0 ? given.indexOf(null) : left;
+  if (next >= 0) { select(next); play(next + 1); } else { select(n); $("next").focus(); }
+}
+function paint() {
+  const given = state.answers[state.at];
+  [...$("list").children].forEach((li, i) =>
+    li.querySelectorAll("[role=radio]").forEach((b, v) => b.setAttribute("aria-checked", given[i] === v)));
+  $("next").disabled = given.includes(null);
+}
+function show() {
+  stop();
+  const total = DATA.trials.length, finished = stopped || state.at >= total;
+  $("thanks").textContent = stopped ? `Stopped after ${state.at} of ${total}` : "Done, thank you";
+  $("trial").hidden = finished; $("done").hidden = !finished;
+  $("bar").max = total; $("bar").value = state.at;
+  $("count").textContent = `${Math.min(state.at + 1, total)} of ${total}`;
+  if (finished) { $("text").value = result(); return; }
+  $("list").replaceChildren(...state.answers[state.at].map((_, i) => {
+    const li = document.createElement("li"), name = document.createElement("button"), scale = document.createElement("div");
+    name.textContent = `Sound ${i + 1}`;
+    name.onclick = () => { select(i); play(i + 1); };
+    scale.className = "scale"; scale.setAttribute("role", "radiogroup"); scale.setAttribute("aria-label", `Rating for sound ${i + 1}`);
+    for (let v = 0; v < 5; v++) {
+      const b = document.createElement("button"), text = document.createElement("span");
+      text.textContent = v; b.append(text);
+      b.setAttribute("role", "radio"); b.onclick = () => rate(i, v);
+      scale.append(b);
+    }
+    li.append(name, scale);
+    return li;
+  }));
+  paint(); select(0); scrollTo(0, 0);
+}
+function next() { if (!$("next").disabled) { state.at++; keep(); show(); } }
+function back() { if (stopped) { stopped = false; show(); } else if (state.at > 0) { state.at--; keep(); show(); } }
+function result() { return JSON.stringify({ test: DATA.test, rater: $("rater").value.trim() || "rater", answers: state.answers }); }
+
+$("ref").onclick = () => play(0);
+$("next").onclick = next;
+$("back").onclick = e => { e.preventDefault(); back(); };
+$("stop").onclick = e => { e.preventDefault(); stopped = true; show(); };
+$("again").onclick = back;
+$("rater").oninput = () => $("text").value = result();
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([result()], { type: "application/json" }));
+  a.download = "ratings.json"; a.click();
+};
+addEventListener("keydown", e => {
+  if ($("trial").hidden || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  const act = { r: () => play(0), " ": () => play(row + 1), enter: next,
+    arrowdown: () => { select(row + 1); play(row + 1); }, arrowup: () => { select(row - 1); play(row + 1); } }[e.key.toLowerCase()]
+    || (/^[0-4]$/.test(e.key) && (() => rate(row, +e.key)));
+  if (act) { e.preventDefault(); act(); }
+});
+show();
+</script>
+</body>
+</html>
