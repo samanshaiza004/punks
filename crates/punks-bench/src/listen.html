@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Punks listening test</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 22%, transparent); }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 2rem 1.25rem; }
+  h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+  p { margin: .25rem 0 1.25rem; }
+  .dim { opacity: .7; font-size: .9rem; }
+  progress { width: 100%; height: 6px; margin: 0 0 1.5rem; }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin-bottom: .75rem; }
+  button { font: inherit; padding: .9rem .5rem; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); }
+  button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.playing { border-color: currentColor; font-weight: 600; }
+  button small { display: block; opacity: .65; font-size: .8rem; }
+  label { display: block; margin-bottom: 1rem; }
+  input, textarea { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea { height: 8rem; font: 13px/1.4 ui-monospace, monospace; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="trial">
+  <h1>Which sound is closer to the reference?</h1>
+  <p class="dim">Judge the sound itself: would it do the same job in a track? Hear all three before answering. Replay as often as you like.</p>
+  <progress id="bar" value="0" max="1" aria-label="Progress"></progress>
+  <div class="row" id="play">
+    <button data-play="0">Reference<small>R</small></button>
+    <button data-play="1">Sound 1<small>1</small></button>
+    <button data-play="2">Sound 2<small>2</small></button>
+  </div>
+  <p><button id="all" style="width:100%">Play all three<small>Space</small></button></p>
+  <div class="row" id="vote">
+    <button data-vote="0">1 is closer<small>Left arrow</small></button>
+    <button data-vote="">Can't tell<small>Down arrow</small></button>
+    <button data-vote="1">2 is closer<small>Right arrow</small></button>
+  </div>
+  <p class="dim"><span id="count"></span> · <a href="#" id="back">Back one</a> · progress is saved in this browser</p>
+</main>
+<main id="done" hidden>
+  <h1>Done, thank you</h1>
+  <p>Enter a name, then download the ratings or copy the text below.</p>
+  <label>Name <input id="rater" autocomplete="off" value="rater-1"></label>
+  <p><button id="save">Download ratings.json</button> <button id="again">Back to the last one</button></p>
+  <textarea id="text" readonly aria-label="Ratings JSON"></textarea>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const storeKey = "punks-listen-" + DATA.test;
+// answers: undefined = not reached, null = can't tell, 0/1 = closer option.
+let answers = [];
+try { answers = JSON.parse(localStorage.getItem(storeKey)) || []; } catch {}
+let at = answers.length, heard = new Set(), current = null;
+// Bumped on every stop, so a queued sound cannot leak into the next trial.
+let run = 0;
+const audio = DATA.audio.map(b => "data:audio/wav;base64," + b);
+
+function stop() { run++; if (current) { current.pause(); current = null; } mark(-1); }
+function mark(n) { document.querySelectorAll("[data-play]").forEach((b, i) => b.classList.toggle("playing", i === n)); }
+function play(list) {
+  stop();
+  const [n, ...rest] = list;
+  if (n === undefined) return;
+  const mine = run, a = current = new Audio(audio[DATA.trials[at][n]]);
+  mark(n);
+  a.onended = () => {
+    if (run !== mine) return;
+    current = null; mark(-1);
+    if (rest.length) setTimeout(() => { if (run === mine) play(rest); }, 250);
+  };
+  a.play().then(() => { if (run === mine) { heard.add(n); gate(); } }).catch(() => mark(-1));
+}
+function gate() { document.querySelectorAll("[data-vote]").forEach(b => b.disabled = heard.size < 3); }
+function show() {
+  const finished = at >= DATA.trials.length;
+  stop(); heard = new Set(); gate();
+  $("trial").hidden = finished; $("done").hidden = !finished;
+  $("bar").max = DATA.trials.length; $("bar").value = at;
+  $("count").textContent = `${Math.min(at + 1, DATA.trials.length)} of ${DATA.trials.length}`;
+  if (finished) $("text").value = result();
+}
+function vote(v) {
+  if (heard.size < 3) return;
+  answers[at++] = v; keep(); show();
+}
+function back() { if (at > 0) { at--; answers.length = at; keep(); show(); } }
+function keep() { try { localStorage.setItem(storeKey, JSON.stringify(answers)); } catch {} }
+function result() {
+  return JSON.stringify({ test: DATA.test, rater: $("rater").value.trim() || "rater", answers });
+}
+
+document.querySelectorAll("[data-play]").forEach(b => b.onclick = () => play([+b.dataset.play]));
+document.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => vote(b.dataset.vote === "" ? null : +b.dataset.vote));
+$("all").onclick = () => play([0, 1, 2]);
+$("back").onclick = e => { e.preventDefault(); back(); };
+$("again").onclick = back;
+$("rater").oninput = () => $("text").value = result();
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([result()], { type: "application/json" }));
+  a.download = "ratings.json"; a.click();
+};
+addEventListener("keydown", e => {
+  if ($("trial").hidden || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  const act = { r: () => play([0]), 1: () => play([1]), 2: () => play([2]), " ": () => play([0, 1, 2]),
+    arrowleft: () => vote(0), arrowdown: () => vote(null), arrowright: () => vote(1) }[e.key.toLowerCase()];
+  if (act) { e.preventDefault(); act(); }
+});
+show();
+</script>
+</body>
+</html>

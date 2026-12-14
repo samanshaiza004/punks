@@ -5,5 +5,6 @@ members = [
     "crates/punks-library",
     "crates/punks-core",
     "crates/punks-caliber",
+    "crates/punks-bench",
 ]
 exclude = ["punks-standalone", "vendor/caliber", "vendor/alicorn", "vendor/alicorn-kit"]

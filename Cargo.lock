@@ -843,6 +843,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "punks-bench"
+version = "0.1.0"
+dependencies = [
+ "punks-audio",
+ "realfft",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "punks-caliber"
 version = "0.3.0"
 dependencies = [
