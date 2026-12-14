@@ -87,7 +87,7 @@ The C ABI waits for Acetate to need it. L3 and L4 may swap, depending on which a
 
 ### Numerical contract
 
-`crates/linda/tests/conformance.rs` compares generated sounds with stored results. A stored byte may differ by 1 of 255, in at most 1% of bytes, and a distance by 0.002. GitHub runs it on every change to Linda. On 2026-12-14, Windows, Linux on x86-64 and Arm, and WebAssembly all gave exactly the same bytes. macOS had not run yet, for want of a free machine.
+`crates/linda/tests/conformance.rs` compares generated sounds with stored results. A stored byte may differ by 1 of 255, in at most 1% of bytes, and a distance by 0.002. GitHub runs it on every change to Linda. On 2026-12-14, Windows, macOS, Linux on x86-64 and Arm, and WebAssembly all gave [exactly the same bytes](https://github.com/samanshaiza004/punks/actions/runs/49368956587).
 
 A failure means that a profile changed. The fix is a new profile id, not new references.
 
