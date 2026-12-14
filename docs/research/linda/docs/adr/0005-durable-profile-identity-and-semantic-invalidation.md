@@ -1,0 +1,3 @@
+# Durable profile identity and semantic invalidation
+
+Linda profile IDs are independent of crate SemVer and evidence admission state: each assigned machine ID is stable, never reused, and persisted with generated results. The runtime representation is an opaque `SfxProfileVersion(u32)` newtype with named constants for assigned IDs; IDs are never inferred from crate versions, renumbered, or reused. Punks may migrate storage schema, but it must never translate a Linda-generated value from one profile meaning into another; stale results are invalidated and recomputed. Alpha profile fields are evidence-admitted individually, while the profile remains a prerelease until its integrated evidence and real-consumer review pass.

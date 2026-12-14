@@ -62,9 +62,9 @@ without opening every file.
   descriptor for a first pass and a detailed comparison of the best candidates.
 - **Adjustable similarity.** Searching for "this attack, any tail" looks feasible
   as a weighting at query time. It is not designed yet.
-- **Where analysis code lives.** An earlier plan put it in a separate library.
-  With similarity at the center of Punks, that needs deciding before M1 promotes
-  a method out of `punks-bench`.
+- **Where analysis code lives.** An [earlier plan](research/linda/README.md) put it in
+  a separate library. With similarity at the center of Punks, that needs deciding
+  before M1 promotes a method out of `punks-bench`.
 - **Format coverage.** Punks lists and decodes WAV, FLAC, MP3 and OGG. AIFF is
   common in sample packs and unsupported, so M1 should add it or report what it
   skipped.

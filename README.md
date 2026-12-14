@@ -135,7 +135,8 @@ Dated investigations, kept as records:
 [foundation audit](docs/foundation-audit.md),
 [Alicorn UI audit](docs/alicorn-ui-audit.md),
 [native folder dialog](docs/native-dialog-investigation.md),
-[styling comparison](docs/research/punks-styling-consumer-comparison.md).
+[styling comparison](docs/research/punks-styling-consumer-comparison.md),
+[Linda analysis-library plan](docs/research/linda/README.md).
 
 ## License
 

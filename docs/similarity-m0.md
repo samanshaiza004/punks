@@ -218,7 +218,7 @@ blind triplets, and needs no more than a few ms of CPU per sample.
 - The grid's dimensions keep their meaning (time slice x band), so "match the
   attack, ignore the tail" can be a weight vector at query time without
   reindexing.
-- Earlier Punks planning put analysis in a separate library, Linda, with
-  similarity as its last phase. This pivot makes similarity the core, so that
-  split needs revisiting. The candidates here take only PCM, which keeps either
+- [Earlier Punks planning](research/linda/README.md) put analysis in a
+  separate library, Linda, with similarity as its last phase. This pivot makes
+  similarity the core, so that split needs revisiting. The candidates here take only PCM, which keeps either
   option open.

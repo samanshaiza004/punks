@@ -1,0 +1,3 @@
+# Keep Linda outside Punks
+
+Linda will live in a separate repository and Punks will consume pinned prereleases after decoding audio itself. A Punks-owned adapter converts Linda's versioned SFX reports into disposable generated facts and waveform annotations; Linda does not depend on Punks types, storage, UI, metadata, or file operations, preserving its independent numerical contract while keeping all Punks behavior and file-safety decisions inside Punks. The adapter owns namespaced scalar flattening (for example `linda.sfx.attacks.count`); structured regions remain waveform annotations or explicit start/end/resolution facts rather than opaque composite scalar values. When a profile identity changes, Linda facts are stale and recomputed, never value-migrated.
