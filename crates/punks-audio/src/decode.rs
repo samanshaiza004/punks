@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -659,9 +659,13 @@ pub(crate) fn write_atomically(
     let tmp_path = dir.join(tmp_name);
 
     let result = build(&tmp_path).and_then(|()| {
-        let f = File::open(&tmp_path)
-            .map_err(|e| PlaybackError::DecodeError(format!("{tmp_path:?}: {e}")))?;
-        f.sync_all()
+        // Windows can only flush through a handle with write access; a
+        // read-only one fails with "Access is denied". The handle is a
+        // temporary, so it is closed again before the rename.
+        OpenOptions::new()
+            .write(true)
+            .open(&tmp_path)
+            .and_then(|f| f.sync_all())
             .map_err(|e| PlaybackError::DecodeError(format!("{tmp_path:?}: {e}")))?;
         std::fs::rename(&tmp_path, path)
             .map_err(|e| PlaybackError::DecodeError(format!("{path:?}: rename failed: {e}")))
@@ -1675,5 +1679,90 @@ mod tests {
             .join(format!(".{stem}.punks-tmp.wav"));
         assert!(!tmp.exists(), "temp file leaked: {tmp:?}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The exact temp path `write_atomically` uses for `path`.
+    fn atomic_tmp(path: &Path) -> std::path::PathBuf {
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let ext = path.extension().unwrap().to_str().unwrap();
+        path.with_file_name(format!(".{stem}.punks-tmp.{ext}"))
+    }
+
+    #[test]
+    fn write_atomically_replaces_a_file_that_is_open_for_reading() {
+        // Playback and the waveform/analysis workers may be streaming the file
+        // while its description is edited.
+        let path = temp_wav("atomic_open", b"original");
+        let mut reader = File::open(&path).unwrap();
+
+        write_atomically(&path, |tmp| {
+            std::fs::write(tmp, b"replacement").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        // The open reader still sees the file it opened.
+        let mut seen = Vec::new();
+        reader.read_to_end(&mut seen).unwrap();
+        assert_eq!(seen, b"original");
+        assert!(!atomic_tmp(&path).exists());
+        drop(reader);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_atomically_leaves_original_untouched_when_the_rename_is_refused() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let path = temp_wav("atomic_locked", b"original");
+        // Another program holding the file without sharing delete access.
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+
+        let result = write_atomically(&path, |tmp| {
+            std::fs::write(tmp, b"replacement").unwrap();
+            Ok(())
+        });
+
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("rename failed"), "unexpected error: {err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert!(!atomic_tmp(&path).exists());
+        drop(lock);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lofty_description_write_round_trips() {
+        use crate::metadata::{Backend, Metadata, MetadataBackend};
+
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tone.flac");
+        let path = temp_wav("lofty_write", b"").with_extension("flac");
+        std::fs::copy(fixture, &path).unwrap();
+
+        let backend = Backend::for_path(&path);
+        backend
+            .write(
+                &path,
+                &Metadata {
+                    description: Some("Gravel, take 3".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            backend.read(&path).unwrap().description.as_deref(),
+            Some("Gravel, take 3")
+        );
+        assert!(!atomic_tmp(&path).exists());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("wav"));
     }
 }

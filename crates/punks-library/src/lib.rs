@@ -425,7 +425,34 @@ impl Library {
         Ok(())
     }
 
+    /// Run a job claim without an fsync on commit.
+    ///
+    /// SQLite's default (`synchronous = FULL`) fsyncs every commit while still
+    /// holding the write lock: tens to hundreds of milliseconds on a hard disk.
+    /// A worker claiming in a loop then owns the lock almost continuously, and
+    /// since SQLite's busy handler is a sleep-and-retry poll rather than a
+    /// queue, the other connections can miss every gap until they time out with
+    /// "database is locked".
+    ///
+    /// A claim needs no such durability. `NORMAL` in WAL mode is still atomic,
+    /// isolated and corruption-safe; only a power cut can undo the commit, which
+    /// puts the job back to pending, as [`Library::reset_running_jobs`] would.
+    /// Everything else (tags, overrides, results) keeps the `FULL` default.
+    fn claim_without_fsync<T>(
+        &mut self,
+        claim: impl FnOnce(&mut Self) -> Result<T, LibraryError>,
+    ) -> Result<T, LibraryError> {
+        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let result = claim(self);
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        result
+    }
+
     pub fn claim_next_pending(&mut self) -> Result<Option<PathBuf>, LibraryError> {
+        self.claim_without_fsync(Self::claim_next_pending_tx)
+    }
+
+    fn claim_next_pending_tx(&mut self) -> Result<Option<PathBuf>, LibraryError> {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -446,13 +473,15 @@ impl Library {
         let Some(asset_id) = self.asset_id_for(abs_path)? else {
             return Ok(None);
         };
-        let updated = self.conn.execute(
-            "UPDATE analysis_jobs SET status = 'running', started_at = unixepoch(),
-               finished_at = NULL, duration_ms = NULL, error = NULL,
-               updated_at = unixepoch()
-             WHERE asset_id = ?1 AND status = 'pending'",
-            rusqlite::params![asset_id],
-        )?;
+        let updated = self.claim_without_fsync(|lib| {
+            Ok(lib.conn.execute(
+                "UPDATE analysis_jobs SET status = 'running', started_at = unixepoch(),
+                   finished_at = NULL, duration_ms = NULL, error = NULL,
+                   updated_at = unixepoch()
+                 WHERE asset_id = ?1 AND status = 'pending'",
+                rusqlite::params![asset_id],
+            )?)
+        })?;
         Ok((updated > 0).then(|| abs_path.to_path_buf()))
     }
 
@@ -1036,6 +1065,51 @@ fn hash_file(abs: &Path, size: u64) -> Result<String, LibraryError> {
         hasher.update(&buf);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(test)]
+mod claim_durability_tests {
+    use super::*;
+
+    const NORMAL: i64 = 1;
+    const FULL: i64 = 2;
+
+    fn synchronous(lib: &Library) -> i64 {
+        lib.conn
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn only_claims_skip_the_commit_fsync() {
+        let root = std::env::temp_dir().join(format!("punks-claim-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("kick.wav");
+        std::fs::write(&file, b"audio").unwrap();
+        let mut lib = Library::create(&root).unwrap();
+        lib.reconcile(&scan_files(&root).unwrap()).unwrap();
+        lib.enqueue_all(1).unwrap();
+        assert_eq!(synchronous(&lib), FULL);
+
+        let during = lib.claim_without_fsync(|lib| Ok(synchronous(lib))).unwrap();
+        assert_eq!(during, NORMAL);
+
+        assert!(lib.claim_next_pending().unwrap().is_some());
+        assert_eq!(synchronous(&lib), FULL);
+        assert!(lib.claim_next_pending().unwrap().is_none());
+        assert_eq!(synchronous(&lib), FULL);
+        lib.reset_running_jobs().unwrap();
+        assert!(lib.claim_path(&file).unwrap().is_some());
+        assert_eq!(synchronous(&lib), FULL);
+
+        let failed: Result<(), _> =
+            lib.claim_without_fsync(|_| Err(LibraryError::Db("claim failed".into())));
+        assert!(failed.is_err());
+        assert_eq!(synchronous(&lib), FULL);
+
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
