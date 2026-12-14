@@ -1463,7 +1463,7 @@ mod tests {
         file[22..24].copy_from_slice(&2u16.to_le_bytes());
         file[28..32].copy_from_slice(&32_000u32.to_le_bytes());
         file[32..34].copy_from_slice(&4u16.to_le_bytes());
-        for frame in file[44..].chunks_exact_mut(4) {
+        for frame in file[44..].as_chunks_mut::<4>().0 {
             frame[..2].copy_from_slice(&32_767i16.to_le_bytes());
             frame[2..].copy_from_slice(&(-32_768i16).to_le_bytes());
         }

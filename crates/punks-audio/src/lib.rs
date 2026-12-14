@@ -18,11 +18,12 @@ pub mod peaks;
 mod resample;
 
 pub use analysis::{
-    amp_to_dbfs, pipeline_version, run_all, AnalysisContext, AnalysisReport, AudioBuffer,
+    amp_to_dbfs, instrument_from_path, pipeline_version, run_all, AnalysisContext, AnalysisReport,
+    AudioBuffer,
 };
 pub use decode::{
-    compute_source_peaks, compute_source_peaks_cancellable, decode_file, AudioMetadata,
-    DecodedAudio,
+    compute_source_peaks, compute_source_peaks_cancellable, decode_file, decode_window,
+    AudioMetadata, DecodedAudio,
 };
 pub use metadata::{
     resolve, Backend, Capability, Field, Metadata, MetadataBackend, MetadataError, MetadataSource,

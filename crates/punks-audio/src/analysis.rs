@@ -258,6 +258,24 @@ fn instrument_rule(tokens: &[String]) -> Option<&'static str> {
     })
 }
 
+/// The instrument a path names: its file name, or failing that its folder. A
+/// name that states two ("claps n snares") states none.
+pub fn instrument_from_path(path: &std::path::Path) -> Option<&'static str> {
+    let from = |name: &str| {
+        let mut found = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter_map(|word| {
+                let lower = word.to_ascii_lowercase();
+                let singular = lower.strip_suffix('s').unwrap_or(&lower).to_owned();
+                instrument_rule(&[lower]).or_else(|| instrument_rule(&[singular]))
+            });
+        let first = found.next()?;
+        found.all(|other| other == first).then_some(first)
+    };
+    from(&path.file_stem()?.to_string_lossy())
+        .or_else(|| from(&path.parent()?.file_name()?.to_string_lossy()))
+}
+
 /// Numbers that look like tempos but aren't: classic drum machines.
 const DRUM_MACHINES: &[u32] = &[808, 909, 707, 606, 505, 727, 626];
 
@@ -348,10 +366,10 @@ fn musical_key(tok: &str) -> Option<String> {
 }
 
 fn camelot_key(tok: &str) -> Option<String> {
-    let (num, letter) = tok.split_at(tok.len().checked_sub(1)?);
-    let letter = match letter {
-        "a" => "A",
-        "b" => "B",
+    // By suffix, not by byte offset: a token may end in a multi-byte character.
+    let (num, letter) = match (tok.strip_suffix('a'), tok.strip_suffix('b')) {
+        (Some(num), _) => (num, "A"),
+        (_, Some(num)) => (num, "B"),
         _ => return None,
     };
     let n: u32 = num.parse().ok()?;
@@ -646,6 +664,22 @@ mod tests {
         assert_eq!(parse("808_Bass").bpm, None); // DrumMachineGuard
         assert_eq!(parse("track_44100_24_128").bpm, Some(128.0)); // rate/bits out of range
         assert_eq!(parse("loop_120_140").bpm, None); // ambiguous → None
+    }
+
+    #[test]
+    fn a_path_names_one_instrument_or_none() {
+        let of = |p: &str| instrument_from_path(std::path::Path::new(p));
+        assert_eq!(of("/a/stuff/MO_kick_01.wav"), Some("kick"));
+        assert_eq!(of("/a/kicks/Beuh.wav"), Some("kick"));
+        assert_eq!(of("/a/claps n snares/Cah.wav"), None);
+        assert_eq!(of("/a/stuff/thing.wav"), None);
+    }
+
+    #[test]
+    fn names_ending_in_multi_byte_characters_do_not_panic() {
+        assert_eq!(parse("blå").key, None);
+        assert_eq!(parse("å").key, None);
+        assert_eq!(parse("kick メギツネ").instrument, Some("kick"));
     }
 
     #[test]
