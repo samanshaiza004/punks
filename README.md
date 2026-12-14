@@ -5,15 +5,16 @@ standalone desktop frontend is written in Odin with Alicorn; Caliber connects
 the frontend to the headless Rust application.
 
 **Where it is going:** Punks is becoming a headless, local search engine for
-sound, where you find samples by giving it another sound. That does not exist
-yet. Work is at the research stage, choosing a similarity method. See the
-[roadmap](docs/roadmap.md) and the [research so far](docs/similarity-m0.md).
+sound, where you find samples by giving it another sound. An experimental
+[command line](#search-by-sound-experimental) does this now. Which method is best
+is still being researched. See the [roadmap](docs/roadmap.md) and the
+[research so far](docs/similarity-m0.md).
 
 ## What works today
 
 The current interface opens a folder, navigates audio files, searches names,
 selects files, and previews or stops playback. It reads WAV (including RF64 and
-Broadcast Wave), FLAC, MP3, and OGG through the existing Rust audio engine.
+Broadcast Wave), AIFF, FLAC, MP3, and OGG through the existing Rust audio engine.
 The workbench has per-tab browsing and search, a virtualized file table, and a
 persistent waveform and listening deck. Folder navigation uses AliKit's
 Tree View over revision-tagged backend windows; Punks still owns paging and
@@ -21,7 +22,7 @@ folder-entry commands.
 Long-file previews remain bounded. Click or drag the signed waveform to seek;
 Tab focuses it for arrow-key and Home/End seeking. Space pauses or resumes,
 and Stop resets the position. Zoom the waveform with its controls or Ctrl+wheel,
-and pan with the wheel. Drop a WAV, FLAC, MP3, or OGG file from your file
+and pan with the wheel. Drop an audio file from your file
 manager onto the window to audition it without changing the active browsing
 folder. Drag an audio result out to another application to copy its file there
 (currently supported by the Windows native host). Library tagging controls and
@@ -83,6 +84,34 @@ Use the search field for filename search, Up/Down to change selection, Return
 to enter a selected folder, and Space to toggle preview playback. Search is
 debounced while typing. Escape clears it.
 
+## Search by sound (experimental)
+
+```sh
+cargo build --release -p punks-cli
+target/release/punks-cli index ~/Samples
+target/release/punks-cli similar kick.wav
+target/release/punks-cli similar song.wav --start 43.12 --duration 0.25 --type kick
+target/release/punks-cli similar vocal.wav --compare-methods
+target/release/punks-cli similar snare.wav --match attack
+```
+
+`index` adds the folder to a Punks library and analyzes sounds up to 4 seconds
+long. Run it again after adding files; it does only the new work. It reports
+whatever it left out, and `--failures` lists files it could not decode. Search data
+goes in `.punks/similarity.db`, which can be deleted and rebuilt.
+
+`similar` leaves out the query and exact copies of it. `--json` is for programs.
+
+When a search does well or badly, keep it. Repeat it with a judgement of the
+numbered results, and `cases` will show where those sounds rank from then on:
+
+```sh
+target/release/punks-cli similar vocal.wav --good 2 --bad 1,3 --note "different voice"
+target/release/punks-cli cases
+```
+
+Cases are kept in `.punks/search-cases.json`. Deleting that file loses them.
+
 ## Validate
 
 On Windows, `./tools/build.ps1 -Release -TestUi` also runs the headless frontend
@@ -117,8 +146,10 @@ frontend owns layout, focus, scrolling, and presentation state. The protocol,
 resource lifetime, and shutdown rules are described in
 [`docs/caliber-protocol.md`](docs/caliber-protocol.md).
 
-`punks-bench` sits outside this diagram. It is a research tool for comparing
-similarity algorithms, and the application does not use it.
+`punks-cli` is a second client of `punks-core`, for searching by sound. The core
+does this with `linda`, a library that measures and compares decoded audio and
+knows nothing about Punks. `punks-bench` is a research tool for comparing similarity
+algorithms, and nothing depends on it.
 
 ## Documentation
 
@@ -136,7 +167,7 @@ Dated investigations, kept as records:
 [Alicorn UI audit](docs/alicorn-ui-audit.md),
 [native folder dialog](docs/native-dialog-investigation.md),
 [styling comparison](docs/research/punks-styling-consumer-comparison.md),
-[Linda analysis-library plan](docs/research/linda/README.md).
+[Linda analysis library](docs/research/linda/README.md).
 
 ## License
 

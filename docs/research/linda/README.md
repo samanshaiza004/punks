@@ -1,30 +1,29 @@
-# Linda: an earlier analysis-library plan
+# Linda: shared audio measurement and comparison
 
-Status: historical research from August 2026, kept for reference. Linda was never
-built, and nothing in Punks depends on it.
+Status: a small experimental core exists in [`crates/linda`](../../../crates/linda), and
+Punks searches with it. No profile has passed the evidence the research plan asks for.
 
-Linda was to be a separate Rust library for measuring sound samples, with Punks as
-its first user. The documents are unchanged apart from links that no longer
-resolved.
+Linda is a Rust library, later with a C interface, that measures and compares audio for
+several applications. Punks is its first consumer. Acetate and Teardown are later ones.
+
+| current document | covers |
+|---|---|
+| [0006](docs/adr/0006-shared-measurement-and-comparison-library.md) | the direction, and which earlier decisions it keeps or replaces |
+| [Boundaries and contracts](contracts.md) | who owns what, and what reports look like |
+| [Research plan](research-plan.md) | tasks, candidates, decision rule, roadmap |
+| [Teardown](teardown-parity.md) | what a whole-song consumer would need |
+
+## Earlier plan, August 2026
+
+Linda was first planned as a sample-analysis library for Punks alone. These documents
+are unchanged apart from links that no longer resolved. Where they disagree with 0006,
+0006 applies.
 
 | document | covers |
 |---|---|
 | [Landscape audit](../linda-landscape-audit.md) | existing Rust audio-analysis projects, licences, validation plan, phases |
 | [Vocabulary](CONTEXT.md) | terms the plan defines |
 | [Boundary with Punks](external-boundary.md) | why it would live in its own repository |
-| [0001](docs/adr/0001-validated-sfx-profile-boundary.md), [0002](docs/adr/0002-permissive-source-provenance-boundary.md), [0003](docs/adr/0003-temporal-morphology-and-stereo-statistics.md), [0004](docs/adr/0004-profile-bound-detector-and-holdout-evidence.md), [0005](docs/adr/0005-durable-profile-identity-and-semantic-invalidation.md) | decisions made for Linda |
-
-## How it relates to the current direction
-
-The [roadmap](../../roadmap.md) supersedes it where they differ:
-
-- Linda put similarity in its last phase. Punks now puts it first.
-- Linda was to be a separate repository. Where analysis code should live is an
-  open decision again.
-
-Parts that still apply to the [similarity research](../../similarity-m0.md): judge
-methods by human comparisons and retrieval, split data by sample pack and lock a
-holdout before tuning, keep GPL and AGPL code out, and never harvest a user's
-library silently.
+| [0001](docs/adr/0001-validated-sfx-profile-boundary.md), [0002](docs/adr/0002-permissive-source-provenance-boundary.md), [0003](docs/adr/0003-temporal-morphology-and-stereo-statistics.md), [0004](docs/adr/0004-profile-bound-detector-and-holdout-evidence.md), [0005](docs/adr/0005-durable-profile-identity-and-semantic-invalidation.md) | decisions made for that plan |
 
 Statements about other projects describe their state when audited on 2026-08-21.

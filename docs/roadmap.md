@@ -1,6 +1,6 @@
 # Direction and roadmap
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-14.
 
 ## Direction
 
@@ -32,8 +32,8 @@ interface work.
 | milestone | delivers | status |
 |---|---|---|
 | M0 Research | a similarity method chosen on evidence | in progress, see [`similarity-m0.md`](similarity-m0.md) |
-| M1 Headless index | `punks index`: persistent, incremental indexing from the command line | not started |
-| M2 Similarity CLI | `punks similar`: ranked results from an audio file, with JSON output | not started |
+| M1 Headless index | `punks-cli index`: persistent, incremental indexing from the command line | experimental, in use |
+| M2 Similarity CLI | `punks-cli similar`: ranked results from an audio file, with JSON output | experimental, in use |
 | M3 Robust retrieval | matches for processed, layered and imperfectly isolated sounds | not started |
 | M4 Desktop integration | search by sound inside the existing app | not started |
 | M5 Embedding | a stable library API, and optionally an MCP server | not started |
@@ -41,30 +41,27 @@ interface work.
 Searching with a clean sample comes first. Finding a drum inside a finished mix
 is a much harder problem and belongs to M3 and later.
 
-## Intended command line
+M1 and M2 run ahead of M0 on purpose. Methods can be replaced without changing
+anything around them, and using the search is the quickest way to find out where it
+fails. They are done when M0 has chosen the methods and the output format is settled.
 
-**None of this exists yet.** It is the target for M1 and M2, and it may change.
+## Command line
 
-```sh
-punks index ~/Samples
-punks similar kick.wav --limit 5
-punks similar song.wav --start 43.120 --duration 0.250 --type kick
-punks similar kick.wav --json
-```
-
-JSON results are meant to carry the path, a stable asset ID, the score, the
-duration and enough acoustic detail for a caller to choose between candidates
-without opening every file.
+See the [README](../README.md#search-by-sound-experimental). The binary is
+`punks-cli` for now, because the desktop application already builds as `punks`.
+Options and JSON fields may still change.
 
 ## Open decisions
 
-- **Which similarity method.** M0 decides. Early results point to a compact
-  descriptor for a first pass and a detailed comparison of the best candidates.
-- **Adjustable similarity.** Searching for "this attack, any tail" looks feasible
-  as a weighting at query time. It is not designed yet.
-- **Where analysis code lives.** An [earlier plan](research/linda/README.md) put it in
-  a separate library. With similarity at the center of Punks, that needs deciding
-  before M1 promotes a method out of `punks-bench`.
-- **Format coverage.** Punks lists and decodes WAV, FLAC, MP3 and OGG. AIFF is
-  common in sample packs and unsupported, so M1 should add it or report what it
-  skipped.
+- **Which similarity methods.** M0 decides, by listening test. One session so far has
+  set [provisional ones](similarity-m0.md#provisional-choice). Sounds lifted out of
+  music need a different comparison from clean ones, and vocals need their own
+  research.
+- **Adjustable similarity.** Searching for "this attack, any tail" works in the
+  benchmark and as `--match attack`. Pitch and timbre cannot be singled out yet.
+- **When Linda moves out.** [Linda](research/linda/README.md) is a crate in this
+  repository until Acetate or Teardown needs it.
+- **Sounds over 4 seconds.** Loops and phrases are left out, because nothing here has
+  been tested on them.
+- **Damaged WAVs.** Some files that other programs play are refused over small header
+  faults. Indexing reports them.

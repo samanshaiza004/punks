@@ -46,16 +46,30 @@ explicit handling of historical analysis results are documented in
 
 ## Similarity search
 
-Search by sound is planned and not part of the runtime yet; the
-[roadmap](roadmap.md) has the milestones. `punks-bench` is a standalone research
-binary that compares candidate algorithms. It depends on `punks-audio` for
-decoding, and nothing depends on it. Once a method is chosen it moves into the
-product crates, and the rest stays behind in `punks-bench`. See
-[`similarity-m0.md`](similarity-m0.md).
+Search by sound is experimental. `punks-cli` uses it; the desktop application does
+not yet.
 
-The library already has most of the storage this needs. Analysis runs as
-background jobs keyed to a pipeline version, so changing an algorithm requeues
-affected files, and `audio_analysis` can hold binary values.
+```text
+punks-cli ──▶ punks-core::similarity ──▶ linda          what to store, how to compare
+                     │
+                     ├──▶ punks-audio                   decoding
+                     └──▶ punks-library                 files, and .punks/similarity.db
+```
+
+- **Linda** takes decoded audio and returns representations, comparisons and a few
+  measurements. It depends on nothing in Punks. Each recipe has a permanent profile
+  id. See [its documents](research/linda/README.md).
+- **`similarity.db`** is separate from `library.db`. All of it can be recomputed, and
+  the application reads every fact in the library at once, which thousands of blobs
+  would slow down. Rows are keyed by file contents, so moves, renames and copies need
+  no work, and a new profile id makes old rows obsolete.
+- **Skipped files are remembered with the reason**, and tried again when the decoder
+  improves.
+- **A search** loads one method's representations and compares the query with every
+  one, on all cores. Nothing approximate is involved.
+
+`punks-bench` compares candidate methods using Linda's recipes, so what it measures is
+what ships. See [`similarity-m0.md`](similarity-m0.md).
 
 ## Current interface
 
