@@ -104,8 +104,8 @@ in [`engine.rs`](../crates/punks-bench/src/engine.rs).
 
 Windows 10, Ryzen 5 7600X, samples on a hard disk. 91,000 audio files gave 61,794
 distinct sounds: 44,088 for development in 68 packs, 16,967 reserved in 37 packs,
-and 739 withheld from development because a reserved pack holds a near copy. **The
-holdout has not been opened.**
+and 739 withheld from development because a reserved pack holds a near copy. The
+holdout was opened [once](#holdout-check), after the methods were frozen.
 
 Main run: 600 one-shot queries x 41 conditions against 12,407 development sounds,
 at most 600 from any pack. One folder alone holds 22,377.
@@ -262,9 +262,38 @@ be replaced without touching the rest of Punks.
 On the whole 91,000-file library, `punks-cli index` took 20 minutes the first time and
 1 to 3 seconds after that. 62,562 distinct sounds can be searched, 26,740 files were
 left out as longer than 4 s, and 85 could not be decoded, down from 539 before AIFF
-and ADPCM support. The search file is 502 MB, of which the compact method accounts for
-about 61. One search, including starting the program and reading the index, takes about
+and ADPCM support. The search file is 502 MB: 61 of compact data, 353 of auditory images at an
+average 5.6 KB each, and 88 of file identities and partly filled database pages. Only
+the compact data is needed unless `--method auditory` is used. One search, including starting the program and reading the index, takes about
 0.4 s with `compact` and 0.8 s with `auditory`.
+
+### Holdout check
+
+2026-12-14. The two methods `punks-cli` uses were frozen at `cfa4d95` and then run once
+on the reserved packs: 600 queries against 7,951 sounds from 37 packs that nothing was
+tuned on. Three comparison systems ran alongside.
+
+| system | processed, hit@1 % | development | in music, hit@1 % | development |
+|---|---|---|---|---|
+| **grid+image-lite** (`compact`) | 77.3 (75.7-78.9) | 74.4 | 62.6 (59.9-65.4) | 61.0 |
+| **image-u8** (`auditory`) | 74.4 (72.7-76.1) | 71.7 | 71.4 (67.8-74.8) | 69.3 |
+| grid-u8 | 75.2 (73.7-76.7) | 72.3 | 54.4 (52.4-56.5) | 51.8 |
+| blend-lite | 83.0 (81.4-84.5) | 80.8 | 59.4 (55.9-63.2) | 56.3 |
+| mfcc-stats | 75.6 (74.0-77.2) | 74.0 | 23.1 (19.6-27.1) | 21.0 |
+
+- **The results hold on unseen packs**, in the same order for both tasks. The slightly
+  higher numbers probably come from a smaller library to confuse the query with, not
+  from better methods.
+- **`auditory` is confirmed for sounds in music**, 8.8 points (7.3-10.3) ahead of
+  `compact`.
+- **`compact` is not safe yet under the decision rule.** It trails `blend-lite` by 5.7
+  points (5.1-6.2) on processed sounds, and the rule allows 5. That only counts if the
+  two tie in listening. So far they do not: `blend-lite` ordered sounds like the
+  listener 62% of the time against 72%, from ten references. More listening decides.
+- **This says nothing about similarity**, like every `run`.
+
+The holdout has now been seen. Looking again after tuning would be a weaker test, so
+the next look should wait for the final choice.
 
 ## The listening tests
 
@@ -295,4 +324,4 @@ them. Rebuilding a test makes earlier ratings invalid.
    compact image that keeps more of the full one's strength in music.
 4. **Measure CLAP** as a baseline. It needs a Python environment and a model
    download.
-5. **Open the holdout once** to confirm the choice.
+5. **Open the holdout again** only for the final choice.

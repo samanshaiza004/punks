@@ -6,7 +6,7 @@ Teardown analyses whole songs in the browser, with its own JavaScript engine (`s
 
 ## Before any code moves
 
-- **Teardown has no licence file.** Linda is `MIT OR Apache-2.0`, and [0002](docs/adr/0002-permissive-source-provenance-boundary.md) requires a compatible source. Either its author grants one, or Linda implements the definitions below independently. This document describes behaviour only and copies no code.
+- **Teardown's licence is being added.** [Pull request 73](https://github.com/Carnival-Science/ttdown/pull/73) puts its own code under MIT, which [0002](docs/adr/0002-permissive-source-provenance-boundary.md) allows Linda to adapt with attribution. Until it is merged, Linda implements the definitions below independently. This document describes behaviour only and copies no code.
 - **Teardown's detection is not validated on real music.** Its README says so: the scores come from six generated songs it was also tuned on. Matching its output would prove the port, not the analysis.
 
 ## The two already agree on honesty
@@ -45,7 +45,7 @@ Interpretation stays in Teardown: section names such as "Drop", corrections and 
 | Need | Today |
 |---|---|
 | Songs up to 8 minutes | `AudioView` takes a whole buffer. 8 stereo minutes at 44.1 kHz are 160 MB of `f32`, which a browser can hold but not cheaply. Block-wise measurement comes before this profile |
-| WebAssembly | Linda is plain Rust with one dependency, no threads, files or unsafe code. It has not been built for `wasm32` |
+| WebAssembly | Works. Linda builds for browsers, and gives the same bytes under WebAssembly as natively. It has no JavaScript bindings yet |
 | Cancelling and progress | Teardown yields between stages. Linda has no such hook, so a host would call it stage by stage or in a worker |
 | Stereo | Measurements read all channels. Representations mix to mono |
 

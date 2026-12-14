@@ -28,7 +28,7 @@ Built from named folders on one machine. The manifest and audio cache stay out o
 - Sounds under 50 ms are a category of their own, scored apart with `--category transient`.
 - `--limit` gives a fast subset. Smaller subsets are contained in larger ones.
 
-The holdout is opened once per decision, after the choice has been made on the development split. Each use is logged.
+The holdout is opened once per decision, after the choice has been made on the development split. Each use is logged. The [first](../../similarity-m0.md#holdout-check) was on 2026-12-14, for the provisional methods.
 
 ## Candidates
 
@@ -78,12 +78,18 @@ If random sounds of the same instrument rate as well as the systems' results, no
 |---|---|---|
 | L0 Research foundation | Revised decisions, audited harness, results on a real library, listening tests | M0's decision rule gives an answer |
 | L1 One-shot similarity | Representations as a Rust library with profile identities; Punks uses it | Started, with experimental profiles. Done when M0 has chosen them |
-| L2 Interoperability | C ABI, command-line tool, Python bindings for research | A C++ program gets the same numbers as Rust on Windows, macOS and Linux |
+| L2 Interoperability | WebAssembly, C ABI, command-line tool, Python bindings for research | Teardown uses Linda through WebAssembly and Punks uses it natively, with the same numbers on every platform |
 | L3 Production measurements | Attack, decay, pitch, dynamics, loudness, stereo, long files | Each measurement passes its own evidence gate; loudness passes BS.1770 test material |
 | L4 Reference comparison | Alignment, region comparison, matching processed sounds and sounds in music | Beats the L1 profile on isolation |
 | L5 Acetate integration | Comping evidence, reference matching, cleanup diagnostics | Acetate ships a feature that uses it |
 
-L2 waits for Acetate to need it. L3 and L4 may swap, depending on which application asks first.
+The C ABI waits for Acetate to need it. L3 and L4 may swap, depending on which application asks first.
+
+### Numerical contract
+
+`crates/linda/tests/conformance.rs` compares generated sounds with stored results. A stored byte may differ by 1 of 255, in at most 1% of bytes, and a distance by 0.002. GitHub runs it on every change to Linda. On 2026-12-14, Windows, Linux on x86-64 and Arm, and WebAssembly all gave exactly the same bytes. macOS had not run yet, for want of a free machine.
+
+A failure means that a profile changed. The fix is a new profile id, not new references.
 
 ## Not now
 
