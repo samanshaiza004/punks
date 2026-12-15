@@ -1,6 +1,6 @@
 # Boundaries and analysis contracts
 
-Status: design, 2026-12-14, partly implemented. `crates/linda` has coverage, active region, sample peak, two experimental one-shot profiles and their comparisons. `punks-cli similar --json` follows the rules below. Everything else here is a target. Decided in [0006](docs/adr/0006-shared-measurement-and-comparison-library.md).
+Status: design, 2026-12-14, partly implemented. `crates/linda` has coverage, active region, levels (sample peak, RMS, crest, side energy, band balance) that can be measured in regions and merged, two experimental one-shot profiles and their comparisons. `crates/linda-wasm` returns the same states to JavaScript. `punks-cli similar --json` follows the rules below. Everything else here is a target. Decided in [0006](docs/adr/0006-shared-measurement-and-comparison-library.md).
 
 ## Who owns what
 

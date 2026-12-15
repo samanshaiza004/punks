@@ -79,7 +79,7 @@ If random sounds of the same instrument rate as well as the systems' results, no
 | L0 Research foundation | Revised decisions, audited harness, results on a real library, listening tests | M0's decision rule gives an answer |
 | L1 One-shot similarity | Representations as a Rust library with profile identities; Punks uses it | Started, with experimental profiles. Done when M0 has chosen them |
 | L2 Interoperability | WebAssembly, C ABI, command-line tool, Python bindings for research | Teardown uses Linda through WebAssembly and Punks uses it natively, with the same numbers on every platform |
-| L3 Production measurements | Attack, decay, pitch, dynamics, loudness, stereo, long files | Each measurement passes its own evidence gate; loudness passes BS.1770 test material |
+| L3 Production measurements | Attack, decay, pitch, loudness. Levels, stereo energy, band balance and long files are done | Each measurement passes its own evidence gate; loudness passes BS.1770 test material |
 | L4 Reference comparison | Alignment, region comparison, matching processed sounds and sounds in music | Beats the L1 profile on isolation |
 | L5 Acetate integration | Comping evidence, reference matching, cleanup diagnostics | Acetate ships a feature that uses it |
 
@@ -87,7 +87,7 @@ The C ABI waits for Acetate to need it. L3 and L4 may swap, depending on which a
 
 ### Numerical contract
 
-`crates/linda/tests/conformance.rs` compares generated sounds with stored results. A stored byte may differ by 1 of 255, in at most 1% of bytes, and a distance by 0.002. GitHub runs it on every change to Linda. On 2026-12-14, Windows, macOS, Linux on x86-64 and Arm, and WebAssembly all gave [exactly the same bytes](https://github.com/samanshaiza004/punks/actions/runs/49368956587).
+`crates/linda/tests/conformance.rs` compares generated sounds with stored results. A stored byte may differ by 1 of 255, in at most 1% of bytes, and a distance by 0.002. GitHub runs it on every change to Linda. On 2026-12-14, Windows, macOS, Linux on x86-64 and Arm, and WebAssembly all gave [exactly the same bytes](https://github.com/samanshaiza004/punks/actions/runs/49368956587). On 2026-12-15 so did [Chromium, Firefox and WebKit](https://github.com/samanshaiza004/punks/actions/runs/49636535399), on the page and in a worker. Levels have references too, and may differ by 0.0001 dB, or that share of the energy.
 
 A failure means that a profile changed. The fix is a new profile id, not new references.
 

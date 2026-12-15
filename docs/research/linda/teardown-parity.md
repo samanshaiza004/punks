@@ -1,12 +1,12 @@
 # What Linda would need to serve Teardown
 
-Date: 2026-12-14. Read from [Carnival-Science/ttdown](https://github.com/Carnival-Science/ttdown) at `329699b`. This is an inventory, not a port. Nothing here is implemented.
+Date: 2026-12-14. Read from [Carnival-Science/ttdown](https://github.com/Carnival-Science/ttdown) at `329699b`. The first five measurements are implemented and compared, see the end. The rest is an inventory.
 
 Teardown analyses whole songs in the browser, with its own JavaScript engine (`src/engine.js`). It would be Linda's first full-track consumer and its first on WebAssembly.
 
 ## Before any code moves
 
-- **Teardown's licence is being added.** [Pull request 73](https://github.com/Carnival-Science/ttdown/pull/73) puts its own code under MIT, which [0002](docs/adr/0002-permissive-source-provenance-boundary.md) allows Linda to adapt with attribution. Until it is merged, Linda implements the definitions below independently. This document describes behaviour only and copies no code.
+- **Licence.** Teardown has been MIT since [pull request 73](https://github.com/Carnival-Science/ttdown/pull/73), so [0002](docs/adr/0002-permissive-source-provenance-boundary.md) allows Linda to adapt its code with attribution. None has been copied so far.
 - **Teardown's detection is not validated on real music.** Its README says so: the scores come from six generated songs it was also tuned on. Matching its output would prove the port, not the analysis.
 
 ## The two already agree on honesty
@@ -44,11 +44,17 @@ Interpretation stays in Teardown: section names such as "Drop", corrections and 
 
 | Need | Today |
 |---|---|
-| Songs up to 8 minutes | `AudioView` takes a whole buffer. 8 stereo minutes at 44.1 kHz are 160 MB of `f32`, which a browser can hold but not cheaply. Block-wise measurement comes before this profile |
-| WebAssembly | Works. Linda builds for browsers, and gives the same bytes under WebAssembly as natively. It has no JavaScript bindings yet |
+| Songs up to 8 minutes | Works. Levels are measured in pieces: 2.4 MiB of WebAssembly memory for an 8-minute stereo song, 0.8 s in Chromium |
+| WebAssembly | Works, with [bindings and types](../../../crates/linda-wasm), in all three browser engines |
 | Cancelling and progress | Teardown yields between stages. Linda has no such hook, so a host would call it stage by stage or in a worker |
 | Stereo | Measurements read all channels. Representations mix to mono |
 
-## Suggested first step
+## First step: the five measurements
 
-Port the five measurements, run both engines on Teardown's generated songs, and explain every difference. It is small, exact, and tests the WebAssembly route before any estimator depends on it.
+Done on 2026-12-15 as an experiment in Teardown, off by default: [pull request 74](https://github.com/Carnival-Science/ttdown/pull/74). Its `docs/LINDA_LEVELS.md` has every difference, the cost and how to repeat it.
+
+- **Width is identical**, peak and crest are within 1.1 dB, and level is up to 3 dB higher on wide tracks, because Linda counts both channels and the engine only their sum.
+- **Balance was the surprise.** The engine is up to 14 points off the exact band energies, mostly counting sub as bass. Linda's first version was up to 10 points off as well: windows that stay inside a bar underrate the kick on the bar line. Comparing both with an exact transform found it. Now windows hang over the edges and Linda is within 2.4 points, 0.5 or less on average.
+- **The peak was not replaced.** Teardown recognises re-attached audio by it, within 0.3 dB, and the two peaks differ by up to 1.1.
+
+The lesson for later ports: agreeing with the old code is not the test. An independent exact answer is, wherever there is one.

@@ -1,7 +1,8 @@
 # Linda: shared audio measurement and comparison
 
-Status: a small experimental core exists in [`crates/linda`](../../../crates/linda), and
-Punks searches with it. No profile has passed the evidence the research plan asks for.
+Status: a small experimental core exists in [`crates/linda`](../../../crates/linda), with
+[JavaScript bindings](../../../crates/linda-wasm). Punks searches with it, and Teardown has
+an [experiment](https://github.com/Carnival-Science/ttdown/pull/74) that measures with it. No profile has passed the evidence the research plan asks for.
 
 Linda is a Rust library, later with a C interface, that measures and compares audio for
 several applications. Punks is its first consumer. Acetate and Teardown are later ones.
@@ -11,7 +12,8 @@ several applications. Punks is its first consumer. Acetate and Teardown are late
 | [0006](docs/adr/0006-shared-measurement-and-comparison-library.md) | the direction, and which earlier decisions it keeps or replaces |
 | [Boundaries and contracts](contracts.md) | who owns what, and what reports look like |
 | [Research plan](research-plan.md) | tasks, candidates, decision rule, roadmap |
-| [Teardown](teardown-parity.md) | what a whole-song consumer would need |
+| [Teardown](teardown-parity.md) | what a whole-song consumer needs, and how its first measurements compare |
+| [Its own repository](extraction.md) | a proposal: what would move, when and how |
 
 ## Earlier plan, August 2026
 
