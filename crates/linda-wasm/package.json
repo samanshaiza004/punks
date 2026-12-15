@@ -1,0 +1,13 @@
+{
+  "name": "linda-wasm-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs ../../target/linda-wasm",
+    "test:node": "node tests/node.test.mjs",
+    "test:browsers": "node tests/browsers.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

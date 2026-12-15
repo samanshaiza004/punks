@@ -1,1 +1,2 @@
 crates/linda/tests/reference/*.bin binary
+crates/linda/tests/reference/levels.txt text eol=lf

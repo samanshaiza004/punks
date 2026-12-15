@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/linda",
+    "crates/linda-wasm",
     "crates/punks-audio",
     "crates/punks-library",
     "crates/punks-core",
@@ -10,3 +11,11 @@ members = [
     "crates/punks-cli",
 ]
 exclude = ["punks-standalone", "vendor/caliber", "vendor/alicorn", "vendor/alicorn-kit"]
+
+# For linda-wasm: smaller downloads are worth a slower build.
+[profile.wasm]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

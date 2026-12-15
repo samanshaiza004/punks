@@ -6,8 +6,8 @@
 //!
 //! Three things are kept apart:
 //!
-//! - A [measurement](measure()) says something about a sound, in a unit, that a
-//!   person or program may act on.
+//! - A measurement ([`measure`], [`LevelMeter`]) says something about a sound, in
+//!   a unit, that a person or program may act on.
 //! - A [`Representation`] is a compact encoding made to be compared. Its single
 //!   numbers mean nothing outside its [`Profile`].
 //! - A [`Comparison`] says how far apart two representations are, for a stated
@@ -31,12 +31,14 @@
 //! evidence that the research plan asks for.
 
 mod audio;
+mod levels;
 mod profile;
 
 pub mod dsp;
 pub mod recipe;
 
 pub use audio::{measure, AudioView, FrameRegion, Measurements, Outcome, Reason};
+pub use levels::{LevelMeter, Levels};
 pub use profile::{Analyzer, Comparison, Focus, Profile, Representation, MAX_SECONDS};
 
 /// Why a call could not be answered.
@@ -47,6 +49,8 @@ pub enum Error {
     InvalidAudio(&'static str),
     /// The audio is valid, but this profile has nothing to say about it.
     NotApplicable(Reason),
+    /// Measurements of different kinds of audio cannot be combined.
+    LevelsMismatch,
     /// The representations were made by different profiles.
     ProfileMismatch(Profile, Profile),
     /// The profile cannot compare only this part of a sound.
@@ -60,6 +64,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::InvalidAudio(why) => write!(f, "invalid audio: {why}"),
             Error::NotApplicable(why) => write!(f, "not applicable: {why}"),
+            Error::LevelsMismatch => f.write_str("levels differ in sample rate, channels or bands"),
             Error::ProfileMismatch(a, b) => {
                 write!(f, "cannot compare {} with {}", a.name(), b.name())
             }

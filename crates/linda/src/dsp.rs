@@ -9,13 +9,18 @@ use realfft::RealFftPlanner;
 /// Profiles see audio at this rate, whatever the source.
 pub const SR: f32 = 44_100.0;
 
+/// A periodic Hann window, which sums to a constant when it overlaps by half.
+pub fn hann(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos())
+        .collect()
+}
+
 /// Centered Hann power spectrogram. Frame `t` is centered on sample `t * hop`.
 /// `fft >= win` zero-pads, which interpolates the spectrum for narrow low bands.
 pub fn power_frames(x: &[f32], win: usize, hop: usize, fft: usize) -> Vec<Vec<f32>> {
     let plan = RealFftPlanner::<f32>::new().plan_fft_forward(fft);
-    let window: Vec<f32> = (0..win)
-        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / win as f32).cos())
-        .collect();
+    let window = hann(win);
     // Scale so a full-scale sine at a bin center has power 1 (0 dBFS).
     let scale = (2.0 / window.iter().sum::<f32>()).powi(2);
     let mut input = plan.make_input_vec();

@@ -11,7 +11,7 @@
 //! make it pass: give the new recipe a new profile id. Only then, run with
 //! `LINDA_WRITE_REFERENCES=1` and review what changed.
 
-use linda::{Analyzer, AudioView, Focus, Profile, Representation};
+use linda::{Analyzer, AudioView, Focus, LevelMeter, Levels, Profile, Representation};
 
 /// Most a stored byte may differ, out of 255.
 const BYTE: u8 = 1;
@@ -159,6 +159,58 @@ fn representations_match_the_references() {
             let limit = (reference.len() as f64 * CHANGED).ceil() as usize;
             assert!(changed <= limit, "{name}: {changed} bytes differ");
         }
+    }
+}
+
+/// Most a level may differ, in dB or as a fraction of the energy.
+const LEVEL: f64 = 1e-4;
+const EDGES: [f32; 7] = [20.0, 60.0, 250.0, 800.0, 2500.0, 6000.0, 11_000.0];
+
+fn level_values(l: &Levels) -> Vec<f64> {
+    let one = |v: linda::Outcome<f64>| v.value().unwrap_or(-999.0);
+    let mut out = vec![
+        one(l.sample_peak_dbfs()),
+        one(l.rms_dbfs()),
+        one(l.crest_db()),
+        one(l.side_energy_fraction()),
+    ];
+    out.extend(l.band_shares().value().unwrap_or_default());
+    out
+}
+
+#[test]
+fn levels_match_the_references() {
+    let mut text = String::new();
+    let mut lines = include_str!("reference/levels.txt").lines();
+    let write = std::env::var_os("LINDA_WRITE_REFERENCES").is_some();
+    for s in signals() {
+        let mut meter = LevelMeter::new(s.rate, s.channels, &EDGES).unwrap();
+        // In pieces, as a host with a long recording would.
+        for piece in s.samples.chunks(1000 * s.channels as usize) {
+            let audio = AudioView::interleaved(piece, s.channels, s.rate).unwrap();
+            meter.push(&audio).unwrap();
+        }
+        let got = level_values(&meter.take());
+        let numbers: Vec<String> = got.iter().map(|v| format!("{v:.9}")).collect();
+        text += &format!("{} {}\n", s.name, numbers.join(" "));
+        if write {
+            continue;
+        }
+        let mut fields = lines.next().unwrap().split(' ');
+        assert_eq!(fields.next(), Some(s.name));
+        let want: Vec<f64> = fields.map(|v| v.parse().unwrap()).collect();
+        assert_eq!(got.len(), want.len(), "{}", s.name);
+        let worst = got
+            .iter()
+            .zip(&want)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        println!("{}: levels differ by at most {worst:e}", s.name);
+        assert!(worst <= LEVEL, "{}: {got:?} is not {want:?}", s.name);
+    }
+    if write {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/levels.txt");
+        std::fs::write(file, text).unwrap();
     }
 }
 
