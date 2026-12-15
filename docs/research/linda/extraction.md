@@ -42,4 +42,4 @@ Packages on crates.io and npm can wait until a profile is no longer experimental
 3. **The name of the first release.** `0.1.0` is what Teardown has vendored. Any change to what it returns needs a new number.
 4. **A break in the checks.** `punks-bench` has the test that Linda's profiles rank sounds like the systems that were measured. It stays with the benchmark and then tests a pinned Linda, so a change to a profile is caught when Punks updates, not when Linda changes. Linda's stored references catch it earlier.
 
-Moving takes a few hours, most of it checking. Undoing it means vendoring Linda back into Punks.
+Undoing it means vendoring Linda back into Punks.
