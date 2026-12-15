@@ -66,3 +66,19 @@ jobs:
           npm run build
           npm run test:node
           npm run test:browsers -- ${{ matrix.browser }}
+
+  # The build other projects vendor, so that its origin is a public commit and log.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --depth 1 vendor/caliber
+      - run: rustup target add wasm32-unknown-unknown
+      - run: rustc -V
+      - run: cargo install --locked wasm-bindgen-cli --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' crates/linda-wasm/Cargo.toml)"
+      - run: node crates/linda-wasm/build.mjs out/linda-wasm-measure --measure-only
+      - run: node crates/linda-wasm/build.mjs out/linda-wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linda-wasm
+          path: out/

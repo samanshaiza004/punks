@@ -5,13 +5,18 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const [out, ...flags] = process.argv.slice(2);
 if (!out || flags.some(f => f !== "--measure-only")) { console.error("usage: build.mjs OUT_DIR [--measure-only]"); process.exit(2); }
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
+// Panic messages hold source paths. Make them the same on every computer, and free of anyone's user name.
+const home = process.env.CARGO_HOME ?? path.join(homedir(), ".cargo");
+const flagsFor = [[home, "/cargo"], [root, "/linda"]].flatMap(([from, to]) => ["--remap-path-prefix", `${from}=${to}`]);
+const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: flagsFor.join("\x1f") };
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env });
 
 const wanted = /wasm-bindgen = "=([\d.]+)"/.exec(readFileSync(path.join(root, "crates/linda-wasm/Cargo.toml"), "utf8"))[1];
 const found = execFileSync("wasm-bindgen", ["--version"]).toString().trim().split(" ")[1];
