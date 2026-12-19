@@ -523,17 +523,9 @@ dependencies = [
 [[package]]
 name = "linda"
 version = "0.1.0"
+source = "git+https://github.com/Carnival-Science/Linda?rev=69fdef8f612f40605403543edb84b1149ca613ed#69fdef8f612f40605403543edb84b1149ca613ed"
 dependencies = [
  "realfft",
-]
-
-[[package]]
-name = "linda-wasm"
-version = "0.1.0"
-dependencies = [
- "js-sys",
- "linda",
- "wasm-bindgen",
 ]
 
 [[package]]

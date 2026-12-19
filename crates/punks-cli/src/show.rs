@@ -106,7 +106,7 @@ pub fn similar(root: &Path, query_ms: f64, results: &[(SearchMethod, Vec<Match>)
     out
 }
 
-/// Follows `docs/research/linda/contracts.md`: every value says whether it was
+/// Follows Linda's `docs/contracts.md` (https://github.com/Carnival-Science/Linda): every value says whether it was
 /// measured or why it was not.
 pub fn similar_json(
     root: &Path,

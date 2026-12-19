@@ -58,7 +58,7 @@ punks-cli ──▶ punks-core::similarity ──▶ linda          what to stor
 
 - **Linda** takes decoded audio and returns representations, comparisons and a few
   measurements. It depends on nothing in Punks. Each recipe has a permanent profile
-  id. See [its documents](research/linda/README.md).
+  id. See [its documents](https://github.com/Carnival-Science/Linda/blob/main/docs/README.md).
 - **`similarity.db`** is separate from `library.db`. All of it can be recomputed, and
   the application reads every fact in the library at once, which thousands of blobs
   would slow down. Rows are keyed by file contents, so moves, renames and copies need
