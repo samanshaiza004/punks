@@ -59,8 +59,10 @@ Options and JSON fields may still change.
   research.
 - **Adjustable similarity.** Searching for "this attack, any tail" works in the
   benchmark and as `--match attack`. Pitch and timbre cannot be singled out yet.
-- **When Linda moves out.** [Linda](research/linda/README.md) is a crate in this
-  repository until Acetate or Teardown needs it.
+- **Linda has moved out.** [Linda](https://github.com/Carnival-Science/Linda/blob/main/docs/README.md) has its own
+  repository since 2026-12-19, and Punks depends on one pinned revision of it. Updating it is a
+  deliberate change: a new revision can change stored representations, so `punks-bench` and the
+  index checks are run again when it moves.
 - **Sounds over 4 seconds.** Loops and phrases are left out, because nothing here has
   been tested on them.
 - **Damaged WAVs.** Some files that other programs play are refused over small header

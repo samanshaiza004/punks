@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 punks-core = { path = "../punks-core" }
-linda = { path = "../linda" }
+linda = { git = "https://github.com/Carnival-Science/Linda", rev = "69fdef8f612f40605403543edb84b1149ca613ed" }
 punks-audio = { path = "../punks-audio" }
 realfft = "3.5"
 serde = { version = "1", features = ["derive"] }

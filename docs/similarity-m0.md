@@ -3,7 +3,7 @@
 Status: in progress. The harness has been [audited](similarity-benchmark-audit.md),
 rebuilt and run on a real production library. One person has rated ten references.
 That is enough to pick [provisional methods](#provisional-choice) for `punks-cli`, and
-not enough to finish M0. The [research plan](research/linda/research-plan.md) states
+not enough to finish M0. The [research plan](https://github.com/Carnival-Science/Linda/blob/main/docs/research-plan.md) states
 the decision rule.
 
 Punks is becoming a headless search engine for local samples, with the browser
@@ -244,7 +244,7 @@ This also judges systems that were not in the test:
   chose many of the same sounds.
 - **The image and grid families cannot be told apart** on this evidence.
 - **Vocals failed.** Nothing any method returned for the vocal reference was usable.
-  Vocal similarity needs [its own research](research/linda/research-plan.md#profiles).
+  Vocal similarity needs [its own research](https://github.com/Carnival-Science/Linda/blob/main/docs/research-plan.md#profiles).
 - Results vary a lot by instrument, with one reference each. That says nothing yet.
 
 ### Provisional choice
@@ -256,7 +256,7 @@ This also judges systems that were not in the test:
 
 This replaces `blend-lite`, which looked best before anyone listened. It costs 7 points
 on edited and processed sounds (74% against 81%) and gains 5 in music (61% against
-56%). Both are experimental profiles in [Linda](research/linda/README.md), and either can
+56%). Both are experimental profiles in [Linda](https://github.com/Carnival-Science/Linda/blob/main/docs/README.md), and either can
 be replaced without touching the rest of Punks.
 
 On the whole 91,000-file library, `punks-cli index` took 20 minutes the first time and
