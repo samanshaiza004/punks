@@ -167,7 +167,7 @@ Dated investigations, kept as records:
 [Alicorn UI audit](docs/alicorn-ui-audit.md),
 [native folder dialog](docs/native-dialog-investigation.md),
 [styling comparison](docs/research/punks-styling-consumer-comparison.md),
-[Linda analysis library](docs/research/linda/README.md).
+[Linda analysis library](https://github.com/Carnival-Science/Linda).
 
 ## License
 
