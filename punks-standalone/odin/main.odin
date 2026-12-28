@@ -5,11 +5,13 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import arena "core:mem/virtual"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 import ui_webgpu "alicorn:ui/webgpu"
 import "alicorn:testui/capture"
+import capture_webgpu "alicorn:testui/capture/webgpu"
 import tree_view "alikit:tree_view"
 
 ROW_HEIGHT :: 32
@@ -776,6 +778,18 @@ punks_program :: proc(app: ^App) -> ui.Program(App) {
 	}
 }
 
+// A capture loads real waveforms, so it keeps the audio device but plays at zero
+// volume: nothing may be heard while frames are being taken. It also waits for the
+// first state, which no capture step could wait for on an empty window.
+capture_start :: proc(app: ^App, window: ui.Application_Context) {
+	start(app, window)
+	send(app, Command{op="volume", value=0})
+	for _ in 0..<200 {
+		if app.session == nil || (read_state(app) && app.state.ready) { break }
+		time.sleep(10 * time.Millisecond)
+	}
+}
+
 // app_init acquires what must exist before the first description. app_destroy
 // releases it after the host has returned.
 app_init :: proc(app: ^App) {
@@ -843,7 +857,11 @@ main :: proc() {
 	defer app_destroy(&app)
 
 	program := punks_program(&app)
-	if capture.command_line(&app, program, width=960, height=720) { return }
+	// Capture draws with the renderer the window would use.
+	if !sdl_gpu { capture_webgpu.use() }
+	captured := program
+	captured.on_start = capture_start
+	if capture.command_line(&app, captured, width=960, height=720) { return }
 	if sdl_gpu {
 		// The previous renderer, kept for comparison until Alicorn retires it.
 		ui.run(&app, program, title="Punks", width=960, height=720)

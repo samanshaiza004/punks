@@ -1,0 +1,510 @@
+#!/usr/bin/env python3
+"""Captures the real Punks app in a fixed set of scenes, so design changes can be compared.
+
+    python tools/design_review.py --scene all
+    python tools/design_review.py --scene library,selected --matrix full --label "denser rows"
+    python tools/design_review.py --compare out/before out/after
+
+Needs a build with capture (see docs/design-review.md). Standard library; Pillow,
+if installed, adds the contact sheet and pixel differences.
+"""
+import argparse
+import concurrent.futures
+import html
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from design_fixture import generate
+
+try:
+    from PIL import Image, ImageChops, ImageDraw
+except ImportError:
+    Image = None
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TIMEOUT = 60
+
+# --- Scenes ------------------------------------------------------------------
+# Steps are capture options. Targets are accessible names a redesign should keep
+# (file names, "Search", "Find similar", "Index sounds"), or "key:NAME".
+# A step only sees the backend's answer through --wait-for, and --wait-for only
+# sees controls that are not there yet, which is why some scenes play a sound to
+# its end ("Pause", then "Start") before going on.
+
+
+def wait(name):
+    return ["--wait-for", name]
+
+
+def click(name):
+    return ["--click", name]
+
+
+def press(key):
+    return ["--press", key]
+
+
+def heard(name):
+    """Selects a sound of over a second and lets it finish, so the frame is stopped and settled."""
+    return wait(name) + click(name) + wait("Pause") + wait("Start")
+
+
+def searched(text, result):
+    return click("Search") + ["--type", text, "--advance", "200"] + wait(result)
+
+
+# Keeps the pointer's tooltip and hover state out of the frame.
+AWAY = ["--hover", "Search"]
+
+PICK = "808 Kick - Long.wav"
+
+
+def arrowed(downs):
+    """Selects the pick from the keyboard, which works however little of the list fits."""
+    return wait(PICK) + press("Down") * downs + wait("Pause") + wait("Start")
+
+
+# The pick is the first file in "Session picks", and the first after one folder in "Drum kits".
+INDEX = arrowed(2) + press("s") + wait("Index sounds")
+# "Overall" appears once indexing is done. Nothing is played until then: caching a
+# waveform writes to the library's database while the indexer is using it. Playing
+# the reference afterwards gives the search and the status line time to arrive; the
+# second time leaves focus in the same place however early the results came.
+REPLAY = click("Play reference") + wait("Pause") + wait("Start")
+SIMILAR = INDEX + click("Index sounds") + wait("Overall") + REPLAY * 2
+
+# name, folder in the fixture (None: no folder), steps, and what differs.
+SCENES = {
+    "first-launch": (None, [], {}),
+    "library": ("", wait("Drum kits"), {}),
+    "folder": ("Drum kits", wait(PICK), {}),
+    "selected": ("Session picks", arrowed(1), {}),
+    # Caught mid-playback: the playhead and time differ from run to run.
+    "playing": ("Session picks", wait("90 BPM Break Loop.wav") + click("90 BPM Break Loop.wav")
+                + wait("Pause") + AWAY, {"varies": True}),
+    "search": ("", wait("Drum kits") + searched("kick", PICK), {}),
+    # Nothing new appears when a search finds nothing, so stopping a long sound is what
+    # delivers the answer.
+    "no-results": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause")
+                   + searched("zzqx", "Pause") + click("Stop") + wait("Start") + AWAY, {}),
+    "similar-ask": ("Drum kits", INDEX + AWAY, {}),
+    "similar": ("Drum kits", SIMILAR + AWAY, {}),
+    "similar-attack": ("Drum kits", SIMILAR + click("Attack") + REPLAY * 2 + AWAY, {}),
+    # The refusal brings no new control, so the loop is played through while it arrives.
+    "too-long": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause")
+                 + click("Stop") + wait("Start") + press("s") + wait("Play reference")
+                 + click("Play reference") + wait("Pause") + wait("Start") + AWAY, {}),
+    "long-names": ("Reference/Long names",
+                   heard("Kick - Layered 909 Plus Acoustic Room Mic Parallel Compressed Saturated Resampled Twice.wav")
+                   + AWAY, {}),
+    "unicode": ("Reference/Unicode names", heard("Bassdrum Ø Überlang.wav") + AWAY, {}),
+    # Without audio nothing plays, so clearing a search is what delivers the selection.
+    "audio-unavailable": ("Session picks", wait(PICK) + searched("clap", "Clap - Dry.wav") + click("Clap - Dry.wav")
+                          + press("escape") + wait("90 BPM Break Loop.wav"), {"no_audio": True}),
+    "keyboard": ("Session picks", heard(PICK) + press("shift+Tab") + press("Tab") + AWAY, {}),
+    "context-menu": ("Session picks", heard(PICK) + press("Context_Menu"), {}),
+    "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav"), {}),
+}
+
+BASE = ("1100x760", 1.0)
+REQUIRED = [("360x720", 1.0), ("800x600", 1.0), ("1920x1080", 1.0), ("1100x760", 1.5)]
+FULL = [("960x720", 1.0), ("1280x800", 1.0)]
+VARIED_SCENES = ("library", "selected", "similar")
+
+
+def variant_id(scene, size, text_scale):
+    name = f"{scene}@{size}"
+    return name if text_scale == 1.0 else f"{name}-text{text_scale}"
+
+
+def plan(names, matrix):
+    jobs = [(name, *BASE) for name in names]
+    extra = REQUIRED + (FULL if matrix == "full" else [])
+    jobs += [(name, size, scale) for name in names if name in VARIED_SCENES for size, scale in extra]
+    return jobs
+
+
+# --- Capture -----------------------------------------------------------------
+
+def find_exe():
+    name = "punks.exe" if os.name == "nt" else "punks"
+    for folder in ("target/windows-x86_64/debug", "target/debug", "target/windows-x86_64/release", "target/release"):
+        path = os.path.join(ROOT, folder, name)
+        if os.path.exists(path):
+            return path
+    sys.exit("No Punks executable found. Build with capture first, or pass --exe.")
+
+
+def capture(exe, fixture, work, out, job, renderer):
+    scene, size, text_scale = job
+    folder, steps, options = SCENES[scene]
+    ident = variant_id(*job)
+    result = {"id": ident, "scene": scene, "size": size, "text_scale": text_scale,
+              "varies": options.get("varies", False), "problem": None}
+    # A fresh copy, because indexing writes into it. The fixed tail keeps the
+    # breadcrumbs, which are on screen, the same from run to run.
+    library = os.path.join(work, ident, "Home", "Producer", "Samples")
+    shutil.copytree(fixture, library)
+    destination = os.path.join(out, ident)
+    os.makedirs(destination, exist_ok=True)
+    for stale in ("frame.png", "frame.json", "tree.json", "metrics.json"):
+        if os.path.exists(os.path.join(destination, stale)):
+            os.remove(os.path.join(destination, stale))
+    command = [exe, "--no-settings"]
+    if options.get("no_audio"):
+        command.append("--no-audio")
+    if renderer:
+        command.append(f"--renderer={renderer}")
+    if folder is not None:
+        command += ["--folder", os.path.join(library, *folder.split("/")) if folder else library]
+    command += ["--capture", os.path.join(destination, "frame"), "--size", size]
+    if text_scale != 1.0:
+        command += ["--text-scale", str(text_scale)]
+    command += steps
+    started = time.monotonic()
+    try:
+        run = subprocess.run(command, capture_output=True, timeout=TIMEOUT, cwd=ROOT)
+        if run.returncode != 0:
+            lines = run.stderr.decode("utf-8", "replace").strip().splitlines()
+            result["problem"] = next((line for line in lines if line.startswith("capture failed")),
+                                     lines[-1] if lines else f"exit status {run.returncode}")
+    except subprocess.TimeoutExpired:
+        result["problem"] = f"timed out after {TIMEOUT} s"
+    result["seconds"] = round(time.monotonic() - started, 1)
+    tree_path = os.path.join(destination, "tree.json")
+    if os.path.exists(os.path.join(destination, "frame.json")):
+        os.replace(os.path.join(destination, "frame.json"), tree_path)
+        with open(tree_path, encoding="utf-8") as f:
+            tree = json.load(f)
+        result["renderer"] = tree.get("renderer")
+        result["metrics"] = metrics(tree)
+        write_json(os.path.join(destination, "metrics.json"), result["metrics"])
+    elif not result["problem"]:
+        result["problem"] = "nothing was written"
+    result["image"] = os.path.exists(os.path.join(destination, "frame.png"))
+    shutil.rmtree(os.path.join(work, ident), ignore_errors=True)
+    return result
+
+
+# --- Metrics -----------------------------------------------------------------
+
+def intersect(a, b):
+    left, top = max(a[0], b[0]), max(a[1], b[1])
+    right, bottom = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+    return [left, top, max(0, right - left), max(0, bottom - top)]
+
+
+def inside(rect, other, slack=0.5):
+    return (rect[0] >= other[0] - slack and rect[1] >= other[1] - slack
+            and rect[0] + rect[2] <= other[0] + other[2] + slack
+            and rect[1] + rect[3] <= other[1] + other[3] + slack)
+
+
+def element_name(semantic):
+    return semantic.get("name") or semantic.get("value") or ""
+
+
+def metrics(tree):
+    nodes = {n["id"]: n for n in tree["nodes"]}
+    semantics = tree["semantics"]
+    viewport = [0, 0, *tree["viewport"]]
+    height = viewport[3]
+
+    def ancestors(node_id):
+        while node_id in nodes:
+            yield node_id
+            node_id = nodes[node_id]["parent"]
+
+    # Controls: what assistive technology can act on and that is drawn somewhere.
+    controls = []
+    for s in semantics:
+        node = nodes.get(s.get("node"))
+        if node and s["actions"] and "bounds" in node:
+            controls.append((s, node))
+
+    regions = [n for n in tree["nodes"] if n["kind"] == "Scroll_Region"]
+    results = next((n for n in regions if n.get("key") == "audio-results" or "result" in n.get("label", "").lower()),
+                   None)
+    in_region = {s["id"] for s, n in controls if any(nodes[a]["kind"] == "Scroll_Region" for a in ancestors(n["parent"]))}
+
+    rows = []
+    if results:
+        rows = [(s, n) for s, n in controls if results["id"] in ancestors(n["parent"])]
+    full_rows = [s for s, n in rows
+                 if n["bounds"][3] > 0 and inside(n["bounds"], intersect(n["clip"], viewport))]
+
+    # The deck: its key, or else the smallest container of the waveform and Stop.
+    deck = next((n for n in tree["nodes"] if n.get("key") == "audition-deck"), None)
+    if not deck:
+        chains = [list(ancestors(s["node"])) for s in semantics
+                  if element_name(s) in ("Waveform position", "Stop") and s.get("node") in nodes]
+        if len(chains) >= 2:
+            deck = next((nodes[a] for a in chains[0] if all(a in c for c in chains[1:])), None)
+
+    cut_off = [element_name(s) for s, n in controls
+               if s["id"] not in in_region and not inside(n["bounds"], intersect(n["clip"], viewport), 1)]
+    outside = [element_name(s) for s, n in controls
+               if s["id"] not in in_region and not inside(n["bounds"], viewport, 1)]
+
+    pressable = [(s, n, intersect(intersect(n["bounds"], n["clip"]), viewport)) for s, n in controls
+                 if set(s["actions"]) - {"Focus"} and not s["role"].startswith("Menu")]  # menus cover on purpose
+    overlaps = []
+    for i, (a, an, ar) in enumerate(pressable):
+        for b, bn, br in pressable[i + 1:]:
+            over = intersect(ar, br)
+            if over[2] > 1 and over[3] > 1 and an["id"] not in ancestors(bn["id"]) and bn["id"] not in ancestors(an["id"]):
+                overlaps.append([element_name(a), element_name(b)])
+
+    # Text cut by its container. Rows half scrolled out of a list are not a fault.
+    clipped = []
+    for n in tree["nodes"]:
+        if n["kind"] != "Text" or "bounds" not in n or n["bounds"][2] <= 0:
+            continue
+        if any(nodes[a]["kind"] == "Scroll_Region" for a in ancestors(n["parent"])):
+            continue
+        visible = intersect(intersect(n["bounds"], n["clip"]), viewport)
+        if visible[2] * visible[3] < n["bounds"][2] * n["bounds"][3] - n["bounds"][2]:
+            text = next((element_name(s) for s in semantics if s.get("node") == n["id"]), "")
+            clipped.append(text or str(n.get("key", "")))
+
+    focus = next((s for s in semantics if s["id"] == tree["focus"]["semantic"]), None)
+    share = lambda n: round(intersect(n["bounds"], viewport)[3] / height, 3) if n else None
+    return {
+        "visible_result_rows": len(full_rows) if results else 0,
+        "results_height_share": share(results),
+        "deck_height_share": share(deck),
+        "clipped_text": clipped,
+        "missing_glyph_nodes": sum(1 for n in tree["nodes"] if n.get("missing_glyphs")),
+        "controls_outside_window": outside,
+        "controls_cut_off": cut_off,
+        "overlapping_controls": overlaps,
+        "unnamed_controls": [s["role"] for s, _ in controls if not element_name(s)],
+        "ghost_semantics": [f'{s["role"]} {element_name(s)}'.strip() for s in semantics
+                            if not s.get("node") and s["role"] != "Text_Run"],
+        "focus": {"name": element_name(focus) if focus else None, "visible": tree["focus"]["visible"]},
+        "motion_active": tree["frame"]["motion_active"],
+        "wake_pending": tree["frame"]["wake_pending"],
+    }
+
+
+def count(value):
+    return len(value) if isinstance(value, list) else value
+
+
+# --- Output ------------------------------------------------------------------
+
+def write_json(path, value):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(value, f, indent=1, ensure_ascii=False)
+
+
+def page(path, title, body):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>
+<style>body{{font:14px system-ui,sans-serif;background:#111;color:#ddd;margin:24px}}
+img{{max-width:100%;border:1px solid #444}}.row{{display:flex;gap:12px;align-items:flex-start}}.row>div{{flex:1;min-width:0}}
+pre{{white-space:pre-wrap;background:#1b1b1b;padding:8px}}a{{color:#8cf}}.bad{{color:#f88}}</style>
+<h1>{html.escape(title)}</h1>
+{body}""")
+
+
+def index_page(out, label, results):
+    body = []
+    for r in results:
+        problem = f'<p class="bad">{html.escape(r["problem"])}</p>' if r["problem"] else ""
+        summary = {k: count(v) for k, v in r.get("metrics", {}).items() if k != "focus"}
+        image = f'<img src="{r["id"]}/frame.png" loading="lazy">' if r["image"] else ""
+        body.append(f'<h2 id="{r["id"]}">{r["id"]}</h2>{problem}'
+                    f'<p><a href="{r["id"]}/tree.json">tree</a> <a href="{r["id"]}/metrics.json">metrics</a></p>'
+                    f'<pre>{html.escape(json.dumps(summary))}</pre>{image}')
+    page(os.path.join(out, "index.html"), f"Punks design review {label}".strip(), "\n".join(body))
+
+
+def contact_sheet(out, results):
+    if Image is None:
+        print("note: Pillow is not installed, so no contact sheet")
+        return
+    cell, label, columns = 440, 18, 4
+    shots = [r for r in results if r["image"]]
+    if not shots:
+        return
+    sheet = Image.new("RGB", (cell * columns, (cell * 3 // 4 + label) * -(-len(shots) // columns)), (20, 20, 20))
+    draw = ImageDraw.Draw(sheet)
+    for i, r in enumerate(shots):
+        x, y = cell * (i % columns), (cell * 3 // 4 + label) * (i // columns)
+        with Image.open(os.path.join(out, r["id"], "frame.png")) as image:
+            image = image.convert("RGB")
+            image.thumbnail((cell - 8, cell * 3 // 4 - 4))
+            sheet.paste(image, (x + 4, y + label))
+        draw.text((x + 4, y + 4), r["id"] + ("  FAILED" if r["problem"] else ""), fill=(230, 230, 230))
+    sheet.save(os.path.join(out, "contact-sheet.png"))
+
+
+def run(exe, out, jobs, label, renderer):
+    os.makedirs(out, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="punks-design-")
+    started = time.monotonic()
+    try:
+        fixture = os.path.join(work, "fixture")
+        generate(fixture)
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(lambda job: capture(exe, fixture, work, out, job, renderer), jobs))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    seconds = round(time.monotonic() - started, 1)
+    write_json(os.path.join(out, "summary.json"), {"label": label, "seconds": seconds, "captures": results})
+    index_page(out, label, results)
+    contact_sheet(out, results)
+    failed = [r for r in results if r["problem"]]
+    print(f"{len(results) - len(failed)}/{len(results)} captures in {seconds} s -> {os.path.join(out, 'index.html')}")
+    for r in failed:
+        print(f"FAILED {r['id']}: {r['problem']}")
+    return results
+
+
+# --- Compare -----------------------------------------------------------------
+
+def pixel_difference(before, after, target=None):
+    """Percent of pixels that differ; None without Pillow or both images."""
+    if Image is None or not (os.path.exists(before) and os.path.exists(after)):
+        return None
+    with Image.open(before) as a, Image.open(after) as b:
+        a, b = a.convert("RGB"), b.convert("RGB")
+        if a.size != b.size:
+            return 100.0
+        r, g, bl = ImageChops.difference(a, b).split()
+        mask = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v else 0)
+        changed = mask.histogram()[255]
+        if target and changed:
+            Image.composite(Image.new("RGB", a.size, (255, 0, 200)), a.point(lambda v: v // 3), mask).save(target)
+        return round(100 * changed / (a.size[0] * a.size[1]), 3)
+
+
+def elements(tree):
+    """Elements by role, name and occurrence, or by role and position among the unnamed."""
+    found, seen = {}, {}
+    for s in tree["semantics"]:
+        if s["role"] == "Text_Run":
+            continue
+        base = f'{s["role"]} "{element_name(s)}"'
+        seen[base] = seen.get(base, 0) + 1
+        found[base if seen[base] == 1 else f"{base} #{seen[base]}"] = s
+    return found
+
+
+def diff_trees(before, after):
+    a, b = elements(before), elements(after)
+    moved, changed = [], []
+    for key in a.keys() & b.keys():
+        x, y = a[key], b[key]
+        xb, yb = x.get("bounds"), y.get("bounds")
+        if xb and yb and any(abs(p - q) > 0.5 for p, q in zip(xb, yb)):
+            moved.append({"element": key, "before": xb, "after": yb})
+        for field in ("states", "enabled", "actions", "value", "description"):
+            if x.get(field) != y.get(field):
+                changed.append({"element": key, "field": field, "before": x.get(field), "after": y.get(field)})
+    return {"added": sorted(b.keys() - a.keys()), "removed": sorted(a.keys() - b.keys()),
+            "moved": sorted(moved, key=lambda m: m["element"]), "changed": sorted(changed, key=lambda c: c["element"])}
+
+
+def load(path):
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def compare(base, candidate, out):
+    os.makedirs(out, exist_ok=True)
+    names = lambda d: {n for n in os.listdir(d) if os.path.exists(os.path.join(d, n, "tree.json"))}
+    before_ids, after_ids = names(base), names(candidate)
+    report = {"only_before": sorted(before_ids - after_ids), "only_after": sorted(after_ids - before_ids), "scenes": {}}
+    body = [f"<p>Only before: {report['only_before']}<br>Only after: {report['only_after']}</p>"]
+    link = lambda path: html.escape(os.path.relpath(path, out).replace(os.sep, "/"))
+    for ident in sorted(before_ids & after_ids):
+        one, two = os.path.join(base, ident), os.path.join(candidate, ident)
+        difference = os.path.join(out, f"{ident}.diff.png")
+        if os.path.exists(difference):
+            os.remove(difference)
+        entry = {"pixels_changed_percent": pixel_difference(os.path.join(one, "frame.png"),
+                                                            os.path.join(two, "frame.png"), difference)}
+        a, b = load(os.path.join(one, "tree.json")), load(os.path.join(two, "tree.json"))
+        entry.update(diff_trees(a, b))
+        ma, mb = metrics(a), metrics(b)
+        if ma["focus"] != mb["focus"]:
+            entry["focus"] = {"before": ma["focus"], "after": mb["focus"]}
+        entry["metrics"] = {k: {"before": count(ma[k]), "after": count(mb[k])}
+                            for k in ma if k != "focus" and ma[k] != mb[k]}
+        report["scenes"][ident] = entry
+        images = [f'<div><p>{title}</p><img src="{link(os.path.join(d, "frame.png"))}" loading="lazy"></div>'
+                  for title, d in (("before", one), ("after", two))]
+        if os.path.exists(difference):
+            images.append(f'<div><p>difference</p><img src="{ident}.diff.png" loading="lazy"></div>')
+        body.append(f'<h2>{ident}: {entry["pixels_changed_percent"]}% of pixels</h2>'
+                    f'<div class="row">{"".join(images)}</div>'
+                    f'<details><summary>tree and metric changes</summary>'
+                    f'<pre>{html.escape(json.dumps(entry, indent=1, ensure_ascii=False))}</pre></details>')
+    write_json(os.path.join(out, "compare.json"), report)
+    page(os.path.join(out, "index.html"), "Punks design comparison", "\n".join(body))
+    for ident, entry in report["scenes"].items():
+        print(f"{ident:34} pixels {entry['pixels_changed_percent']}%  +{len(entry['added'])} "
+              f"-{len(entry['removed'])} moved {len(entry['moved'])} changed {len(entry['changed'])}")
+    print(f"-> {os.path.join(out, 'index.html')}")
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--scene", default="all", help="all, or names: " + ", ".join(SCENES))
+    parser.add_argument("--matrix", choices=["required", "full"], default="required")
+    parser.add_argument("--exe")
+    parser.add_argument("--out", help="output folder (default out/design-review)")
+    parser.add_argument("--label", default="")
+    parser.add_argument("--renderer", choices=["sdl-gpu"], help="the previous renderer, for comparison")
+    parser.add_argument("--repeat", type=int, default=1, help="2 captures twice and reports differences")
+    parser.add_argument("--compare", nargs=2, metavar=("BASE_DIR", "CANDIDATE_DIR"))
+    args = parser.parse_args()
+
+    if args.compare:
+        base, candidate = map(os.path.abspath, args.compare)
+        compare(base, candidate, os.path.abspath(args.out or os.path.join(candidate, "compare")))
+        return 0
+    names = list(SCENES) if args.scene == "all" else args.scene.split(",")
+    unknown = [n for n in names if n not in SCENES]
+    if unknown:
+        parser.error(f"unknown scene {', '.join(unknown)}")
+    exe = os.path.abspath(args.exe) if args.exe else find_exe()
+    out = os.path.abspath(args.out or os.path.join(ROOT, "out", "design-review"))
+    jobs = plan(names, args.matrix)
+    results = run(exe, out, jobs, args.label, args.renderer)
+    failed = any(r["problem"] for r in results)
+
+    for n in range(2, args.repeat + 1):
+        again = os.path.join(out, f"repeat-{n}")
+        second = run(exe, again, jobs, args.label, args.renderer)
+        failed = failed or any(r["problem"] for r in second)
+        differing, expected = [], []
+        for r in results:
+            paths = [os.path.join(d, r["id"], "frame.png") for d in (out, again)]
+            if not all(os.path.exists(p) for p in paths):
+                continue
+            percent = pixel_difference(*paths)
+            if percent is None:
+                with open(paths[0], "rb") as a, open(paths[1], "rb") as b:
+                    percent = 0 if a.read() == b.read() else "some"
+            if percent:
+                (expected if r["varies"] else differing).append(f"{r['id']} ({percent}%)")
+        print(f"reproducibility run {n}: " + (f"DIFFERS: {', '.join(differing)}" if differing else "all pixels match"))
+        if expected:
+            print(f"  expected to vary: {', '.join(expected)}")
+        failed = failed or bool(differing)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

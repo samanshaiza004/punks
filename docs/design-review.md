@@ -1,0 +1,69 @@
+# Design review captures
+
+`tools/design_review.py` draws the real app, without a window, in a fixed set of
+scenes against a generated sample library. It needs a capture build
+(`./tools/build.ps1 -Capture`) and Python 3; Pillow adds the contact sheet and
+pixel differences.
+
+```sh
+python tools/design_review.py --scene all --out out/before
+python tools/design_review.py --scene library,selected --matrix full
+python tools/design_review.py --scene all --repeat 2        # reproducibility
+python tools/design_review.py --compare out/before out/after
+```
+
+Each capture writes `frame.png`, `tree.json` and `metrics.json`; a run adds
+`summary.json`, `index.html` and `contact-sheet.png`. A comparison writes
+`compare.json` and an `index.html` with before, after and difference images to
+`AFTER/compare`. A failed step still writes the frame it failed on; the run
+lists it and exits with status 1. At 360 pixels wide a failure can be the
+finding: a control that cannot be reached.
+
+The `required` matrix is every scene at 1100x760, plus library, selected and
+similar at 360x720, 800x600, 1920x1080 and 1100x760 with text at 1.5. `full` adds
+960x720 and 1280x800.
+
+## Scenes
+
+The table in `tools/design_review.py` defines them. Targets are accessible names
+and a few stable keys; update the table when a redesign renames one.
+
+| Scene | Shows |
+| --- | --- |
+| `first-launch` | No folder open |
+| `library` | The root of the fixture library |
+| `folder` | A folder of drum sounds |
+| `selected` | A sound selected, played to its end |
+| `playing` | A loop mid-playback (differs between runs) |
+| `search` | Filename search with duplicate names |
+| `no-results` | A search that matches nothing |
+| `similar-ask` | Search by sound in a folder not indexed yet |
+| `similar`, `similar-attack` | Ranked results, overall and by attack |
+| `too-long` | Search by sound refused for a 6 s loop |
+| `long-names`, `unicode` | Very long and non-Latin file names |
+| `audio-unavailable` | `--no-audio` |
+| `keyboard` | A focus ring reached by Tab |
+| `context-menu` | A row's menu |
+| `many-files` | 400 files in a virtual list |
+
+Not available yet, because the app has no such feature: comparison, favorites,
+compact dock and settings.
+
+## Sound and determinism
+
+With `--no-audio` the app cannot load waveforms, so other scenes use the audio
+device. A capture sets the volume to zero before anything plays, which is why the
+slider reads 0%. Captures use the WebGPU renderer, as the window does;
+`--renderer sdl-gpu` draws with the previous one. Images from different machines
+or drivers are not comparable.
+
+## Limits of the metrics
+
+- `clipped_text` is text cut by its container outside scrolling lists. Ellipsis
+  cannot be detected from the tree; look at the image.
+- `overlapping_controls` compares actionable elements that do not contain each
+  other. It does not know which one is on top by design.
+- Text contrast is not measured: backgrounds with gradients and materials cannot
+  be read reliably from the tree.
+- `missing_glyphs` reflects the bundled fonts only; a window may fall back to a
+  system font.
