@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 mod worker;
-use sounds::{Indexing, SoundWorker};
+use sounds::{Freshness, Indexing, SoundWorker};
 use std::sync::Arc;
 use std::time::Duration;
 pub use worker::WakeCallback;
@@ -743,6 +743,7 @@ pub struct SampleBrowser {
     indexing: Option<Indexing>,
     /// What the last indexing run left out, so a gap is never silent.
     index_report: Option<(PathBuf, IndexReport)>,
+    freshness: Freshness,
 }
 
 /// Max analysis completions folded into caches per frame, so a fast worker
@@ -832,6 +833,7 @@ impl SampleBrowser {
             sounds,
             indexing: None,
             index_report: None,
+            freshness: Freshness::default(),
         };
 
         browser.set_volume(cfg.volume);
@@ -973,7 +975,9 @@ impl SampleBrowser {
             }
             // Jobs were enqueued during the scan; kick the worker to drain them.
             for &i in &scanned {
-                self.sounds.forget(&self.libraries[i].root);
+                let root = &self.libraries[i].root;
+                self.sounds.forget(root);
+                self.freshness.check(root.clone(), &mut self.workers);
                 let _ = self
                     .analysis_tx
                     .send(AnalysisMsg::Drain(self.libraries[i].root.clone()));
@@ -1023,7 +1027,10 @@ impl SampleBrowser {
         if self.poll_sounds() {
             changed = true;
         }
-        if self.indexing.is_some() {
+        if self.freshness.poll(&mut self.workers) {
+            changed = true;
+        }
+        if self.indexing.is_some() || self.freshness.busy() {
             pending = true;
         }
         if self.libraries.iter().any(|ctx| ctx.health_rx.is_some()) {
@@ -1113,6 +1120,10 @@ impl SampleBrowser {
         self.last_error = None;
         self.clear_search();
         self.attach_library_for_active();
+        // A library being scanned is checked once that is done.
+        if self.library_state() != LibraryState::Scanning {
+            self.check_index();
+        }
         Ok(())
     }
 
@@ -1348,6 +1359,7 @@ impl SampleBrowser {
             return;
         };
         self.last_error = None;
+        self.check_index();
         let mut next = self.sounds.find(root, reference.to_path_buf(), part);
         if let Some(old) = self.active_mut().similar.take() {
             next.keep_showing(old);
@@ -1393,6 +1405,21 @@ impl SampleBrowser {
         }
     }
 
+    /// How many files of the current library its search index does not reflect:
+    /// new, changed or removed. [`index_sounds`](Self::index_sounds) brings it
+    /// up to date. 0 when there is no index. Looked up in the background when a
+    /// folder is opened, searched or indexed.
+    pub fn stale_files(&self) -> usize {
+        let root = self.sound_root();
+        root.map_or(0, |r| self.freshness.stale_files(&r))
+    }
+
+    fn check_index(&mut self) {
+        if let Some(root) = self.sound_root() {
+            self.freshness.check(root, &mut self.workers);
+        }
+    }
+
     /// The library being indexed, with `(done, total)`. The total is 0 while its
     /// files are being listed.
     pub fn index_progress(&self) -> Option<(&Path, usize, usize)> {
@@ -1422,6 +1449,7 @@ impl SampleBrowser {
             Ok(report) => {
                 self.index_report = Some((root.clone(), report));
                 self.sounds.forget(&root);
+                self.freshness.check(root.clone(), &mut self.workers);
                 // Indexing may have created the library or changed its files.
                 if let Some(i) = self.libraries.iter().position(|c| c.root == root) {
                     self.libraries[i].reload();
@@ -1429,12 +1457,12 @@ impl SampleBrowser {
                     self.attach_library_for_active();
                 }
                 for tab in &mut self.tabs {
-                    let waiting =
-                        |s: &SimilarSearch| s.root == root && s.status == SimilarStatus::NotIndexed;
-                    if let Some(old) = tab.similar.take_if(|s| waiting(s)) {
+                    // Searches waiting for an index, and results from the old one.
+                    if let Some(old) = tab.similar.take_if(|s| s.root == root) {
                         let reference = old.reference.clone();
                         let mut next = self.sounds.find(root.clone(), reference, old.part);
                         next.keep_showing(old);
+                        next.refreshing();
                         tab.similar = Some(next);
                     }
                 }

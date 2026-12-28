@@ -132,6 +132,16 @@ impl SimilarityStore {
         Ok(known)
     }
 
+    /// The contents already dealt with, as [`known`](Self::known) sees them,
+    /// without reading any representation. Cheap enough to ask on opening.
+    pub fn hashes(&self, generation: u32) -> Result<HashSet<String>, LibraryError> {
+        let mut rows = self
+            .conn
+            .prepare("SELECT content_hash FROM sound WHERE skipped IS NULL OR generation = ?1")?;
+        let rows = rows.query_map([generation], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Store a batch, replacing what was known about the same contents.
     pub fn store(&mut self, batch: &[SoundRecord], generation: u32) -> Result<(), LibraryError> {
         let tx = self.conn.transaction()?;

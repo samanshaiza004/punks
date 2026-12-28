@@ -72,7 +72,9 @@ opened indexes and the last reference in memory. A search belongs to a tab and c
 its listing until it is closed, so the folder or text results are still there
 afterwards. Starting another search leaves the current results up until it is done.
 Indexing runs on its own worker, one library at a time, and answers the search that
-was waiting for it.
+was waiting for it, or repeats the one over the old index. Whether an index is behind
+its folder is looked up on another worker, comparing file sizes and times with what
+the library recorded and their contents with what the index holds.
 
 `punks-bench` compares candidate methods using Linda's recipes, so what it measures is
 what ships. See [`similarity-m0.md`](similarity-m0.md).

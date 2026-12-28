@@ -366,3 +366,40 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     let s = c.wait(|s| s.similar.status.is_empty()).1;
     assert_eq!(s.total, 1);
 }
+
+#[test]
+fn files_added_and_removed_after_indexing_are_reported_and_refreshed() {
+    let f = Fixture::new(0);
+    for (name, hz) in [("a.wav", 60.0), ("b.wav", 900.0)] {
+        std::fs::write(f.0.join(name), tone(hz)).unwrap();
+    }
+    let c = Client::new();
+    c.open(&f);
+    let reference = f.0.join("a.wav");
+    c.send(json!({"v":1,"op":"find_similar","path":reference}));
+    c.wait(|s| s.similar.status == "not_indexed");
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    let s = c
+        .wait(|s| s.similar.status == "ready" && !s.indexing.active)
+        .1;
+    assert_eq!((s.total, s.indexing.stale_files), (1, 0));
+
+    std::fs::write(f.0.join("c.wav"), tone(66.0)).unwrap();
+    std::fs::remove_file(f.0.join("b.wav")).unwrap();
+    c.send(json!({"v":1,"op":"open","path":f.0}));
+    c.wait(|s| s.indexing.stale_files == 2);
+
+    c.send(json!({"v":1,"op":"find_similar","path":reference}));
+    let old = c.wait(|s| s.similar.status == "ready").1;
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    let s = c
+        .wait(|s| {
+            s.similar.status == "ready"
+                && s.indexing.stale_files == 0
+                && s.listing_revision > old.listing_revision
+        })
+        .1;
+    let w = c.window(s.entries);
+    let names: Vec<_> = w.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["c.wav"]);
+}

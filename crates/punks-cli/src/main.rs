@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linda::Analyzer;
+use punks_core::filesystem;
 use punks_core::similarity::{
     self, Case, Cases, Label, Match, MatchPart, Progress, Query, SearchMethod, SoundIndex,
 };
+use punks_core::SUPPORTED_EXTENSIONS;
 
 use args::Args;
 
@@ -24,6 +26,18 @@ Search a sample library by sound. Experimental: methods and output may change.
   punks-cli index FOLDER [--json] [--failures]
       Add a folder's sounds to its search index, or bring it up to date.
       --failures lists every file that could not be decoded.
+
+  punks-cli rescan [FOLDER] [--json] [--failures]
+      The same as index. Default: the library holding the current folder.
+
+  punks-cli status [FOLDER] [--json] [--failures]
+      What the index of the library holding FOLDER (default: the current
+      folder) has, what it left out, and how many files are new, changed or
+      removed since.
+
+  punks-cli search QUERY [FOLDER] [--json]
+      List the sounds in FOLDER (default: the current folder) and below whose
+      file name contains QUERY, ignoring case. Needs no index.
 
   punks-cli similar FILE [options]
       List the library sounds closest to FILE.
@@ -68,7 +82,21 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args[0].as_str() {
-        "index" => index(Args::parse(&args[1..], &[], &["--json", "--failures"])?),
+        "index" => {
+            let args = Args::parse(&args[1..], &[], &["--json", "--failures"])?;
+            let folder = full_path(args.one("a folder to index")?)?;
+            index(&args, &folder)
+        }
+        "rescan" => {
+            let args = Args::parse(&args[1..], &[], &["--json", "--failures"])?;
+            let folder = match args.optional()? {
+                Some(named) => full_path(named)?,
+                None => library_here()?,
+            };
+            index(&args, &folder)
+        }
+        "status" => status(Args::parse(&args[1..], &[], &["--json", "--failures"])?),
+        "search" => search(Args::parse(&args[1..], &[], &["--json"])?),
         "similar" => similar(Args::parse(
             &args[1..],
             &[
@@ -90,12 +118,11 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn index(args: Args) -> Result<(), String> {
-    let folder = full_path(args.one("a folder to index")?)?;
+fn index(args: &Args, folder: &Path) -> Result<(), String> {
     let mut last = std::time::Instant::now();
     let mut shown = false;
     let (files, report) = similarity::index(
-        &folder,
+        folder,
         &mut |p| match p {
             Progress::Scanning => eprintln!("Looking for new and changed files"),
             // One line a second is enough for a person and bearable in a log.
@@ -111,9 +138,45 @@ fn index(args: Args) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     if args.has("--json") {
-        return print_json(&show::index_json(&folder, &files, &report));
+        return print_json(&show::index_json(folder, &files, &report));
     }
     print(&show::index(&files, &report, args.has("--failures")))
+}
+
+fn status(args: Args) -> Result<(), String> {
+    let root = match args.optional()? {
+        Some(named) => {
+            let folder = full_path(named)?;
+            similarity::library_around(&folder)
+                .ok_or_else(|| format!("{} has not been indexed yet", folder.display()))?
+        }
+        None => library_here()?,
+    };
+    let status = similarity::status(&root).map_err(|e| e.to_string())?;
+    if args.has("--json") {
+        return print_json(&show::status_json(&root, &status));
+    }
+    print(&show::status(&root, &status, args.has("--failures")))
+}
+
+/// The application's search by name, which covers the folder and needs no index.
+fn search(args: Args) -> Result<(), String> {
+    let (query, folder) = match args.all() {
+        [query] if !query.is_empty() => (query, "."),
+        [query, folder] if !query.is_empty() => (query, folder.as_str()),
+        _ => return Err("expected part of a file name, and at most one folder".into()),
+    };
+    let folder = full_path(folder)?;
+    let found =
+        filesystem::search_directory_cancellable(&folder, query, SUPPORTED_EXTENSIONS, || false)
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+    if args.has("--json") {
+        return print_json(&show::search_json(&folder, query, &found));
+    }
+    if found.is_empty() {
+        eprintln!("Nothing to show.");
+    }
+    print(&show::search(&folder, &found))
 }
 
 fn similar(args: Args) -> Result<(), String> {
@@ -233,6 +296,11 @@ fn cases(args: Args) -> Result<(), String> {
         return print_json(&show::cases_json(&kept.cases, &replayed));
     }
     print(&show::cases(&kept.cases, &replayed))
+}
+
+fn library_here() -> Result<PathBuf, String> {
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    similarity::library_around(&here).ok_or_else(|| "no library here; name a folder".into())
 }
 
 fn open(root: &Path) -> Result<SoundIndex, String> {

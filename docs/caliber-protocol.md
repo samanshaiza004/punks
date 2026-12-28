@@ -52,7 +52,7 @@ rejected.
 | `create_library` | — | Initialize the library at the current location. |
 | `find_similar` | `path`, `part` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. |
 | `close_similar` | — | Return to the listing the search covered. |
-| `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed. |
+| `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
 Every command may include `tab_id`. Commands targeting the active browsing view
 are rejected when that ID no longer names the active tab. This prevents delayed
@@ -92,7 +92,12 @@ entry window, `total` and `selected` are its results, closest first, and `select
 `step` and `window` act on them. It stays true on the previous results while another
 search runs. Similarity scores are not published, because they are not calibrated.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
-last finished one in `report`, including what it left out.
+last finished one in `report`, including what it left out. `indexing.stale_files`
+counts the files of the current library that are new, changed or removed since it
+was indexed, and is 0 without an index. It is looked up in the background after
+`open`, `find_similar`, a library scan and an indexing run, not on a timer.
+`index_sounds` keeps the current results up, and when it is done searches again in
+every tab searching that library, keeping the selected sound selected.
 
 The immutable entry resource contains `v`, `listing_revision`, `offset`,
 `total`, and a bounded array of entries. Each entry includes its stable asset

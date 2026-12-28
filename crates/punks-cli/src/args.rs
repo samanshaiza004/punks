@@ -44,6 +44,17 @@ impl Args {
         }
     }
 
+    pub fn all(&self) -> &[String] {
+        &self.positional
+    }
+
+    pub fn optional(&self) -> Result<Option<&str>, String> {
+        match self.positional.is_empty() {
+            true => Ok(None),
+            false => self.one("").map(Some),
+        }
+    }
+
     pub fn none(&self) -> Result<(), String> {
         match self.positional.first() {
             None => Ok(()),

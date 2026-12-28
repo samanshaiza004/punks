@@ -1,12 +1,13 @@
 //! What people and programs get to read.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use punks_core::similarity::{
-    Case, IndexReport, Match, MatchPart, PreparedQuery, Query, Replayed, SearchMethod,
+    Case, IndexReport, IndexStatus, Match, MatchPart, PreparedQuery, Query, Replayed, SearchMethod,
 };
-use punks_core::ScanSummary;
+use punks_core::{FileEntry, ScanSummary};
 use serde_json::{json, Value};
 
 pub fn index(files: &ScanSummary, report: &IndexReport, list_failures: bool) -> String {
@@ -22,7 +23,16 @@ pub fn index(files: &ScanSummary, report: &IndexReport, list_failures: bool) -> 
         "{} distinct sounds can be searched; {} analyzed now in {:.0} s",
         report.sounds, report.analyzed, report.seconds
     );
-    for (reason, n) in &report.skipped {
+    left_out(w, &report.skipped);
+    if files.errors > 0 {
+        let _ = writeln!(w, "{} could not be read", files.errors);
+    }
+    undecodable(w, &report.failed, list_failures);
+    out
+}
+
+fn left_out(w: &mut String, skipped: &BTreeMap<String, usize>) {
+    for (reason, n) in skipped {
         let why = match reason.as_str() {
             "too_long" => format!("longer than {} s, so not one-shots", linda::MAX_SECONDS),
             "silent" => "silent".into(),
@@ -30,23 +40,30 @@ pub fn index(files: &ScanSummary, report: &IndexReport, list_failures: bool) -> 
         };
         let _ = writeln!(w, "{n} left out: {why}");
     }
-    if files.errors > 0 {
-        let _ = writeln!(w, "{} could not be read", files.errors);
+}
+
+fn undecodable(w: &mut String, failed: &[(PathBuf, String)], list: bool) {
+    if failed.is_empty() {
+        return;
     }
-    if !report.failed.is_empty() {
-        let hint = if list_failures {
-            ":"
-        } else {
-            "; list them with --failures"
-        };
-        let _ = writeln!(w, "{} could not be decoded{hint}", report.failed.len());
-        if list_failures {
-            for (path, why) in &report.failed {
-                let _ = writeln!(w, "  {}: {why}", path.display());
-            }
+    let hint = if list {
+        ":"
+    } else {
+        "; list them with --failures"
+    };
+    let _ = writeln!(w, "{} could not be decoded{hint}", failed.len());
+    if list {
+        for (path, why) in failed {
+            let _ = writeln!(w, "  {}: {why}", path.display());
         }
     }
-    out
+}
+
+fn failures_json(failed: &[(PathBuf, String)]) -> Vec<Value> {
+    failed
+        .iter()
+        .map(|(path, why)| json!({ "path": path, "reason": why }))
+        .collect()
 }
 
 pub fn index_json(root: &Path, files: &ScanSummary, report: &IndexReport) -> Value {
@@ -61,11 +78,66 @@ pub fn index_json(root: &Path, files: &ScanSummary, report: &IndexReport) -> Val
         "searchable_sounds": report.sounds,
         "analyzed_now": report.analyzed,
         "skipped": report.skipped,
-        "failed": report.failed.iter()
-            .map(|(path, why)| json!({ "path": path, "reason": why }))
-            .collect::<Vec<_>>(),
+        "failed": failures_json(&report.failed),
         "seconds": report.seconds,
     })
+}
+
+pub fn status(root: &Path, status: &IndexStatus, list_failures: bool) -> String {
+    let mut out = String::new();
+    let w = &mut out;
+    let _ = writeln!(w, "{}", root.display());
+    let _ = writeln!(
+        w,
+        "{} files; {} distinct sounds can be searched; {:.1} MB of search data",
+        status.files,
+        status.sounds,
+        status.index_bytes as f64 / 1e6
+    );
+    left_out(w, &status.skipped);
+    undecodable(w, &status.failed, list_failures);
+    let stale = status.stale;
+    let _ = match stale.total() {
+        0 => writeln!(w, "Up to date."),
+        _ => writeln!(
+            w,
+            "Out of date: {} new, {} changed, {} removed. Run punks-cli rescan.",
+            stale.new, stale.changed, stale.removed
+        ),
+    };
+    out
+}
+
+pub fn status_json(root: &Path, status: &IndexStatus) -> Value {
+    json!({
+        "library": root,
+        "files": status.files,
+        "searchable_sounds": status.sounds,
+        "skipped": status.skipped,
+        "failed": failures_json(&status.failed),
+        "new": status.stale.new,
+        "changed": status.stale.changed,
+        "removed": status.stale.removed,
+        "stale_files": status.stale.total(),
+        "index_bytes": status.index_bytes,
+    })
+}
+
+pub fn search(folder: &Path, found: &[FileEntry]) -> String {
+    let mut out = String::new();
+    for e in found {
+        let path = e.path.strip_prefix(folder).unwrap_or(&e.path);
+        let _ = writeln!(out, "{}", path.display());
+    }
+    out
+}
+
+pub fn search_json(folder: &Path, query: &str, found: &[FileEntry]) -> Value {
+    let results: Vec<Value> = found
+        .iter()
+        .map(|e| json!({ "path": e.path, "name": e.name, "size_bytes": e.size_bytes }))
+        .collect();
+    json!({ "folder": folder, "query": query, "results": results })
 }
 
 pub fn similar(root: &Path, query_ms: f64, results: &[(SearchMethod, Vec<Match>)]) -> String {

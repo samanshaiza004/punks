@@ -462,6 +462,9 @@ pub struct Indexing {
     pub total: usize,
     /// The last run, once finished: what can be searched and what was left out.
     pub report: Option<IndexSummary>,
+    /// Files of the current library that are new, changed or removed since it
+    /// was indexed. `index_sounds` brings it up to date.
+    pub stale_files: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -811,6 +814,7 @@ impl Publication {
         });
         let running = b.index_progress();
         let indexing = Indexing {
+            stale_files: b.stale_files(),
             active: running.is_some(),
             library: running.map(|r| path_text(r.0)).unwrap_or_default(),
             done: running.map(|r| r.1).unwrap_or(0),

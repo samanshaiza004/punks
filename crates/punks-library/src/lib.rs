@@ -751,7 +751,11 @@ impl Library {
             missing: bool,
         }
 
-        let tx = self.conn.transaction()?;
+        // The write lock up front: a reader that upgrades fails at once if the
+        // application's workers committed in between, without waiting.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut summary = ScanSummary::default();
 
         let rows: Vec<Row> = {
