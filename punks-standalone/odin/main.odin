@@ -834,7 +834,8 @@ main :: proc() {
 		if arg == "--no-audio" {
 			app.no_audio = true
 		}
-		if arg == "--no-settings" {
+		// A capture mutes the volume, which must not become the person's setting.
+		if arg == "--no-settings" || arg == "--capture" {
 			app.no_settings = true
 		}
 		if arg == "--trace" {
