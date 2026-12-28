@@ -119,17 +119,19 @@ fn work(shared: &Shared, cancel: &AtomicBool, wake: &WakeCallback) {
         if !state.busy.insert(path.clone()) {
             continue;
         }
-        let known = state.done.peek(&path).map(|found| found.0);
+        let known = state.done.peek(&path).copied();
         drop(state);
 
         let stamp = std::fs::metadata(&path)
             .ok()
             .map(|m| (m.len(), m.modified().ok()));
-        let made = (known != Some(stamp)).then(|| make(&path, cancel));
+        let kept = known.filter(|known| known.0 == stamp);
+        let thumbnail = kept.map_or_else(|| make(&path, cancel), |known| known.1);
 
         state = shared.lock();
         state.busy.remove(&path);
-        if let Some(thumbnail) = made {
+        // It may have been dropped to make room while the lock was released.
+        if kept.is_none() || !state.done.contains(&path) {
             state.done.put(path, (stamp, thumbnail));
             state.version += 1;
         }

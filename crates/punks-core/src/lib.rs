@@ -1584,6 +1584,8 @@ impl SampleBrowser {
             }
         }
         if let Some(p) = self.playback.as_mut() {
+            // Until just now there may have been no device.
+            self.audition.clear();
             p.play(path);
         } else {
             self.last_error = self.audio_error.clone().map(Failure::from);

@@ -62,6 +62,14 @@ impl Audition {
         self.requests.send(Some((self.ticket, path.to_path_buf())));
     }
 
+    /// Forget the current file. What is still being decoded for it is dropped.
+    pub fn clear(&mut self) {
+        self.ticket += 1;
+        self.file = None;
+        self.loaded = None;
+        self.pending = false;
+    }
+
     /// The file that failed to load and why, if the current one just did.
     pub fn poll(&mut self) -> Option<(PathBuf, String)> {
         while let Ok((ticket, decoded)) = self.results.try_recv() {
@@ -137,4 +145,30 @@ fn load(path: &Path) -> Decoded {
         },
         full_peaks: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cleared_file_reports_nothing_when_its_decode_fails() {
+        let mut workers = Workers::new(Arc::new(|| {}));
+        let mut audition = Audition::spawn(&mut workers);
+        let missing = std::env::temp_dir().join("punks-no-such-file.wav");
+        audition.load(&missing);
+        audition.clear();
+        assert!(audition.loading().is_none());
+        // Its failure is ahead of this one, so it has been drained by then.
+        audition.load(&missing.with_extension("aiff"));
+        let failed = loop {
+            if let Some(failed) = audition.poll() {
+                break failed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_eq!(failed.0, missing.with_extension("aiff"));
+        audition.shutdown();
+        workers.shutdown();
+    }
 }
