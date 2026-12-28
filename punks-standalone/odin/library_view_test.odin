@@ -37,6 +37,19 @@ layout_test_bounds :: proc(t: ^testing.T, rt: ^alicorn.Runtime, key: string, kin
 	return info.bounds
 }
 
+// build describes one frame on a bare Runtime, as a host would, for the tests
+// that measure retained geometry. program_test.odin runs the whole program.
+build :: proc(app: ^App, rt: ^alicorn.Runtime, _width, _height: int, dpi: f32) -> alicorn.Node_ID {
+	_ = alicorn.runtime_set_display_scale(rt, dpi)
+	ctx, needed := alicorn.begin_frame(rt)
+	if !needed { return 0 }
+	describe(app, &ctx)
+	alicorn.end_frame(&ctx)
+	waveform_update(app, rt)
+	root, _ := alicorn.node_by_key(rt, alicorn.key_string("punks-workspace"), .Container)
+	return root
+}
+
 layout_test_build :: proc(app: ^App, rt: ^alicorn.Runtime, width, height: int, dpi: f32) -> alicorn.Node_ID {
 	// Native hosts inject a monotonic timestamp before every description. The
 	// headless frontend fixture does the same with a deterministic clock.

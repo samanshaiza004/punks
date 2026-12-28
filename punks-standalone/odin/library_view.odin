@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:math"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
-import host "alicorn:native/sdl_gpu"
 import tree_view "alikit:tree_view"
 
 TAB_BAR_HEIGHT :: 36
@@ -221,7 +220,7 @@ punks_entry_button :: proc(
 	icon := ui.icon(ctx, icon_id, size=16)
 	_ = alicorn.visual_part_attach(ctx, icon, id, alicorn.visual_part_core(.Icon))
 	name := ui.text(ctx, item.name, key="entry-name", size=14,
-		style=ui.layout_style(width=-1, height=20, grow=1),
+		style=ui.layout_style(width=-1, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
 	if columns && !item.directory {
@@ -546,7 +545,7 @@ render_location_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 			render_breadcrumbs(app, ctx)
 		}
 		if ui.button(ctx, "Open folder", key=alicorn.key_string("open-folder"), width=104, height=32, variant=.Toolbar) {
-			open_folder(app)
+			open_folder(app, ui.window_of(ctx))
 		}
 	}
 	if ui.row(ctx, height=38, gap=10, align=.Center, label="search-toolbar") {
@@ -560,11 +559,11 @@ render_location_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 		app.search_node = field.node
 		if field.changed {
 			app.pending_search = true
-			_ = host.application_schedule_after(app.services.scheduler, .Frequent, 150_000_000)
+			_ = ui.schedule_after(ctx, .Frequent, 150_000_000)
 		}
 		if field.submitted {
 			app.pending_search = false
-			_ = host.application_cancel_scheduled_wake(app.services.scheduler, .Frequent)
+			_ = ui.cancel_scheduled_wake(ui.window_of(ctx), .Frequent)
 			send(app, Command{op="search", query=app.search.text})
 		}
 		count_label := fmt.tprintf("%d results", app.state.total)
@@ -620,6 +619,8 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 		physical_height=-1.75,
 	) {
 		if ui.row(ctx, height=30, padding=6, gap=10, align=.Center, label="results-column-headings") {
+			// Line up with the rows, whose selection rail comes first.
+			_ = ui.text(ctx, "", key="results-heading-rail", style=ui.layout_style(width=2))
 			_ = ui.icon(ctx, .File, size=16)
 			_ = ui.text(ctx, "Name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
 			if columns {
@@ -769,14 +770,14 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = ui.motion(ctx, indicator,
 				ui.Motion_Target{opacity=indicator_opacity, has_opacity=true}, intent)
 			_ = ui.text(ctx, name, key="audition-track-name", size=17,
-				style=ui.layout_style(height=layout.header, grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+				style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
 			_ = alicorn.tooltip(ctx, source if len(source) > 0 else name)
 			metadata := ""
 			if source == app.state.selected.path && len(app.state.selected.format) > 0 {
 				metadata = fmt.tprintf("%s %s", app.state.selected.format, format_bytes(app.state.selected.size))
 			}
 			_ = ui.text(ctx, metadata, key="audition-track-metadata",
-				style=ui.layout_style(width=120*layout.text_scale, height=layout.header),
+				style=ui.layout_style(width=120*layout.text_scale),
 				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
 			if len(metadata) > 0 { _ = alicorn.tooltip(ctx, metadata) }
 		}
@@ -859,7 +860,7 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 				ctx,
 				fmt.tprintf("%.0f%%", f64(volume*100)),
 				key="audition-volume-value",
-				style=ui.layout_style(width=42*layout.text_scale, height=layout.volume),
+				style=ui.layout_style(width=42*layout.text_scale),
 				text_style=alicorn.Text_Style{overflow=.Ellipsis},
 				color=alicorn.style_color(ctx, .Muted_Text),
 			)

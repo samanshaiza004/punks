@@ -8,7 +8,8 @@ import "core:thread"
 import arena "core:mem/virtual"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
-import host "alicorn:native/sdl_gpu"
+import ui_webgpu "alicorn:ui/webgpu"
+import "alicorn:testui/capture"
 import tree_view "alikit:tree_view"
 
 ROW_HEIGHT :: 32
@@ -21,8 +22,7 @@ App :: struct {
 	transport: rawptr,
 	api: ^Caliber_API,
 	worker: ^thread.Thread,
-	waker: host.Application_Waker,
-	services: host.Application_Services,
+	waker: ui.Application_Waker,
 	search: ui.Text_Buffer,
 	theme: alicorn.Style_Theme_ID,
 	materials: Punks_Relief_Materials,
@@ -38,7 +38,6 @@ App :: struct {
 	waveform_view: Waveform_View,
 	waveform_memory: [2]arena.Arena,
 	waveform_slot: int,
-	dpi_scale: f32,
 	window: Entry_Window,
 	folders: Folder_Window,
 	revision: u64,
@@ -59,6 +58,8 @@ App :: struct {
 	directory_request_id: u64,
 	directory_request_reported: bool,
 	no_audio: bool,
+	no_settings: bool,
+	trace: bool,
 	pending_search: bool,
 	keyboard_selection: bool,
 	requested_revision: u64,
@@ -106,23 +107,23 @@ send :: proc(app: ^App, command: Command) {
 	if err != nil {
 		app.error = "Could not encode command"
 		if is_directory_open {
-			host.application_diagnostic_event(app.services.diagnostics, "directory.open.command.encode_failed", c.request_id)
+			trace_event(app, "directory.open.command.encode_failed", c.request_id)
 		}
 		return
 	}
 
 	if is_directory_open {
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.command.begin", c.request_id)
-		host.application_diagnostic_event(app.services.diagnostics, "directory.enumeration.started", c.request_id)
+		trace_event(app, "directory.open.command.begin", c.request_id)
+		trace_event(app, "directory.enumeration.started", c.request_id)
 	}
 	status := punks_dispatch(app.session, raw_data(bytes), uintptr(len(bytes)))
 	if status != OK {
 		app.error = "Backend command was rejected; try again"
 		if is_directory_open {
-			host.application_diagnostic_event(app.services.diagnostics, "directory.open.command.rejected", c.request_id)
+			trace_event(app, "directory.open.command.rejected", c.request_id)
 		}
 	} else if is_directory_open {
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.command.submitted", c.request_id)
+		trace_event(app, "directory.open.command.submitted", c.request_id)
 	}
 }
 
@@ -270,10 +271,10 @@ read_state :: proc(app: ^App) -> bool {
 			next_state.last_request_id == app.directory_request_id &&
 			!app.directory_request_reported {
 			if len(next_state.error) > 0 {
-				host.application_diagnostic_event(app.services.diagnostics, "directory.enumeration.failed", app.directory_request_id)
+				trace_event(app, "directory.enumeration.failed", app.directory_request_id)
 				app.directory_request_reported = true
 			} else if !next_state.scanning {
-				host.application_diagnostic_event(app.services.diagnostics, "directory.enumeration.completed", app.directory_request_id)
+				trace_event(app, "directory.enumeration.completed", app.directory_request_id)
 				app.directory_request_reported = true
 			}
 		}
@@ -312,13 +313,12 @@ wait_backend :: proc(data: rawptr) {
 		if status != OK {
 			return
 		}
-		host.application_wake(app.waker)
+		ui.wake(app.waker)
 	}
 }
 
-start :: proc(data: rawptr, waker: host.Application_Waker) {
-	app := cast(^App)data
-	app.waker = waker
+start :: proc(app: ^App, window: ui.Application_Context) {
+	app.waker = ui.waker(window)
 	app.api = caliber_get_api(1)
 	if app.api == nil ||
 		app.api.abi_version != 1 ||
@@ -331,7 +331,7 @@ start :: proc(data: rawptr, waker: host.Application_Waker) {
 	if app.no_audio {
 		flags |= 1
 	}
-	if app.smoke {
+	if app.smoke || app.no_settings {
 		flags |= 2
 	}
 	status := punks_create(1, flags, &app.session, &app.transport)
@@ -349,12 +349,11 @@ start :: proc(data: rawptr, waker: host.Application_Waker) {
 		send(app, Command{op="open", path=app.initial_path})
 	}
 	if app.smoke {
-		_ = host.application_schedule_after(app.services.scheduler, .Opportunistic, 10_000_000_000)
+		_ = ui.schedule_after(window, .Opportunistic, 10_000_000_000)
 	}
 }
 
-stop :: proc(data: rawptr) {
-	app := cast(^App)data
+stop :: proc(app: ^App) {
 	if app.session != nil {
 		_ = punks_stop(app.session)
 	}
@@ -377,8 +376,12 @@ stop :: proc(data: rawptr) {
 			app.smoke_audio,
 			"builds",
 			app.builds,
+			"idle_builds",
+			app.idle_builds,
 			"revision",
 			app.revision,
+			"idle_revision",
+			app.idle_revision,
 		)
 		if !app.smoke_complete {
 			fmt.eprintln(
@@ -411,32 +414,31 @@ stop :: proc(data: rawptr) {
 	}
 }
 
-services :: proc(data: rawptr, value: host.Application_Services) {
-	app := cast(^App)data
-	app.services = value
+// trace_event leaves a path-free breadcrumb for diagnosing folder opening.
+trace_event :: proc(app: ^App, event: string, request_id: u64) {
+	if app.trace { fmt.eprintln("punks_event", event, "request_id", request_id) }
 }
 
-open_folder :: proc(app: ^App) {
+open_folder :: proc(app: ^App, window: ui.Application_Context) {
 	app.next_diagnostic_request_id += 1
 	request_id := app.next_diagnostic_request_id
-	host.application_diagnostic_event(app.services.diagnostics, "directory.open.requested", request_id)
+	trace_event(app, "directory.open.requested", request_id)
 	initial_location := dialog_initial_location_for_mode(app.dialog_initial_mode, app.state.directory)
-	if !host.ShowFileDialog(
-		app.services.dialogs,
-		host.File_Dialog_Request{
-			id=host.Dialog_ID(request_id),
+	if !ui.open_file_dialog(
+		window,
+		ui.UI_File_Dialog_Request{
+			id=ui.UI_Dialog_ID(request_id),
 			kind=.Open_Folder,
 			title="Open samples folder",
 			initial_location=initial_location,
 		},
 	) {
 		app.error = "Folder dialog is unavailable"
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.dialog_rejected", request_id)
+		trace_event(app, "directory.open.dialog_rejected", request_id)
 	}
 }
 
-file_drop :: proc(data: rawptr, _rt: ^alicorn.Runtime, path: string) {
-	app := cast(^App)data
+file_drop :: proc(app: ^App, _window: ui.Application_Context, path: string) {
 	if len(path) == 0 || len(path) > 4096 {
 		app.error = "Dropped file path is invalid or too long"
 		return
@@ -460,15 +462,14 @@ dialog_initial_location_for_mode :: proc(mode, current_directory: string) -> str
 	return current_directory
 }
 
-dialog :: proc(data: rawptr, rt: ^alicorn.Runtime, result: ^host.File_Dialog_Result) {
-	app := cast(^App)data
+dialog :: proc(app: ^App, _window: ui.Application_Context, result: ^ui.UI_File_Dialog_Result) {
 	switch result.status {
 	case .Accepted:
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.dialog_accepted", u64(result.id))
+		trace_event(app, "directory.open.dialog_accepted", u64(result.id))
 	case .Cancelled:
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.dialog_cancelled", u64(result.id))
+		trace_event(app, "directory.open.dialog_cancelled", u64(result.id))
 	case .Error:
-		host.application_diagnostic_event(app.services.diagnostics, "directory.open.dialog_error", u64(result.id))
+		trace_event(app, "directory.open.dialog_error", u64(result.id))
 	}
 	if result.status == .Accepted && len(result.paths) > 0 {
 		send(app, Command{op="open", path=result.paths[0], request_id=u64(result.id)})
@@ -477,10 +478,9 @@ dialog :: proc(data: rawptr, rt: ^alicorn.Runtime, result: ^host.File_Dialog_Res
 	if result.status == .Error {
 		app.error = "Folder dialog failed"
 	}
-	alicorn.invalidate_root(rt, "folder dialog completed")
 }
 
-smoke_advance :: proc(app: ^App) {
+smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 	if !app.smoke {
 		return
 	}
@@ -528,54 +528,55 @@ smoke_advance :: proc(app: ^App) {
 	case 4:
 		if !app.state.searching && len(app.state.query) > 0 && app.state.total > 0 {
 			app.smoke_stage = 5
-			app.idle_builds = app.builds
-			app.idle_revision = app.revision
-			_ = host.application_schedule_after(app.services.scheduler, .Opportunistic, 500_000_000)
+			_ = ui.schedule_after(window, .Opportunistic, 500_000_000)
 		}
 	}
 }
 
-wake :: proc(data: rawptr, rt: ^alicorn.Runtime) {
-	app := cast(^App)data
+wake :: proc(app: ^App, window: ui.Application_Context) {
 	if read_state(app) {
 		if app.keyboard_selection && app.state.selected_index >= 0 {
 			_ = alicorn.scroll_region_set_offset(
-				rt,
+				ui.runtime_of(window),
 				app.list_node,
 				max(0, f32(app.state.selected_index-4)*ROW_HEIGHT),
 			)
 			app.keyboard_selection = false
 		}
-		alicorn.invalidate_root(rt, "Punks state published")
-		smoke_advance(app)
+		smoke_advance(app, window)
 	}
 }
 
-scheduled :: proc(data: rawptr, rt: ^alicorn.Runtime, class: host.Scheduled_Wake_Class) {
-	app := cast(^App)data
+scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled_Wake_Class) {
 	if class == .Frequent && app.pending_search {
 		app.pending_search = false
 		send(app, Command{op="search", query=app.search.text})
 	}
 	if class == .Opportunistic && app.smoke_stage == 5 {
+		// The host describes once for this timer. After that, a second quiet
+		// interval must pass without any description or publication.
+		app.smoke_stage = 6
+		app.idle_builds = app.builds+1
+		app.idle_revision = app.revision
+		_ = ui.schedule_after(window, .Opportunistic, 500_000_000)
+	} else if class == .Opportunistic && app.smoke_stage == 6 {
 		app.smoke_complete =
 			app.state.playback.status == "idle" &&
 			app.revision == app.idle_revision &&
-			app.builds <= app.idle_builds+1
-		host.application_request_quit(app.services.quit)
+			app.builds == app.idle_builds
+		ui.quit(window)
 	} else if class == .Opportunistic && app.smoke {
-		host.application_request_quit(app.services.quit)
+		ui.quit(window)
 	}
 }
 
-keys :: proc(data: rawptr, rt: ^alicorn.Runtime, key: host.Application_Key) -> bool {
-	app := cast(^App)data
+keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application_Key) -> bool {
+	rt := ui.runtime_of(window)
 	if app.folder_node != 0 && alicorn.focused_node(rt) == app.folder_node {
-		window := punks_folder_tree_window(app)
-		handled, event := tree_view.handle_key(&app.folder_tree, rt, window, key)
-		if handled {
-			punks_folder_tree_apply_event(app, event)
-			return true
+		// The tree handles its own navigation keys.
+		#partial switch key {
+		case .Up, .Down, .Return:
+			return false
 		}
 	}
 	#partial switch key {
@@ -611,21 +612,19 @@ keys :: proc(data: rawptr, rt: ^alicorn.Runtime, key: host.Application_Key) -> b
 		toggle_playback(app)
 		return true
 	case .Open_Repository:
-		open_folder(app)
+		open_folder(app, window)
 		return true
 	case .Escape:
 		_ = ui.text_buffer_set(&app.search, "")
 		send(app, Command{op="search"})
-		alicorn.invalidate_root(rt, "search cleared")
 		return true
 	case:
 		return false
 	}
 }
 
-application_drag :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Drag_Event) {
-	app := cast(^App)data
-	if app == nil || rt == nil || event.drag_type != PUNKS_TAB_DRAG_TYPE { return }
+application_drag :: proc(app: ^App, window: ui.Application_Context, event: ui.Drag_Event) {
+	if event.drag_type != PUNKS_TAB_DRAG_TYPE { return }
 	switch event.kind {
 	case .Started:
 		if event.source.namespace != PUNKS_TAB_SEMANTIC_NAMESPACE { return }
@@ -634,7 +633,7 @@ application_drag :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Drag
 		app.tab_drag_position = event.position
 		app.tab_reorder_motion_signature = 0
 		app.tab_motion_reset_pending = false
-		alicorn.invalidate_root(rt, "Punks tab drag started")
+		ui.invalidate(window, "Punks tab drag started")
 	case .Target_Changed:
 		if app.tab_drag_source_id == 0 || event.source.value != app.tab_drag_source_id { return }
 		target_id := event.target.value if event.target.namespace == PUNKS_TAB_SEMANTIC_NAMESPACE else 0
@@ -642,7 +641,7 @@ application_drag :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Drag
 			app.tab_drag_target_id = target_id
 			app.tab_drag_position = event.position
 			app.tab_reorder_motion_signature = 0
-			alicorn.invalidate_root(rt, "Punks tab reorder target changed")
+			ui.invalidate(window, "Punks tab reorder target changed")
 		}
 	case .Dropped:
 		if app.tab_drag_source_id != 0 &&
@@ -663,7 +662,7 @@ application_drag :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Drag
 		app.tab_motion_reset_pending = true
 		app.tab_motion_reset_snap = true
 		app.tab_reorder_motion_signature = 0
-		alicorn.invalidate_root(rt, "Punks tab drag completed")
+		ui.invalidate(window, "Punks tab drag completed")
 	case .Cancelled:
 		if app.tab_drag_source_id == 0 || event.source.value == app.tab_drag_source_id {
 			app.tab_drag_source_id = 0
@@ -672,43 +671,71 @@ application_drag :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Drag
 			app.tab_motion_reset_pending = true
 			app.tab_motion_reset_snap = false
 			app.tab_reorder_motion_signature = 0
-			alicorn.invalidate_root(rt, "Punks tab drag cancelled")
+			ui.invalidate(window, "Punks tab drag cancelled")
 		}
 	}
 }
 
-build :: proc(
-	data: rawptr,
-	rt: ^alicorn.Runtime,
-	width, _height: int,
-	_dpi: f32,
-) -> alicorn.Node_ID {
-	app := cast(^App)data
-	ctx, needed := alicorn.begin_frame(rt)
-	if !needed {
-		return 0
-	}
+describe :: proc(app: ^App, ctx: ^ui.UI) {
+	rt := ui.runtime_of(ctx)
 	app.builds += 1
-	app.viewport_width = width
-	app.dpi_scale = _dpi
+	app.viewport_width = int(ui.viewport_bounds(ctx).w)
 	punks_styles_ensure(app, rt)
 
-	root := alicorn.container_begin(&ctx, .Root, label="punks", style=ui.layout_style(grow=1), color=ui.rgb(0x181B1D))
-	if root == 0 {
-		alicorn.end_frame(&ctx)
-		return 0
+	root := alicorn.container_begin(ctx, .Root, label="punks", style=ui.layout_style(grow=1), color=ui.rgb(0x181B1D))
+	if root == 0 { return }
+	scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme})
+	render_workspace(app, rt, ctx)
+	alicorn.style_environment_pop(ctx, scope)
+	alicorn.container_end(ctx)
+}
+
+after_frame :: proc(app: ^App, window: ui.Application_Context) {
+	waveform_update(app, ui.runtime_of(window))
+}
+
+// punks_program is everything a host or a test needs to run Punks.
+punks_program :: proc() -> ui.Program(App) {
+	return {
+		render=describe,
+		on_start=start,
+		on_wake=wake,
+		on_stop=stop,
+		on_after_frame=after_frame,
+		on_dialog=dialog,
+		on_file_drop=file_drop,
+		on_key=keys,
+		on_pointer=punks_pointer,
+		on_scroll=waveform_scroll,
+		on_drag=application_drag,
+		on_scheduled_wake=scheduled,
 	}
-	scope := alicorn.style_environment_push(&ctx, alicorn.Style_Environment{theme=app.theme})
-	render_workspace(app, rt, &ctx)
-	alicorn.style_environment_pop(&ctx, scope)
-	alicorn.container_end(&ctx)
-	alicorn.end_frame(&ctx)
-	waveform_update(app, rt)
-	return root
+}
+
+// app_init acquires what must exist before the first description. app_destroy
+// releases it after the host has returned.
+app_init :: proc(app: ^App) {
+	app.requested_offset = -1
+	app.search, _ = ui.text_buffer("", context.allocator)
+	for index in 0..<2 {
+		_ = arena.arena_init_growing(&app.state_memory[index])
+		_ = arena.arena_init_growing(&app.entry_memory[index])
+		_ = arena.arena_init_growing(&app.waveform_memory[index])
+	}
+}
+
+app_destroy :: proc(app: ^App) {
+	ui.text_buffer_destroy(&app.search)
+	for index in 0..<2 {
+		arena.arena_destroy(&app.state_memory[index])
+		arena.arena_destroy(&app.entry_memory[index])
+		arena.arena_destroy(&app.waveform_memory[index])
+	}
 }
 
 main :: proc() {
-	app := App{requested_offset=-1, dialog_initial_mode="ordinary"}
+	app := App{dialog_initial_mode="ordinary"}
+	sdl_gpu := false
 	for arg, index in os.args {
 		if arg == "--smoke" {
 			app.smoke = true
@@ -719,6 +746,15 @@ main :: proc() {
 		}
 		if arg == "--no-audio" {
 			app.no_audio = true
+		}
+		if arg == "--no-settings" {
+			app.no_settings = true
+		}
+		if arg == "--trace" {
+			app.trace = true
+		}
+		if arg == "--renderer=sdl-gpu" {
+			sdl_gpu = true
 		}
 		if arg == "--folder" && index+1 < len(os.args) {
 			app.initial_path = os.args[index+1]
@@ -735,38 +771,15 @@ main :: proc() {
 		}
 	}
 
-	app.search, _ = ui.text_buffer("", context.allocator)
-	defer ui.text_buffer_destroy(&app.search)
-	for index in 0..<2 {
-		_ = arena.arena_init_growing(&app.state_memory[index])
-		_ = arena.arena_init_growing(&app.entry_memory[index])
-		_ = arena.arena_init_growing(&app.waveform_memory[index])
-	}
-	defer {
-		for index in 0..<2 {
-			arena.arena_destroy(&app.state_memory[index])
-			arena.arena_destroy(&app.entry_memory[index])
-			arena.arena_destroy(&app.waveform_memory[index])
-		}
-	}
+	app_init(&app)
+	defer app_destroy(&app)
 
-	host.Run(host.Application{
-		state=&app,
-		title="Punks",
-		width=960,
-		height=720,
-		build=build,
-		on_start=start,
-		on_stop=stop,
-		on_wake=wake,
-		on_services=services,
-		on_dialog=dialog,
-		on_file_drop=file_drop,
-		on_key=keys,
-		on_pointer=punks_pointer,
-		on_scroll=waveform_scroll,
-		on_drag=application_drag,
-		on_scheduled_wake=scheduled,
-		interaction_update_policy=.Correct_After_Interaction,
-	})
+	program := punks_program()
+	if capture.command_line(&app, program, width=960, height=720) { return }
+	if sdl_gpu {
+		// The previous renderer, kept for comparison until Alicorn retires it.
+		ui.run(&app, program, title="Punks", width=960, height=720)
+	} else {
+		ui_webgpu.run(&app, program, title="Punks", width=960, height=720)
+	}
 }

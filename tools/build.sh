@@ -60,6 +60,9 @@ print(".".join(str(part) for part in minimum))
 PY
  )
  PACKAGE_OUT="$ROOT/target/$PROFILE/punks-package"
+ case "$(uname -m)" in arm64|aarch64) WGPU_ARCH=aarch64 ;; *) WGPU_ARCH=x86_64 ;; esac
+ WGPU_RUNTIME="$(dirname -- "$(command -v "$ODIN")")/vendor/wgpu/lib/wgpu-macos-$WGPU_ARCH-release/lib/libwgpu_native.dylib"
+ if [ ! -s "$WGPU_RUNTIME" ]; then echo "Odin's shared wgpu-native library was not found: $WGPU_RUNTIME" >&2; exit 1; fi
  cat > "target/$PROFILE/punks-package.json" <<EOF
 {
   "name": "Punks",
@@ -78,6 +81,9 @@ EOF
   --sdl-version "$SDL3_VERSION" \
   --sdl-license "$SDL3_PREFIX/share/licenses/SDL3/LICENSE.txt" \
   --sdl-runtime "$SDL3_RUNTIME" \
+  --wgpu-runtime "$WGPU_RUNTIME" \
+  --wgpu-license-apache "$REPO_ROOT/dependencies/licenses/wgpu-native-v29.0.1.1/LICENSE-APACHE.txt" \
+  --wgpu-license-mit "$REPO_ROOT/dependencies/licenses/wgpu-native-v29.0.1.1/LICENSE-MIT.txt" \
   --accesskit-license-apache "$REPO_ROOT/.deps/accesskit/accesskit-c-0.23.1/LICENSE-APACHE" \
   --accesskit-license-mit "$REPO_ROOT/.deps/accesskit/accesskit-c-0.23.1/LICENSE-MIT" \
   --output "$PACKAGE_OUT"

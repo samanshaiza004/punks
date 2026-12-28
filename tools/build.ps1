@@ -3,7 +3,9 @@ param(
     [string]$Odin,
     [string]$OutputDirectory,
     [switch]$Release,
-    [switch]$TestUi
+    [switch]$TestUi,
+    # Adds --capture, which writes a frame to PNG and JSON without a window.
+    [switch]$Capture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +13,8 @@ $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $AlicornRoot = Join-Path $RepoRoot 'vendor/alicorn'
 $AliKitRoot = Join-Path $RepoRoot 'vendor/alicorn-kit'
 $AlicornTools = Join-Path $AlicornRoot 'tools'
-. (Join-Path $AlicornTools 'common.ps1')
+# Also loads common.ps1.
+. (Join-Path $AlicornTools 'app_tools.ps1')
 
 Initialize-AlicornMsvcEnvironment
 $Odin = Resolve-AlicornOdin -Requested $Odin
@@ -68,7 +71,10 @@ try {
         "-collection:alicorn=$AlicornRoot",
         "-collection:alikit=$AliKitRoot"
     )
-    $BuildArgs += @($AccessKit.CompilerArguments)
+    # The static wgpu-native and AccessKit libraries define the same Rust
+    # symbols, so WebGPU uses Odin's shared runtime.
+    $BuildArgs += @($AccessKit.CompilerArguments) + '-define:WGPU_SHARED=true'
+    if ($Capture) { $BuildArgs += '-define:ALICORN_CAPTURE=true' }
     $BuildArgs += "-out:$Executable"
     if ($Release) {
         $BuildArgs += '-o:speed'
@@ -83,7 +89,8 @@ try {
         if ($TestUi) {
             Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
             Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
-            & $Odin test punks-standalone/odin "-collection:alicorn=$AlicornRoot" "-collection:alikit=$AliKitRoot" @($AccessKit.CompilerArguments) "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
+            Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
+            & $Odin test punks-standalone/odin "-collection:alicorn=$AlicornRoot" "-collection:alikit=$AliKitRoot" @($AccessKit.CompilerArguments) '-define:WGPU_SHARED=true' "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
             if ($LASTEXITCODE -ne 0) { throw "Punks UI regression tests failed (exit $LASTEXITCODE)." }
         }
     } finally {
@@ -96,10 +103,11 @@ try {
 
     Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
     Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
+    Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
 
     Write-Host "Built runnable Windows x64 folder: $OutputDirectory"
     Write-Host "Executable: $Executable"
-    Write-Host 'Runtime files: SDL3.dll, punks_caliber.dll'
+    Write-Host 'Runtime files: SDL3.dll, wgpu_native.dll, punks_caliber.dll'
 } finally {
     Pop-Location
 }

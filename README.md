@@ -36,7 +36,9 @@ Initialize the pinned frontend and ABI dependencies:
 git submodule update --init --recursive
 ```
 
-Install a Rust toolchain, Odin `dev-2026-11`, and SDL3. The AliKit Tree View
+Install a Rust toolchain, Odin `dev-2026-12`, and SDL3 3.4.20. Odin's bundled
+shared wgpu-native library is required too, since Punks draws with WebGPU.
+(`dev-2026-11` nightly `08539cd` also builds on Windows.) The AliKit Tree View
 source is vendored under `vendor/alicorn-kit` and pinned in its `UPSTREAM.md`.
 On macOS, Alicorn
 provides a verified Odin SDK bootstrap; give it a new destination directory:
@@ -61,11 +63,11 @@ Visual Studio Build Tools with the x64 C++ workload and Windows SDK. Build with:
 
 Add `-Release` to build optimized artifacts. The helper builds the Caliber DLL and
 Odin frontend, then stages a runnable folder at
-`target/windows-x86_64/debug` (or `release`). Keep `punks.exe`, `SDL3.dll`, and
-`punks_caliber.dll` together when running the application. Pass `-Odin` if the
+`target/windows-x86_64/debug` (or `release`). Keep `punks.exe`, `SDL3.dll`,
+`wgpu_native.dll` and `punks_caliber.dll` together when running the application. Pass `-Odin` if the
 compiler is not available on PATH.
 
-On macOS, install SDL3 3.4.18 and use `./tools/build.sh`. On Linux, install SDL3
+On macOS, install SDL3 3.4.20 and use `./tools/build.sh`. On Linux, install SDL3
 development files and the system audio dependencies required by CPAL, then use
 tools/build.sh. Linux remains unvalidated in this development environment.
 
@@ -78,7 +80,9 @@ open target/debug/punks-package/Punks.app
 target/debug/punks --folder /path/to/samples
 ```
 
-`--no-audio` starts the browser without opening an audio device. `--folder`
+`--no-audio` starts the browser without opening an audio device. `--no-settings`
+neither restores nor saves the last session. `--renderer=sdl-gpu` uses Alicorn's
+previous renderer, kept for comparison. `--trace` prints folder-opening events. `--folder`
 opens a folder at launch; the Open Folder button uses the native folder picker.
 Use the search field for filename search, Up/Down to change selection, Return
 to enter a selected folder, and Space to toggle preview playback. Search is
@@ -117,6 +121,15 @@ Cases are kept in `.punks/search-cases.json`. Deleting that file loses them.
 On Windows, `./tools/build.ps1 -Release -TestUi` also runs the headless frontend
 regressions for viewport filling, compact and expanded layouts, resizing, and
 single-label result rows with accessible names.
+
+`-Capture` builds in Alicorn's headless capture, which draws a real frame to a PNG
+without opening a window:
+
+```powershell
+./tools/build.ps1 -Capture
+./target/windows-x86_64/debug/punks.exe --no-settings --folder C:\Samples `
+  --capture out/browse --size 1100x760 --wait-for "kick.wav" --click "kick.wav"
+```
 
 ```sh
 cargo fmt --all -- --check

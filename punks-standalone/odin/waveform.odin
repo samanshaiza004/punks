@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
-import host "alicorn:native/sdl_gpu"
 
 // The ordinary slider owns focus, keyboard/AX range actions and drag capture.
 // Two inert geometry surfaces cover its stock presentation. Peaks are uploaded
@@ -158,10 +157,9 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			}
 			waveform_zoom_button_semantics(ctx, "Zoom in", zoom_in_disabled)
 			_ = alicorn.tooltip(ctx, "Zoom in")
-			zoom_label := ui.text(ctx, fmt.tprintf("%.1fx", f64(zoom)), key="waveform-zoom-level",
-				style=ui.layout_style(width=40, height=layout.waveform_controls), font=.Monospace,
+			_ = ui.text(ctx, fmt.tprintf("%.1fx", f64(zoom)), key="waveform-zoom-level",
+				style=ui.layout_style(width=56*layout.text_scale), font=.Monospace,
 				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
-			_ = zoom_label
 		}
 		graph_height := max(1, layout.waveform-layout.waveform_controls-2)
 	columns := [1]alicorn.Grid_Track{alicorn.grid_fraction(1)}
@@ -179,10 +177,9 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		if result.activated { waveform_seek(app, result.value) }
 		alicorn.container_end(ctx)
 		_ = alicorn.grid_cell(ctx, owner, 0, 0)
-		dpi := app.dpi_scale if app.dpi_scale > 0 else 1
-		v.peaks_node = alicorn.gpu_geometry_surface(ctx, "waveform-peaks", ui.layout_style(height=graph_height), dpi)
+		v.peaks_node = ui.geometry_surface(ctx, "waveform-peaks", height=graph_height)
 		_ = alicorn.grid_cell(ctx, v.peaks_node, 0, 0)
-		v.head_node = alicorn.gpu_geometry_surface(ctx, "waveform-playhead", ui.layout_style(height=graph_height), dpi)
+		v.head_node = ui.geometry_surface(ctx, "waveform-playhead", height=graph_height)
 		_ = alicorn.grid_cell(ctx, v.head_node, 0, 0)
 		placeholder := ""
 		if !v.ready {
@@ -349,8 +346,7 @@ waveform_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	}
 }
 
-waveform_pointer :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Pointer_Event, target: alicorn.Node_ID) {
-	app := cast(^App)data
+waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Event, target: alicorn.Node_ID) {
 	v := &app.waveform_view
 	if event.kind == .Cancel {
 		v.dragging = false
@@ -376,8 +372,8 @@ waveform_pointer :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Poin
 	waveform_update(app, rt)
 }
 
-punks_pointer :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Pointer_Event, target: alicorn.Node_ID) {
-	app := cast(^App)data
+punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
+	rt := ui.runtime_of(window)
 	primary := event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY
 	if event.kind == .Down {
 		app.file_drag_candidate = false
@@ -408,7 +404,7 @@ punks_pointer :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Pointer
 			app.file_drag_candidate_node = 0
 			app.file_drag_candidate_path = ""
 		} else if abs(event.x-app.file_drag_start_x) >= 5 || abs(event.y-app.file_drag_start_y) >= 5 {
-			if host.application_file_drag_start(app.services.file_drag, app.file_drag_candidate_path) {
+			if ui.start_file_drag(window, app.file_drag_candidate_path) {
 				// OLE owns the pointer sequence until drop or cancellation. Clear
 				// Alicorn's pressed state so it cannot activate the row afterwards.
 				_ = alicorn.cancel_pointer_capture(rt)
@@ -423,11 +419,11 @@ punks_pointer :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Pointer
 		app.file_drag_candidate_node = 0
 		app.file_drag_candidate_path = ""
 	}
-	waveform_pointer(data, rt, event, target)
+	waveform_pointer(app, rt, event, target)
 }
 
-waveform_scroll :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Scroll_Event) {
-	app := cast(^App)data
+waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) {
+	rt := ui.runtime_of(window)
 	v := &app.waveform_view
 	if !waveform_ready(app) || v.dragging { return }
 	info, ok := alicorn.node_info(rt, v.seek_node)
@@ -449,6 +445,6 @@ waveform_scroll :: proc(data: rawptr, rt: ^alicorn.Runtime, event: alicorn.Scrol
 		if abs(delta) < 0.001 { return }
 		waveform_pan_by(app, delta*0.08)
 	}
-	alicorn.invalidate_root(rt, "waveform viewport changed")
+	ui.invalidate(window, "waveform viewport changed")
 	waveform_update(app, rt)
 }
