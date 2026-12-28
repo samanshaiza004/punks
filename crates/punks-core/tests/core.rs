@@ -229,6 +229,10 @@ fn the_index_reports_what_it_is_missing_and_indexing_again_catches_up() {
     b.select_row(1);
 
     tone(&f, "added.wav", 61.0);
+    // Indexing has only just looked, so a search does not look again.
+    b.find_similar(&f.0.join("query.wav"), punks_core::MatchPart::All);
+    until(&mut b, ready);
+    assert_eq!(b.stale_files(), 0);
     b.open_directory(&f.0).unwrap();
     until(&mut b, |b| b.stale_files() == 1);
     b.find_similar(&f.0.join("query.wav"), punks_core::MatchPart::All);
@@ -247,6 +251,7 @@ fn the_index_reports_what_it_is_missing_and_indexing_again_catches_up() {
     );
 
     std::fs::remove_file(f.0.join("near.wav")).unwrap();
+    b.open_directory(&f.0).unwrap();
     b.find_similar(&f.0.join("query.wav"), punks_core::MatchPart::All);
     until(&mut b, |b| ready(b) && b.stale_files() == 1);
     b.index_sounds();
