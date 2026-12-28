@@ -1,6 +1,6 @@
 use caliber_ffi::*;
 use punks_core::{
-    FileEntry, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus,
+    FileEntry, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus, Thumbnail,
     SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub const MAX_COMMAND: usize = 16 * 1024;
 pub const MAX_RESOURCE: usize = 1024 * 1024;
 pub const WINDOW: usize = 128;
 const MAX_WAVEFORM_PEAKS: usize = 65_536;
+/// Thumbnails arriving in a batch republish the entry window at most this often.
+const THUMBNAIL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Default)]
 struct Signal {
     state: Mutex<(bool, bool)>,
@@ -316,6 +318,14 @@ pub struct Entry {
     pub folder: String,
     #[serde(default)]
     pub active_ms: f64,
+    /// Rows of the entry window only. Absent while being computed; empty when
+    /// there is no waveform to draw; else [`punks_core::thumbs::BUCKETS`] levels, two hex
+    /// digits each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+    /// Length of the whole file, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EntryWindow {
@@ -516,6 +526,12 @@ fn entry(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
         ..Entry::default()
     }
 }
+fn thumbnail(row: &mut Entry, found: Option<Thumbnail>) {
+    let Some(found) = found else { return };
+    let levels = found.levels.iter().flatten();
+    row.thumbnail = Some(levels.map(|v| format!("{v:02x}")).collect());
+    row.seconds = found.seconds;
+}
 fn path_text(path: &Path) -> String {
     text(&path.to_string_lossy(), 4096)
 }
@@ -577,6 +593,8 @@ struct Publication {
     waveform_key: Option<(String, u64, u64, usize, usize)>,
     reference_resource: Resource,
     reference_key: Option<(String, usize)>,
+    thumbnail_version: u64,
+    thumbnails_sent: Option<Instant>,
 }
 impl Publication {
     fn active_tab(&self, b: &SampleBrowser) -> u64 {
@@ -634,15 +652,32 @@ impl Publication {
         self.tab_offsets.insert(self.active_tab(b), self.offset);
         let window_key = format!("{}:{}", self.epoch, self.offset);
         // The resource is replaced only when the listing or requested window changes.
-        let needs_resource = self.resource.id == 0 || self.old_window_key() != window_key;
+        let new_window = self.resource.id == 0 || self.old_window_key() != window_key;
+        if new_window {
+            b.request_thumbnails(self.offset, WINDOW);
+        }
+        // Read in this order: nothing pending means the version is final.
+        let thumbnails_pending = b.thumbnails_pending();
+        let thumbnail_version = b.thumbnail_version();
+        let thumbnails_due = thumbnail_version != self.thumbnail_version
+            && (!thumbnails_pending
+                || self
+                    .thumbnails_sent
+                    .is_none_or(|t| t.elapsed() >= THUMBNAIL_INTERVAL));
         let mut fresh = None;
-        if needs_resource {
+        if new_window || thumbnails_due {
             let mut rows = data
                 .iter()
                 .enumerate()
                 .skip(self.offset)
                 .take(WINDOW)
-                .map(|(i, e)| listed(b, e, i))
+                .map(|(i, e)| {
+                    let mut row = listed(b, e, i);
+                    if !e.is_directory {
+                        thumbnail(&mut row, b.thumbnail(&e.path));
+                    }
+                    row
+                })
                 .collect::<Vec<_>>();
             let bytes = encode_window(self.epoch, self.offset, data.len(), &mut rows)?;
             self.count = rows.len();
@@ -899,6 +934,8 @@ impl Publication {
             }
             self.resource = r;
             self.window_key = window_key;
+            self.thumbnail_version = thumbnail_version;
+            self.thumbnails_sent = Some(Instant::now());
         }
         if let Some(r) = fresh_folders {
             if self.folder_resource.id != 0 {
@@ -1162,6 +1199,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
     let mut volume_save_deadline = None;
     loop {
         let active = volume_save_deadline.is_some()
+            || browser.thumbnails_pending()
             || matches!(
                 browser.playback_status(),
                 PlaybackStatus::Playing { .. } | PlaybackStatus::Loading { .. }

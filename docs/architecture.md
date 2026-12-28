@@ -77,6 +77,18 @@ was waiting for it.
 `punks-bench` compares candidate methods using Linda's recipes, so what it measures is
 what ships. See [`similarity-m0.md`](similarity-m0.md).
 
+## Row thumbnails
+
+`punks-core::thumbs` draws nothing; it gives each listed file a length and 48
+levels. Two threads decode the files of the entry window as a stream
+(`punks_audio::overview`), never on the control or UI thread, and stop at 30
+seconds. Results stay in a memory cache of 4096 files, checked against size and
+modification time when a window asks for them again, so a file changed while its
+window stays up keeps its old shape until then. Nothing is written to disk: the
+library's waveform cache holds a different resolution without the length. A
+thumbnail spans its whole file, silence included; in similar results the length
+column is still that of the sounding part.
+
 ## Current interface
 
 The first native window supports opening a folder, navigating into and out of

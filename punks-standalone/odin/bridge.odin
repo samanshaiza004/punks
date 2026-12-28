@@ -85,6 +85,9 @@ Entry :: struct {
 	directory: bool,
 	folder: string,
 	active_ms: f64,
+	// Entry window rows only: empty while pending or when there is none.
+	thumbnail: string,
+	seconds: f64,
 }
 
 Entry_Window :: struct {

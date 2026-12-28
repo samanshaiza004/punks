@@ -16,6 +16,7 @@ pub mod filesystem;
 mod health;
 pub mod similarity;
 mod sounds;
+pub mod thumbs;
 
 pub use command::{
     AssignTagCommand, BatchCommand, Command, CommandContext, CommandError, OverrideAction,
@@ -32,6 +33,7 @@ pub use punks_audio::{
 pub use punks_library::{Fact, LibraryError, ScanSummary, TagCount};
 pub use similarity::{IndexReport, MatchPart};
 pub use sounds::{SimilarSearch, SimilarSound, SimilarStatus};
+pub use thumbs::Thumbnail;
 
 use punks_audio::{decode_file, MetadataBackend, PlaybackEngine, RequestSlot};
 use punks_audio::{AnalysisContext, AudioBuffer};
@@ -739,6 +741,7 @@ pub struct SampleBrowser {
     analysis_tx: mpsc::Sender<AnalysisMsg>,
     analysis_done_rx: mpsc::Receiver<PathBuf>,
     sounds: SoundWorker,
+    thumbnails: thumbs::Thumbnails,
     /// At most one library is indexed for search by sound at a time.
     indexing: Option<Indexing>,
     /// What the last indexing run left out, so a gap is never silent.
@@ -813,6 +816,7 @@ impl SampleBrowser {
         let (analysis_tx, analysis_done_rx) = spawn_analysis_worker(&mut workers);
 
         let sounds = SoundWorker::spawn(&mut workers);
+        let thumbnails = thumbs::Thumbnails::spawn(&mut workers);
 
         let mut browser = SampleBrowser {
             tabs: vec![TabState::default()],
@@ -830,6 +834,7 @@ impl SampleBrowser {
             analysis_tx,
             analysis_done_rx,
             sounds,
+            thumbnails,
             indexing: None,
             index_report: None,
         };
@@ -1336,6 +1341,32 @@ impl SampleBrowser {
         } else {
             self.select(index);
         }
+    }
+
+    // --- Row thumbnails -------------------------------------------------------
+
+    /// Ask for thumbnails of the files among `count` rows from `first`, in row
+    /// order. Replaces the previous request: rows no longer asked for are not
+    /// computed. They arrive on background threads, which call the waker.
+    pub fn request_thumbnails(&self, first: usize, count: usize) {
+        let files = self.rows().iter().skip(first).take(count);
+        let paths = files.filter(|e| !e.is_directory).map(|e| e.path.clone());
+        self.thumbnails.request(paths.collect());
+    }
+
+    /// `None` until computed.
+    pub fn thumbnail(&self, path: &Path) -> Option<Thumbnail> {
+        self.thumbnails.get(path)
+    }
+
+    /// Changes when any thumbnail does.
+    pub fn thumbnail_version(&self) -> u64 {
+        self.thumbnails.version()
+    }
+
+    /// Whether requested thumbnails are still being worked on.
+    pub fn thumbnails_pending(&self) -> bool {
+        self.thumbnails.pending()
     }
 
     // --- Search by sound ------------------------------------------------------
@@ -2683,6 +2714,7 @@ impl Drop for SampleBrowser {
         let (_, rx) = mpsc::channel();
         drop(std::mem::replace(&mut self.analysis_done_rx, rx));
         self.sounds.shutdown();
+        self.thumbnails.shutdown();
         self.workers.shutdown();
         self.playback.take();
     }

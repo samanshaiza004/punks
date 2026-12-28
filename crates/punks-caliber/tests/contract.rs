@@ -112,6 +112,20 @@ impl Client {
         unsafe { caliber_resource_release(&mut view) };
         window
     }
+    /// Wait until every row of the entry window has its thumbnail.
+    fn thumbnails(&self) -> (State, EntryWindow) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let state = self.wait(|s| s.ready).1;
+            let window = self.window(state.entries);
+            if window.entries.iter().all(|e| e.thumbnail.is_some()) {
+                return (state, window);
+            }
+            self.rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("thumbnails never arrived");
+        }
+    }
     fn stop(&mut self) {
         assert_eq!(unsafe { punks_stop(self.session) }, CaliberStatus::Ok);
         if let Some(w) = self.waiter.take() {
@@ -166,6 +180,9 @@ fn repeated_commands_are_ordered_and_idle_has_no_publication_timer() {
     }
     let (revision, s) = c.wait(|s| s.last_request_id == 32);
     assert_eq!(s.command_sequence, initial.command_sequence + 32);
+    // Quiet is measured once the rows' thumbnails have been published.
+    c.thumbnails();
+    let revision = revision.max(c.state().unwrap().0);
     std::thread::sleep(Duration::from_millis(30));
     let mut before = 0;
     assert_eq!(
@@ -365,4 +382,34 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     c.send(json!({"v":1,"op":"close_similar"}));
     let s = c.wait(|s| s.similar.status.is_empty()).1;
     assert_eq!(s.total, 1);
+}
+
+#[test]
+fn thumbnails_follow_the_listing_without_changing_it_and_then_stop() {
+    let f = Fixture::new(1);
+    for i in 0..40 {
+        std::fs::write(f.0.join(format!("tone-{i:02}.wav")), tone(60.0 + i as f32)).unwrap();
+    }
+    let c = Client::new();
+    let listed = c.open(&f);
+    assert_eq!(listed.total, 41);
+    let (state, window) = c.thumbnails();
+    // The broken file of the fixture is answered too: empty, with no length.
+    assert_eq!(state.listing_revision, listed.listing_revision);
+    let broken = &window.entries[0];
+    assert_eq!(broken.thumbnail.as_deref(), Some(""));
+    assert_eq!(broken.seconds, None);
+    let sound = &window.entries[1];
+    assert_eq!(sound.thumbnail.as_ref().unwrap().len(), 96);
+    assert_eq!(sound.seconds, Some(0.25));
+    assert!(state.selected.thumbnail.is_none());
+
+    std::thread::sleep(Duration::from_millis(300));
+    let revision = c.state().unwrap().0;
+    let mut before = 0;
+    unsafe { caliber_context_wake_sequence(c.context, &mut before) };
+    std::thread::sleep(Duration::from_millis(300));
+    let mut after = 0;
+    unsafe { caliber_context_wake_sequence(c.context, &mut after) };
+    assert_eq!((before, c.state().unwrap().0), (after, revision));
 }

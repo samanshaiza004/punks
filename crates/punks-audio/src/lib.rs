@@ -22,8 +22,8 @@ pub use analysis::{
     AudioBuffer,
 };
 pub use decode::{
-    compute_source_peaks, compute_source_peaks_cancellable, decode_file, decode_window,
-    AudioMetadata, DecodedAudio,
+    compute_source_peaks, compute_source_peaks_cancellable, decode_file, decode_window, overview,
+    AudioMetadata, DecodedAudio, Overview,
 };
 pub use metadata::{
     resolve, Backend, Capability, Field, Metadata, MetadataBackend, MetadataError, MetadataSource,

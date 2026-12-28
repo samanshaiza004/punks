@@ -98,7 +98,20 @@ The immutable entry resource contains `v`, `listing_revision`, `offset`,
 `total`, and a bounded array of entries. Each entry includes its stable asset
 identity, index, display name, path, format, size, and directory flag. Similar
 sounds also carry their `folder` within the library and `active_ms`, the length of
-the sounding part. The
+the sounding part.
+
+Rows of the entry window that are files may carry `seconds`, the length of the
+whole file, and `thumbnail`, 96 hex digits: the peak amplitude of 48 equal
+stretches of the whole file, two digits each, `ff` being full scale. `thumbnail`
+is absent while it is being computed and empty when there is none to draw: the
+file is longer than 30 seconds (`seconds` still given) or cannot be read (no
+`seconds`). The `selected` row in the state carries neither. Every thumbnail
+spans its own file, so thumbnails are not on a common time scale. Each new window
+is requested in row order and replaces what was still waiting. As thumbnails
+arrive the entry resource is replaced, at most once every 100 ms until the batch
+is done, with the same `listing_revision`; nothing is published afterwards.
+
+The
 frontend verifies the resource's version, revision, offset, and row count
 against the state before using it.
 
