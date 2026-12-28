@@ -450,3 +450,33 @@ fn modified_sources_keep_user_metadata_and_schedule_reanalysis() {
     assert_eq!(lib.job_status(&path).unwrap().as_deref(), Some("pending"));
     assert_eq!(lib.overrides(&path).unwrap().len(), 1);
 }
+
+/// Playing a sound stores its waveform. Doing that while the folder is being
+/// reconciled once failed the reconcile with "database is locked".
+#[test]
+fn a_waveform_stored_during_a_reconcile_does_not_fail_it() {
+    let f = Fixture::new();
+    let root = f.0.clone();
+    for name in ["a.wav", "b.wav"] {
+        std::fs::write(root.join(name), name).unwrap();
+    }
+    let mut library = Library::create(&root).unwrap();
+    let files = scan_files(&root).unwrap();
+    let mut player = None;
+    let summary = library.reconcile_with_progress(&files, |_| {
+        player.get_or_insert_with(|| {
+            let root = root.clone();
+            let player = std::thread::spawn(move || {
+                let library = Library::open(&root)?;
+                library.store_waveform(&root.join("b.wav"), &[(-0.5, 0.5)])
+            });
+            // Long enough for it to commit, if nothing holds it back.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            player
+        });
+    });
+    let stored = player.unwrap().join().unwrap();
+    drop(library);
+    assert!(summary.is_ok(), "{summary:?}");
+    assert!(stored.is_ok(), "{stored:?}");
+}
