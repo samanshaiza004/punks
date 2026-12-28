@@ -415,7 +415,7 @@ test_result_buttons_render_one_filename_and_keep_accessible_names :: proc(t: ^te
 		"the first filename appears once in its result row and once in the deck; the row button must not paint a duplicate label")
 	row, found := alicorn.node_by_key(&rt, alicorn.key_string(app.window.entries[0].id), .Button)
 	testing.expect(t, found, "the audio result button must be retained")
-	semantic, exported := alicorn.semantic_node_lookup(&rt, alicorn.semantic_visual_id(row))
+	semantic, exported := alicorn.semantic_node_lookup(&rt, punks_row_semantic_id(app.window.entries[0].id))
 	testing.expect(t, exported && semantic.label == filename &&
 		alicorn.semantic_actions_has(semantic.actions, .Press),
 		"custom row content must preserve its accessible name and Press action")
@@ -576,4 +576,49 @@ test_audition_status_motion_snaps_for_reduced_motion :: proc(t: ^testing.T) {
 		presentation.presented_opacity == 1 && presentation.target_opacity == 1 &&
 		activity.active_owners == 0 && activity.active_properties == 0,
 		"reduced motion should snap the decorative status indicator to its new target without scheduling animation")
+}
+
+@(test)
+test_column_headings_line_up_with_rows_beside_a_scrollbar :: proc(t: ^testing.T) {
+	app := layout_test_app()
+	app.search, _ = ui.text_buffer("", context.allocator)
+	defer ui.text_buffer_destroy(&app.search)
+	rt := alicorn.new_runtime({0, 0, 1100, 760})
+	defer alicorn.destroy_runtime(&rt)
+	_ = layout_test_build(&app, &rt, 1100, 760, 1)
+	testing.expect(t, results_scrollbar_update(&app, &rt), "40 rows scroll")
+	alicorn.invalidate_root(&rt, "results scrollbar changed")
+	_ = layout_test_build(&app, &rt, 1100, 760, 1)
+	row, found := alicorn.node_by_key(&rt, alicorn.key_string(app.window.entries[0].id), .Button)
+	testing.expect(t, found, "the first row")
+	for column in ([?]string{"format", "size"}) {
+		heading := layout_test_bounds(t, &rt, fmt.tprintf("results-heading-%s", column), .Text)
+		cell_x := f32(-1)
+		for child in rt.nodes[row].children {
+			value := app.window.entries[0].format if column == "format" else format_bytes(app.window.entries[0].size)
+			if rt.nodes[child].text == value { cell_x = rt.nodes[child].bounds.x }
+		}
+		testing.expect(t, abs(heading.x-cell_x) <= 1.5,
+			fmt.tprintf("%s heading at %.1f, cells at %.1f", column, heading.x, cell_x))
+	}
+}
+
+@(test)
+test_audition_view_gives_each_state_one_message :: proc(t: ^testing.T) {
+	off :: "Audio output is disabled for this session"
+	cases := [?]struct {name: string, facts: Audition_Facts, view: Audition_View} {
+		{"nothing", {playback="idle"}, {deck=.Nothing_Selected}},
+		{"no device", {audio_error=off, playback="idle"}, {deck=.Nothing_Selected, notice=off}},
+		{"refused play", {audio_error=off, backend_error=off, has_file=true}, {deck=.Ready, notice=off}},
+		{"bad file", {backend_error="decode error: x", error_file="a.wav", has_file=true}, {deck=.Load_Failed, failure="decode error: x"}},
+		{"bad file beats loading", {backend_error="decode error: x", error_file="a.wav", playback="loading"}, {deck=.Load_Failed, failure="decode error: x"}},
+		{"backend", {backend_error="scan failed", has_file=true, playback="playing"}, {deck=.Playing, message="scan failed"}},
+		{"app over backend", {app_error="dialog", backend_error="scan failed"}, {deck=.Nothing_Selected, message="dialog"}},
+		{"seeking over loading", {playback="loading", seeking=true}, {deck=.Seeking}},
+		{"paused", {playback="paused", has_file=true}, {deck=.Paused}},
+	}
+	for c in cases {
+		view := audition_view(c.facts)
+		testing.expect(t, view == c.view, fmt.tprintf("%s: %v", c.name, view))
+	}
 }
