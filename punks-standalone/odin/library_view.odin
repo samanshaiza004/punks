@@ -990,9 +990,17 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		}
 		view := app_audition_view(app)
 		if len(view.message) > 0 { message = view.message }
-		if ui.row(ctx, key="status-line", height=18, gap=12, clip=true) {
+		stale := 0 if app.state.indexing.active else app.state.indexing.stale_files
+		line := f32(28 if stale > 0 else 18)
+		if ui.row(ctx, key="status-line", height=line, gap=12, align=.Center, clip=true) {
 			_ = ui.text(ctx, message, size=12, key="application-status", style=ui.layout_style(grow=1, height=18),
 				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
+			if stale > 0 {
+				if ui.button(ctx, fmt.tprintf("Update index (%d)", stale), key=alicorn.key_string("update-index"),
+					height=line, variant=.Quiet) {
+					send(app, Command{op="index_sounds"})
+				}
+			}
 			// Not an error: browsing and search work without a device.
 			if len(view.notice) > 0 {
 				_ = ui.text(ctx, "Audio output unavailable", size=12, key="audio-notice", style=ui.layout_style(height=18),

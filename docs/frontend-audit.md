@@ -120,22 +120,10 @@ not describe on its own: tab drag (`main.odin:709,717,738,747`), waveform scroll
 
 ## 8. State and behavior left open
 
-- **No waveform without an output device.** Peaks are decoded on a worker that
-  needs no device, but the file, peaks and time axis published to the frontend
-  all come from `PlaybackEngine` (`crates/punks-core/src/lib.rs:1073`). Core would
-  have to keep the auditioned file, its peaks and its duration itself. Until
-  then the deck says "No waveform available".
-- **The backend's `last_error` clears only on open and play.** `close_similar`,
-  `index_sounds` and `switch_tab` in `punks-core/src/lib.rs` should set
-  `last_error = None`; the frontend's `dismissed_error` (`audition_layout.odin`)
-  could then be deleted.
-- **`error_file` is inferred** in `punks-caliber` from the decoder's error text.
-  Core knowing which file failed would be sturdier.
-- **Return never presses a focused button** (`main.odin`, `keys`, `.Return`): it
-  is consumed to enter the selection, so a keyboard user who Tabs to Stop or Open
-  folder can only use Space, and Space is playback. Keyboard users therefore
-  cannot press those buttons at all. Return should fall through unless the
-  results list or nothing has focus.
+Fixed since the audit: core keeps the auditioned sound when there is no output
+device, names the file that failed to load, and clears its error on the next
+action that succeeds or replaces it; Return presses a focused control.
+
 - Rows offer assistive technology `Press` only while realized. The off-screen
   selected row has no reveal action, because nothing drains
   `semantic_request_pop`.

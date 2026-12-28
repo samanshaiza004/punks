@@ -570,8 +570,6 @@ struct Publication {
     sequence: u64,
     request: u64,
     error: String,
-    /// The sound last asked to play.
-    played: String,
     folder_window_key: String,
     folder_offset: usize,
     folder_resource: Resource,
@@ -870,8 +868,9 @@ impl Publication {
                 },
                 4096,
             ),
-            error_file: match b.last_error() {
-                Some(e) if self.error.is_empty() && is_load_error(e) => self.played.clone(),
+            // `error` is the command's own when there is one, about no file.
+            error_file: match b.error_file() {
+                Some(file) if self.error.is_empty() => path_text(file),
                 _ => String::new(),
             },
             scanning: progress.is_some(),
@@ -957,12 +956,6 @@ impl Publication {
         if !tab_management && c.tab_id != 0 && c.tab_id != self.active_tab(b) {
             return Err("Command belongs to an inactive tab".into());
         }
-        let plays = match c.op.as_str() {
-            "play" => true,
-            "select" | "enter" | "step" => c.audition,
-            _ => false,
-        };
-        let dropped = (c.op == "play_file").then(|| c.path.clone());
         match c.op.as_str() {
             "open" => {
                 let path = Path::new(&c.path)
@@ -1157,21 +1150,8 @@ impl Publication {
             "index_sounds" => b.index_sounds(),
             _ => return Err(format!("Unknown command {}", c.op)),
         }
-        let selected = plays
-            .then(|| b.selected_row().and_then(|i| b.rows().get(i)))
-            .flatten()
-            .filter(|item| !item.is_directory);
-        if let Some(path) = dropped.or_else(|| selected.map(|item| path_text(&item.path))) {
-            self.played = path;
-        }
         Ok(())
     }
-}
-
-/// Whether a backend error is about one file rather than the audio device: the
-/// decoder's two kinds of `PlaybackError`, as they are displayed.
-fn is_load_error(error: &str) -> bool {
-    error.starts_with("decode error: ") || error == "unsupported audio format"
 }
 fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
     let mut cfg = if flags & 2 != 0 {
@@ -1274,14 +1254,6 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_decoder_errors_belong_to_a_file() {
-        assert!(is_load_error("decode error: bad header"));
-        assert!(is_load_error("unsupported audio format"));
-        assert!(!is_load_error("device error: unplugged"));
-        assert!(!is_load_error("Audio output is disabled for this session"));
-    }
 
     #[test]
     fn entry_resources_fit_caliber_limit_even_with_expensive_json_escapes() {

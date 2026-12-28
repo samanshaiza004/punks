@@ -77,6 +77,12 @@ owned by `punks-core`.
 The state also reports playback (`idle`, `loading`, `paused`, or `playing`), selected
 filename, position and duration, audio availability and errors, the most recent
 operation error, scan progress, `command_sequence`, and `last_request_id`.
+`error_file` names the sound `error` is about when it could not be loaded, and is
+empty otherwise. `error` lasts until the next action that succeeds or replaces it,
+such as opening, searching, selecting, playing, switching tabs, closing a search
+or indexing. Without an output device playing is refused in `error`, but the sound
+is still loaded: playback is `loading` and then `idle`, the waveform is published
+as usual, and `seek` does nothing.
 State carries a `waveform` immutable resource reference plus `waveform_file`,
 `waveform_start`, and `waveform_duration`. Peak arrays are not repeated in state
 publications. The waveform resource contains `v`, `analysis_version` (2),
@@ -95,7 +101,8 @@ search runs. Similarity scores are not published, because they are not calibrate
 last finished one in `report`, including what it left out. `indexing.stale_files`
 counts the files of the current library that are new, changed or removed since it
 was indexed, and is 0 without an index. It is looked up in the background after
-`open`, `find_similar`, a library scan and an indexing run, not on a timer.
+`open`, a library scan and an indexing run, and after `find_similar` if the last
+look was over a minute ago; never on a timer.
 `index_sounds` keeps the current results up, and when it is done searches again in
 every tab searching that library, keeping the selected sound selected.
 

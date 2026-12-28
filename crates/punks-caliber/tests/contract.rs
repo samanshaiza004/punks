@@ -137,9 +137,12 @@ fn bounded_windows_selection_search_and_errors_use_the_real_transport() {
     assert_eq!(w.entries.len(), 128);
     let row = &w.entries[0];
     c.send(json!({"v":1,"op":"select","id":row.id,"index":row.index,"listing_revision":s.listing_revision,"audition":true}));
-    let selected = c.wait(|s| s.selected_index == 0).1;
+    // These are not audio, and saying so takes over from "no output device".
+    let selected = c.wait(|s| !s.error_file.is_empty()).1;
     assert_eq!(selected.selected.id, row.id);
-    assert!(selected.error.contains("disabled"));
+    assert!(selected.error_file.ends_with("kick-0000.wav"));
+    assert!(selected.error.starts_with("decode error"));
+    assert!(selected.audio_error.contains("disabled"));
     c.send(json!({"v":1,"op":"search","query":"kick-0007"}));
     let searched = c.wait(|s| s.query == "kick-0007" && !s.searching).1;
     assert_eq!(searched.total, 1);
@@ -402,4 +405,33 @@ fn files_added_and_removed_after_indexing_are_reported_and_refreshed() {
     let w = c.window(s.entries);
     let names: Vec<_> = w.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["c.wav"]);
+}
+
+#[test]
+fn a_selection_without_a_device_publishes_its_waveform() {
+    let f = Fixture::new(0);
+    std::fs::write(f.0.join("a.wav"), tone(60.0)).unwrap();
+    let c = Client::new();
+    let s = c.open(&f);
+    let row = c.window(s.entries).entries.remove(0);
+    c.send(json!({"v":1,"op":"select","id":row.id,"index":0,"listing_revision":s.listing_revision,"audition":true}));
+    let s = c.wait(|s| !s.waveform_file.is_empty()).1;
+    assert_eq!(s.waveform_file, row.path);
+    assert_eq!(s.playback.status, "idle");
+    assert!(s.playback.duration > 0.0 && s.waveform_duration > 0.0);
+    assert!(s.error_file.is_empty());
+    assert!(s.error.contains("disabled"), "{}", s.error);
+    let mut view = CaliberResourceView::default();
+    assert_eq!(
+        unsafe {
+            caliber_context_map_resource(c.context, s.waveform.id, s.waveform.generation, &mut view)
+        },
+        CaliberStatus::Ok
+    );
+    let waveform: WaveformWindow =
+        serde_json::from_slice(unsafe { std::slice::from_raw_parts(view.data, view.len) }).unwrap();
+    unsafe { caliber_resource_release(&mut view) };
+    assert!(!waveform.peaks.is_empty());
+    c.send(json!({"v":1,"op":"close_similar"}));
+    c.wait(|s| s.error.is_empty());
 }

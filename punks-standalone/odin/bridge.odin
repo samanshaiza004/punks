@@ -167,6 +167,8 @@ Indexing :: struct {
 	done, total: int,
 	// Zero until a run has finished.
 	report: Index_Report,
+	// Files new, changed or removed since the current library was indexed.
+	stale_files: int,
 }
 
 Index_Report :: struct {

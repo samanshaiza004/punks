@@ -260,3 +260,102 @@ fn the_index_reports_what_it_is_missing_and_indexing_again_catches_up() {
     });
     assert_eq!(found(&b).len(), 2);
 }
+
+fn loaded(b: &SampleBrowser, name: &str) -> bool {
+    b.current_file().is_some_and(|f| f.ends_with(name))
+}
+
+fn play(b: &mut SampleBrowser, name: &str) {
+    let index = b.rows().iter().position(|e| e.name == name).unwrap();
+    b.select_row(index);
+    b.play_selected();
+}
+
+#[test]
+fn a_sound_can_be_seen_without_an_output_device() {
+    let f = Fixture::new();
+    tone(&f, "short.wav", 60.0);
+    // 130 s of silence: longer than the preview that is decoded.
+    let data = 130 * 8_000u32;
+    let mut long = b"RIFF".to_vec();
+    long.extend((36 + data).to_le_bytes());
+    long.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data");
+    long.extend(data.to_le_bytes());
+    long.resize(44 + data as usize, 128);
+    std::fs::write(f.0.join("long.wav"), long).unwrap();
+    let mut b = browser();
+    b.open_directory(&f.0).unwrap();
+
+    play(&mut b, "short.wav");
+    assert!(b.last_error().unwrap().contains("disabled"));
+    assert_eq!(b.error_file(), None, "no device is not the file's fault");
+    until(&mut b, |b| loaded(b, "short.wav"));
+    assert!(!b.waveform_peaks().unwrap().peaks.is_empty());
+    assert_eq!(b.waveform_axis(), Some((0.0, 0.5)));
+    b.seek_to(std::time::Duration::from_millis(250));
+    assert!(matches!(
+        b.playback_status(),
+        punks_core::PlaybackStatus::Idle
+    ));
+
+    play(&mut b, "long.wav");
+    assert_eq!(b.current_file(), None, "the old waveform is gone at once");
+    until(&mut b, |b| {
+        loaded(b, "long.wav") && b.waveform_axis() == Some((0.0, 130.0))
+    });
+    let info = b.current_track_info().unwrap();
+    assert!(info.truncated, "only the start was decoded into memory");
+}
+
+#[test]
+fn only_the_latest_of_a_quick_run_of_selections_is_shown() {
+    let f = Fixture::new();
+    for (i, name) in ["a.wav", "b.wav", "c.wav"].into_iter().enumerate() {
+        tone(&f, name, 100.0 * (i + 1) as f32);
+    }
+    f.write("broken.wav");
+    let mut b = browser();
+    b.open_directory(&f.0).unwrap();
+    for name in ["broken.wav", "a.wav", "b.wav", "c.wav"] {
+        play(&mut b, name);
+    }
+    until(&mut b, |b| {
+        assert!(b.current_file().is_none_or(|f| f.ends_with("c.wav")));
+        assert_eq!(b.error_file(), None);
+        loaded(b, "c.wav")
+    });
+}
+
+#[test]
+fn a_load_failure_names_its_file_and_the_next_action_clears_it() {
+    let f = Fixture::new();
+    tone(&f, "good.wav", 60.0);
+    f.write("broken.wav");
+    let mut b = browser();
+    b.open_directory(&f.0).unwrap();
+    let fail = |b: &mut SampleBrowser| {
+        play(b, "broken.wav");
+        until(b, |b| b.error_file().is_some());
+        assert!(b.error_file().unwrap().ends_with("broken.wav"));
+        assert!(b.last_error().unwrap().starts_with("decode error"));
+    };
+    type Action = fn(&mut SampleBrowser);
+    let actions: [(&str, Action); 6] = [
+        ("select", |b| b.select_row(1)),
+        ("search", |b| b.search("good")),
+        ("close_similar", |b| b.close_similar()),
+        ("switch_tab", |b| b.switch_tab(0)),
+        ("index_sounds", |b| b.index_sounds()),
+        ("open", |b| {
+            let here = b.current_directory().unwrap().to_path_buf();
+            b.open_directory(&here).unwrap()
+        }),
+    ];
+    for (name, action) in actions {
+        fail(&mut b);
+        action(&mut b);
+        assert_eq!(b.last_error(), None, "{name}");
+        assert_eq!(b.error_file(), None, "{name}");
+        b.clear_search();
+    }
+}

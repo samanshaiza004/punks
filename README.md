@@ -103,9 +103,9 @@ found.
 
 Punks notices files added, changed or removed since indexing when you open the
 folder or search it, without opening them. Indexing again does only the new work;
-results stay up meanwhile and are refreshed when it is done. The application's
-state reports this as `indexing.stale_files`; the interface does not show it or
-offer the refresh yet, so for now run `punks-cli rescan`.
+results stay up meanwhile and are refreshed when it is done. The application
+offers this as "Update index" beside its status line; `punks-cli rescan` does the
+same.
 
 The command line does the same and more:
 

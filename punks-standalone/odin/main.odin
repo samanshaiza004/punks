@@ -54,7 +54,6 @@ App :: struct {
 	entry_slot: int,
 	error: string,
 	read_error: string,
-	dismissed_error: string,
 	list_scrollbar: bool,
 	tab_drag_source_id: u64,
 	tab_drag_target_id: u64,
@@ -135,14 +134,7 @@ send :: proc(app: ^App, command: Command) {
 	} else {
 		if is_directory_open { trace_event(app, "directory.open.command.submitted", c.request_id) }
 		// Window requests are the list's own, not the person moving on.
-		switch c.op {
-		case "window", "folder_window":
-		case "index_sounds", "search", "close_similar", "tab_new", "tab_close", "tab_switch":
-			dismiss_error(app, app.state.error)
-			app.error = ""
-		case:
-			app.error = ""
-		}
+		if c.op != "window" && c.op != "folder_window" { app.error = "" }
 	}
 }
 
@@ -335,7 +327,6 @@ read_state :: proc(app: ^App) -> bool {
 			app.waveform_view.zoom = 1
 			app.waveform_view.center_fraction = 0.5
 		}
-		errors_adopt(app, next_state)
 		app.read_error = ""
 		app.state = next_state
 		app.waveform = next_waveform
@@ -654,8 +645,10 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 		app.keyboard_selection = true
 		return true
 	case .Return:
-		if rt.focused == app.search_node {
-			return false
+		// Return presses a focused control. It enters the selection only from
+		// the results, or when nothing has the keyboard.
+		if focused := alicorn.focused_node(rt); focused != 0 && focused != app.list_node {
+			if _, row := row_entry(app, rt, focused); !row { return false }
 		}
 		if len(app.state.selected.id) > 0 {
 			send(
@@ -812,7 +805,6 @@ app_init :: proc(app: ^App) {
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
-	delete(app.dismissed_error)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
 		arena.arena_destroy(&app.entry_memory[index])

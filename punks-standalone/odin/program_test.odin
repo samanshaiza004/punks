@@ -256,12 +256,12 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
 
 	// The backend refuses to play; that is the same fact, not another error.
+	// The sound can still be seen.
 	select_row_by_name(t, &f, "bright.wav")
-	// Drawn, not merely described: it was once laid out with no width.
-	testing.expect_value(t, node_text(&f, "No waveform available"), "No waveform available")
-	placeholder, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("No waveform available"), .Text)
-	info, _ := alicorn.node_info(f.h.runtime, placeholder)
-	testing.expectf(t, info.bounds.w > 100, "placeholder width %v", info.bounds.w)
+	if !until(t, &f, "the waveform arrives", proc(app: ^App) -> bool { return waveform_ready(app) && app.state.playback.status == "idle" }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	testing.expect_value(t, f.app.waveform.file, f.app.state.selected.path)
+	testing.expect_value(t, node_text(&f, "No waveform available"), "")
 	testing.expect_value(t, node_text(&f, "waveform-status"), "")
 	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
 
@@ -273,6 +273,65 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	f.app.error = "Folder dialog failed"
 	select_row_by_name(t, &f, "long.wav")
 	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+
+	// A file that cannot be loaded says so in the deck, and only there.
+	broken, _ := filepath.join({f.root, "bright.wav"}, context.temp_allocator)
+	_ = os.write_entire_file(broken, "not audio")
+	select_row_by_name(t, &f, "bright.wav")
+	if !until(t, &f, "it fails", proc(app: ^App) -> bool { return app.state.error_file == app.state.selected.path }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	failure := fmt.tprintf("Could not load this file: %s", f.app.state.error)
+	// Drawn, not merely described: it was once laid out with no width.
+	testing.expect_value(t, node_text(&f, failure), failure)
+	placeholder, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string(failure), .Text)
+	info, _ := alicorn.node_info(f.h.runtime, placeholder)
+	testing.expectf(t, info.bounds.w > 100, "placeholder width %v", info.bounds.w)
+	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	select_row_by_name(t, &f, "long.wav")
+	testing.expect_value(t, f.app.state.error_file, "")
+}
+
+@(test)
+test_program_return_presses_the_focused_control :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	// Next keeps the keyboard after a click, and Return presses it again.
+	expect_click(t, &f, "Next")
+	if !until(t, &f, "the first row selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 }) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	if !until(t, &f, "Next is pressed", proc(app: ^App) -> bool { return app.state.selected_index == 1 }) { return }
+	testing.expect_value(t, f.app.state.total, 3)
+
+	// From a row, Return still enters the folder, here one stepped to by arrow.
+	select_row_by_name(t, &f, "bright.wav")
+	testing.expect_value(t, testui.press_key(&f.h, .Up), testui.Status.Ok)
+	if !until(t, &f, "the folder selects", proc(app: ^App) -> bool { return app.state.selected.name == "Kicks" }) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	until(t, &f, "the folder opens", proc(app: ^App) -> bool { return app.state.total == 2 })
+}
+
+@(test)
+test_program_offers_to_update_a_stale_index :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	send(&f.app, Command{op="index_sounds"})
+	if !until(t, &f, "indexed", proc(app: ^App) -> bool { return len(app.state.indexing.report.library) > 0 }) { return }
+	expect_gone(t, &f, "Update index (1)")
+
+	added, _ := filepath.join({f.root, "added.wav"}, context.temp_allocator)
+	write_tone(t, added, 70, 0.3)
+	send(&f.app, Command{op="open", path=f.root})
+	if !until(t, &f, "it is noticed", proc(app: ^App) -> bool { return app.state.indexing.stale_files == 1 }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	expect_click(t, &f, "Update index (1)")
+	if !until(t, &f, "it catches up", proc(app: ^App) -> bool { return !app.state.indexing.active && app.state.indexing.stale_files == 0 && app.state.indexing.report.sounds == 4 }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	expect_gone(t, &f, "Update index (1)")
 }
 
 select_row_by_name :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {

@@ -1,6 +1,5 @@
 package main
 
-import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -84,11 +83,9 @@ audition_view :: proc(facts: Audition_Facts) -> (view: Audition_View) {
 }
 
 app_audition_view :: proc(app: ^App) -> Audition_View {
-	backend := app.state.error
-	if backend == app.dismissed_error { backend = "" }
 	return audition_view({
 		app_error = app.error if len(app.error) > 0 else app.read_error,
-		backend_error = backend,
+		backend_error = app.state.error,
 		audio_error = app.state.audio_error,
 		error_file = app.state.error_file,
 		playback = app.state.playback.status,
@@ -106,24 +103,4 @@ audition_deck_label :: proc(deck: Audition_Deck) -> string {
 	case .Nothing_Selected, .Ready, .Load_Failed:
 	}
 	return ""
-}
-
-dismiss_error :: proc(app: ^App, error: string) {
-	next := strings.clone(error)
-	delete(app.dismissed_error)
-	app.dismissed_error = next
-}
-
-// The backend keeps its last error until something is opened or played. Once
-// indexing has succeeded, an error from before it must not hide the summary.
-errors_adopt :: proc(app: ^App, next: State) {
-	if app.state.indexing.active && !next.indexing.active {
-		succeeded := len(next.indexing.report.library) > 0
-		if succeeded && next.error == app.state.error {
-			dismiss_error(app, next.error)
-		} else if !succeeded {
-			dismiss_error(app, "")
-		}
-	}
-	if next.error != app.dismissed_error { dismiss_error(app, "") }
 }
