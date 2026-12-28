@@ -375,6 +375,9 @@ waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Even
 punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
 	rt := ui.runtime_of(window)
 	primary := event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY
+	if event.kind == .Down && event.button == alicorn.POINTER_BUTTON_SECONDARY {
+		_ = open_row_menu(app, window, target, {event.x, event.y})
+	}
 	if event.kind == .Down {
 		app.file_drag_candidate = false
 		app.file_drag_candidate_node = 0

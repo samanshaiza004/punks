@@ -35,13 +35,13 @@ interface work.
 | M1 Headless index | `punks-cli index`: persistent, incremental indexing from the command line | experimental, in use |
 | M2 Similarity CLI | `punks-cli similar`: ranked results from an audio file, with JSON output | experimental, in use |
 | M3 Robust retrieval | matches for processed, layered and imperfectly isolated sounds | not started |
-| M4 Desktop integration | search by sound inside the existing app | not started |
+| M4 Desktop integration | search by sound inside the existing app | experimental: whole files and three match parts. Not yet: searching with a waveform selection |
 | M5 Embedding | a stable library API, and optionally an MCP server | not started |
 
 Searching with a clean sample comes first. Finding a drum inside a finished mix
 is a much harder problem and belongs to M3 and later.
 
-M1 and M2 run ahead of M0 on purpose. Methods can be replaced without changing
+M1, M2 and M4 run ahead of M0 on purpose. Methods can be replaced without changing
 anything around them, and using the search is the quickest way to find out where it
 fails. They are done when M0 has chosen the methods and the output format is settled.
 

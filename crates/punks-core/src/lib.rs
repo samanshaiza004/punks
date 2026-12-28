@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 mod worker;
+use sounds::{Indexing, SoundWorker};
 use std::sync::Arc;
 use std::time::Duration;
 pub use worker::WakeCallback;
@@ -14,6 +15,7 @@ pub mod config;
 pub mod filesystem;
 mod health;
 pub mod similarity;
+mod sounds;
 
 pub use command::{
     AssignTagCommand, BatchCommand, Command, CommandContext, CommandError, OverrideAction,
@@ -28,6 +30,8 @@ pub use punks_audio::{
     WaveformPeaks,
 };
 pub use punks_library::{Fact, LibraryError, ScanSummary, TagCount};
+pub use similarity::{IndexReport, MatchPart};
+pub use sounds::{SimilarSearch, SimilarSound, SimilarStatus};
 
 use punks_audio::{decode_file, MetadataBackend, PlaybackEngine, RequestSlot};
 use punks_audio::{AnalysisContext, AudioBuffer};
@@ -221,6 +225,8 @@ struct TabState {
     /// what keyboard nav moves and what plays — and is not itself part of this
     /// set unless the user has explicitly multi-selected.
     selection: Vec<usize>,
+    /// A search by sound, covering whatever this tab showed before it.
+    similar: Option<SimilarSearch>,
 }
 
 impl Drop for TabState {
@@ -732,6 +738,11 @@ pub struct SampleBrowser {
     /// refresh its cached results.
     analysis_tx: mpsc::Sender<AnalysisMsg>,
     analysis_done_rx: mpsc::Receiver<PathBuf>,
+    sounds: SoundWorker,
+    /// At most one library is indexed for search by sound at a time.
+    indexing: Option<Indexing>,
+    /// What the last indexing run left out, so a gap is never silent.
+    index_report: Option<(PathBuf, IndexReport)>,
 }
 
 /// Max analysis completions folded into caches per frame, so a fast worker
@@ -801,6 +812,8 @@ impl SampleBrowser {
 
         let (analysis_tx, analysis_done_rx) = spawn_analysis_worker(&mut workers);
 
+        let sounds = SoundWorker::spawn(&mut workers);
+
         let mut browser = SampleBrowser {
             tabs: vec![TabState::default()],
             active_tab: 0,
@@ -816,6 +829,9 @@ impl SampleBrowser {
             peaks_requested_for: None,
             analysis_tx,
             analysis_done_rx,
+            sounds,
+            indexing: None,
+            index_report: None,
         };
 
         browser.set_volume(cfg.volume);
@@ -957,6 +973,7 @@ impl SampleBrowser {
             }
             // Jobs were enqueued during the scan; kick the worker to drain them.
             for &i in &scanned {
+                self.sounds.forget(&self.libraries[i].root);
                 let _ = self
                     .analysis_tx
                     .send(AnalysisMsg::Drain(self.libraries[i].root.clone()));
@@ -1002,6 +1019,12 @@ impl SampleBrowser {
         }
         if self.poll_health_check() {
             changed = true;
+        }
+        if self.poll_sounds() {
+            changed = true;
+        }
+        if self.indexing.is_some() {
+            pending = true;
         }
         if self.libraries.iter().any(|ctx| ctx.health_rx.is_some()) {
             pending = true;
@@ -1280,12 +1303,149 @@ impl SampleBrowser {
             .collect()
     }
 
-    pub fn play_selected(&mut self) {
-        let path = if let Some(results) = self.active().search_results.as_ref() {
-            playable_entry(results, self.active().search_selected).map(|entry| entry.path.clone())
+    /// What the active tab lists now: similar sounds, text results or a folder.
+    pub fn rows(&self) -> &[FileEntry] {
+        if let Some(similar) = self.similar_covering() {
+            &similar.entries
+        } else if self.is_in_search_mode() {
+            self.search_results().unwrap_or(&[])
         } else {
-            playable_entry(self.entries(), self.active().selected).map(|entry| entry.path.clone())
+            self.entries()
+        }
+    }
+
+    /// The selected index into [`rows`](Self::rows).
+    pub fn selected_row(&self) -> Option<usize> {
+        if let Some(similar) = self.similar_covering() {
+            similar.selected
+        } else if self.is_in_search_mode() {
+            self.search_selected()
+        } else {
+            self.selected()
+        }
+    }
+
+    pub fn select_row(&mut self, index: usize) {
+        if self.similar_covering().is_some() {
+            let similar = self.active_mut().similar.as_mut().expect("checked above");
+            if index < similar.entries.len() {
+                similar.selected = Some(index);
+            }
+        } else if self.is_in_search_mode() {
+            self.select_search_result(index);
+        } else {
+            self.select(index);
+        }
+    }
+
+    // --- Search by sound ------------------------------------------------------
+
+    /// Rank the library around the current folder by likeness to `reference`,
+    /// which may be any audio file. Results arrive through [`poll`](Self::poll).
+    pub fn find_similar(&mut self, reference: &Path, part: MatchPart) {
+        let Some(root) = self.sound_root() else {
+            self.last_error = Some("Open a sample folder to search it by sound".into());
+            return;
         };
+        self.last_error = None;
+        let mut next = self.sounds.find(root, reference.to_path_buf(), part);
+        if let Some(old) = self.active_mut().similar.take() {
+            next.keep_showing(old);
+        }
+        self.active_mut().similar = Some(next);
+    }
+
+    pub fn close_similar(&mut self) {
+        self.active_mut().similar = None;
+    }
+
+    pub fn similar(&self) -> Option<&SimilarSearch> {
+        self.active().similar.as_ref()
+    }
+
+    fn similar_covering(&self) -> Option<&SimilarSearch> {
+        self.similar().filter(|s| s.showing)
+    }
+
+    /// Similar sounds behind [`rows`](Self::rows), when that is what it lists.
+    pub fn similar_rows(&self) -> Option<&[SimilarSound]> {
+        self.similar_covering().map(SimilarSearch::sounds)
+    }
+
+    /// The library that a search by sound covers, or the folder that would
+    /// become one.
+    pub fn sound_root(&self) -> Option<PathBuf> {
+        if let Some(i) = self.active().library_idx {
+            return Some(self.libraries[i].root.clone());
+        }
+        self.current_directory().map(Path::to_path_buf)
+    }
+
+    /// Prepare the current folder's library for search by sound, creating the
+    /// library if there is none. Like [`init_library`](Self::init_library), this
+    /// must stay behind a clearly labelled action.
+    pub fn index_sounds(&mut self) {
+        if self.indexing.is_some() {
+            self.last_error = Some("Another folder is still being indexed".into());
+        } else if let Some(root) = self.sound_root() {
+            self.index_report = None;
+            self.indexing = Some(Indexing::start(root, &mut self.workers));
+        }
+    }
+
+    /// The library being indexed, with `(done, total)`. The total is 0 while its
+    /// files are being listed.
+    pub fn index_progress(&self) -> Option<(&Path, usize, usize)> {
+        let indexing = self.indexing.as_ref()?;
+        let (done, total) = indexing.progress();
+        Some((&indexing.root, done, total))
+    }
+
+    pub fn index_report(&self) -> Option<&(PathBuf, IndexReport)> {
+        self.index_report.as_ref()
+    }
+
+    fn poll_sounds(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(found) = self.sounds.rx.try_recv() {
+            let mut open = self.tabs.iter_mut().filter_map(|t| t.similar.as_mut());
+            if let Some(similar) = open.find(|s| s.ticket == found.ticket) {
+                similar.apply(found);
+                changed = true;
+            }
+        }
+        let Some(result) = self.indexing.as_ref().and_then(Indexing::finished) else {
+            return changed;
+        };
+        let root = self.indexing.take().expect("finished above").root;
+        match result {
+            Ok(report) => {
+                self.index_report = Some((root.clone(), report));
+                self.sounds.forget(&root);
+                // Indexing may have created the library or changed its files.
+                if let Some(i) = self.libraries.iter().position(|c| c.root == root) {
+                    self.libraries[i].reload();
+                } else {
+                    self.attach_library_for_active();
+                }
+                for tab in &mut self.tabs {
+                    let waiting =
+                        |s: &SimilarSearch| s.root == root && s.status == SimilarStatus::NotIndexed;
+                    if let Some(old) = tab.similar.take_if(|s| waiting(s)) {
+                        let reference = old.reference.clone();
+                        let mut next = self.sounds.find(root.clone(), reference, old.part);
+                        next.keep_showing(old);
+                        tab.similar = Some(next);
+                    }
+                }
+            }
+            Err(e) => self.last_error = Some(format!("Indexing {}: {e}", root.display())),
+        }
+        true
+    }
+
+    pub fn play_selected(&mut self) {
+        let path = playable_entry(self.rows(), self.selected_row()).map(|entry| entry.path.clone());
 
         if let Some(path) = path {
             self.play_file(&path);
@@ -1738,6 +1898,7 @@ impl SampleBrowser {
             Some(p) => p.to_path_buf(),
             None => return,
         };
+        self.close_similar();
         let query = query.to_string();
         let (tx, rx) = mpsc::channel();
         if let Some(old) = self.active_mut().search_cancel.take() {
@@ -1769,6 +1930,7 @@ impl SampleBrowser {
     /// Clear the text search. An active tag filter stays; the results view
     /// falls back to the library-wide tag query if one is set.
     pub fn clear_search(&mut self) {
+        self.close_similar();
         let tab = self.active_mut();
         if let Some(cancel) = tab.search_cancel.take() {
             cancel.store(true, Ordering::Release);
@@ -2520,6 +2682,7 @@ impl Drop for SampleBrowser {
         drop(std::mem::replace(&mut self.peaks_result_rx, rx));
         let (_, rx) = mpsc::channel();
         drop(std::mem::replace(&mut self.analysis_done_rx, rx));
+        self.sounds.shutdown();
         self.workers.shutdown();
         self.playback.take();
     }

@@ -9,6 +9,8 @@ import tree_view "alikit:tree_view"
 TAB_BAR_HEIGHT :: 36
 WAVEFORM_HEIGHT :: 100
 WAVEFORM_BARS :: 512
+SIMILAR_FOLDER_WIDTH :: 180
+SIMILAR_LENGTH_WIDTH :: 72
 
 format_bytes :: proc(size: u64) -> string {
 	if size >= 1024*1024*1024 {
@@ -189,6 +191,7 @@ punks_entry_button :: proc(
 	item: Entry,
 	selected: bool,
 	columns: bool,
+	similar: bool,
 	row_height: f32,
 	roles: Punks_Style_Roles,
 ) -> bool {
@@ -223,7 +226,18 @@ punks_entry_button :: proc(
 		style=ui.layout_style(width=-1, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
-	if columns && !item.directory {
+	if similar {
+		// Where a match lives matters more than its format.
+		muted := alicorn.style_color(ctx, .Muted_Text)
+		folder := ui.text(ctx, item.folder, key="entry-folder", style=ui.layout_style(width=SIMILAR_FOLDER_WIDTH),
+			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=muted)
+		_ = alicorn.visual_part_attach(ctx, folder, id, alicorn.visual_part_core(.Content))
+		if columns {
+			length := ui.text(ctx, fmt.tprintf("%.2f s", item.active_ms/1000), key="entry-length",
+				style=ui.layout_style(width=SIMILAR_LENGTH_WIDTH), color=muted)
+			_ = alicorn.visual_part_attach(ctx, length, id, alicorn.visual_part_core(.Content))
+		}
+	} else if columns && !item.directory {
 		format := ui.text(
 			ctx,
 			item.format,
@@ -623,7 +637,12 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = ui.text(ctx, "", key="results-heading-rail", style=ui.layout_style(width=2))
 			_ = ui.icon(ctx, .File, size=16)
 			_ = ui.text(ctx, "Name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
-			if columns {
+			if app.state.similar.listed {
+				_ = ui.text(ctx, "Folder", style=ui.layout_style(width=SIMILAR_FOLDER_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
+				if columns {
+					_ = ui.text(ctx, "Length", style=ui.layout_style(width=SIMILAR_LENGTH_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
+				}
+			} else if columns {
 				_ = ui.text(ctx, "Format", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
 				_ = ui.text(ctx, "Size", style=ui.layout_style(width=88), color=alicorn.style_color(ctx, .Muted_Text))
 			}
@@ -633,6 +652,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			if len(app.state.breadcrumbs) > 0 {
 				message = "No matching audio files"
 			}
+			if app.state.similar.listed { message = "No similar sounds here" }
 			_ = ui.text(ctx, message, style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
 		} else if list, opened := ui.virtual_list(
 			ctx,
@@ -650,7 +670,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 				if local >= 0 && local < len(app.window.entries) &&
 					app.window.listing_revision == app.state.listing_revision {
 					row := app.window.entries[local]
-					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, ROW_HEIGHT, app.style_roles) {
+					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles) {
 						op := "select"
 						if row.directory {
 							op = "enter"
@@ -839,7 +859,21 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 			) {
 				send(app, Command{op="step", delta=1, audition=true})
 			}
-
+			// Where it would not fit, the row menu and S still offer it.
+			if f32(app.viewport_width) >= 600*layout.text_scale {
+				if ui.button(
+					ctx,
+					"Find similar",
+					key=alicorn.key_string("audition-find-similar"),
+					width=100*layout.text_scale,
+					height=layout.transport,
+					state=ui.Button_State{disabled=!can_find_similar(app)},
+					variant=.Quiet,
+				) {
+					find_similar(app, audition_path(app))
+				}
+				_ = alicorn.tooltip(ctx, "Find sounds like this one (S)")
+			}
 		}
 		if ui.row(ctx, key="audition-volume-row", height=layout.volume, gap=8, align=.Center, clip=true, label="audition-volume-row") {
 			volume := app.state.volume
@@ -889,12 +923,18 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		alicorn.split_second_begin(ctx, split)
 		if ui.column(ctx, height=-1, grow=1, gap=8, clip=true, label="audio-browser-main") {
 			render_location_toolbar(app, ctx)
+			render_similar(app, ctx)
 			render_results(app, ctx)
 			render_audio_deck(app, ctx)
 		}
 		alicorn.split_second_end(ctx, split)
 		alicorn.split_end(ctx, split)
 		message := fmt.tprintf("%d items", app.state.total)
+		if summary := index_summary(app); similar_open(app) && len(summary) > 0 { message = summary }
+		if app.state.indexing.active {
+			message = fmt.tprintf("Indexing sounds in %s: %d / %d", folder_label(app.state.indexing.library),
+				app.state.indexing.done, app.state.indexing.total)
+		}
 		if !app.state.ready { message = "Starting backend…" }
 		if app.state.searching { message = "Searching audio…" }
 		if app.state.scanning && app.state.scan_total > 0 {

@@ -78,6 +78,8 @@ pub enum SimilarityError {
     Library(LibraryError),
     /// The query file could not be read or decoded.
     Query(String),
+    /// The query lasts longer than a one-shot can.
+    TooLong(PathBuf),
     /// No index exists, or it lacks the method asked for.
     NotIndexed(PathBuf),
     Cancelled,
@@ -88,6 +90,12 @@ impl fmt::Display for SimilarityError {
         match self {
             SimilarityError::Library(e) => e.fmt(f),
             SimilarityError::Query(e) => f.write_str(e),
+            SimilarityError::TooLong(path) => write!(
+                f,
+                "{}: longer than {} seconds; choose the sound inside it with a start and a duration",
+                path.display(),
+                linda::MAX_SECONDS
+            ),
             SimilarityError::NotIndexed(root) => {
                 write!(f, "{} has not been indexed yet", root.display())
             }
@@ -341,10 +349,9 @@ impl Query {
         let representations = linda
             .represent_all(&view, &Profile::ALL)
             .map_err(|e| match e {
-                linda::Error::NotApplicable(linda::Reason::TooLong) => failed(&format!(
-                    "longer than {} seconds; choose the sound inside it with a start and a duration",
-                    linda::MAX_SECONDS
-                )),
+                linda::Error::NotApplicable(linda::Reason::TooLong) => {
+                    SimilarityError::TooLong(self.path.clone())
+                }
                 linda::Error::NotApplicable(linda::Reason::Silent) => {
                     failed(&"there is nothing but silence to search for")
                 }
@@ -407,6 +414,8 @@ pub struct Match {
     pub copies: Vec<PathBuf>,
     #[serde(skip)]
     pub content_hash: String,
+    #[serde(skip)]
+    pub size: u64,
 }
 
 /// A library opened for searching. Representations are read when a method is
@@ -542,6 +551,7 @@ impl SoundIndex {
                         .map(|(a, _)| a.path.clone())
                         .collect(),
                     content_hash: sound.content_hash.clone(),
+                    size: asset.size,
                 }
             })
             .collect())

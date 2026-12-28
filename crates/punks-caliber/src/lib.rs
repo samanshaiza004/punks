@@ -1,10 +1,13 @@
 use caliber_ffi::*;
-use punks_core::{FileEntry, PlaybackStatus, PunksConfig, SampleBrowser, SUPPORTED_EXTENSIONS};
+use punks_core::{
+    FileEntry, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus,
+    SUPPORTED_EXTENSIONS,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -290,6 +293,8 @@ struct Command {
     tab_target_id: u64,
     #[serde(default)]
     after: bool,
+    #[serde(default)]
+    part: MatchPart,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Resource {
@@ -305,6 +310,12 @@ pub struct Entry {
     pub format: String,
     pub size: u64,
     pub directory: bool,
+    /// Similar sounds only: the folder within the library, and the length of
+    /// the sounding part.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub active_ms: f64,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EntryWindow {
@@ -418,6 +429,48 @@ pub struct State {
     pub waveform_start: f64,
     pub waveform_duration: f64,
     pub waveform: Resource,
+    pub similar: Similar,
+    pub indexing: Indexing,
+}
+
+/// The active tab's search by sound.
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Similar {
+    /// Empty when there is none, else `searching`, `ready`, `not_indexed` or
+    /// `failed`.
+    pub status: String,
+    /// Whether the listing is its results. It stays on the previous results
+    /// while a search runs, and on the folder when one fails.
+    pub listed: bool,
+    pub reference: String,
+    pub part: MatchPart,
+    /// Why it failed.
+    pub message: String,
+    /// The folder searched, or the one that has to be indexed first.
+    pub library: String,
+    /// Peaks of the reference, as a waveform resource.
+    pub waveform: Resource,
+}
+
+/// Preparing a library for search by sound.
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Indexing {
+    pub active: bool,
+    pub library: String,
+    pub done: usize,
+    /// 0 while files are still being listed.
+    pub total: usize,
+    /// The last run, once finished: what can be searched and what was left out.
+    pub report: Option<IndexSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct IndexSummary {
+    pub library: String,
+    pub sounds: usize,
+    pub too_long: usize,
+    pub skipped: usize,
+    pub failed: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -443,19 +496,13 @@ fn text(s: &str, max: usize) -> String {
     }
     s[..n].to_owned()
 }
-fn entries(b: &SampleBrowser) -> &[FileEntry] {
-    if b.is_in_search_mode() {
-        b.search_results().unwrap_or(&[])
-    } else {
-        b.entries()
+fn listed(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
+    let mut row = entry(b, e, index);
+    if let Some(sound) = b.similar_rows().and_then(|rows| rows.get(index)) {
+        row.folder = text(&sound.folder, 1024);
+        row.active_ms = sound.active_ms;
     }
-}
-fn selected(b: &SampleBrowser) -> Option<usize> {
-    if b.is_in_search_mode() {
-        b.search_selected()
-    } else {
-        b.selected()
-    }
+    row
 }
 fn entry(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
     Entry {
@@ -466,7 +513,44 @@ fn entry(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
         format: e.extension.clone(),
         size: e.size_bytes,
         directory: e.is_directory,
+        ..Entry::default()
     }
+}
+fn path_text(path: &Path) -> String {
+    text(&path.to_string_lossy(), 4096)
+}
+fn quantize(peaks: &[(f32, f32)]) -> Vec<[i16; 2]> {
+    let level = |v: f32| (v.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+    peaks
+        .iter()
+        .take(MAX_WAVEFORM_PEAKS)
+        .map(|&(low, high)| [level(low), level(high)])
+        .collect()
+}
+/// An audio file named by the frontend, or why it is not one.
+fn audio_file(path: &str) -> Result<PathBuf, String> {
+    let path = Path::new(path)
+        .canonicalize()
+        .map_err(|e| format!("open dropped audio file: {e}"))?;
+    if !path.is_file() {
+        return Err("Dropped path is not a file".into());
+    }
+    let extension = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
+        return Err(format!(
+            "Unsupported audio file type; use {}",
+            SUPPORTED_EXTENSIONS
+                .iter()
+                .map(|extension| extension.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(path)
 }
 #[derive(Default)]
 struct Publication {
@@ -491,6 +575,8 @@ struct Publication {
     active_tab_id: u64,
     waveform_resource: Resource,
     waveform_key: Option<(String, u64, u64, usize, usize)>,
+    reference_resource: Resource,
+    reference_key: Option<(String, usize)>,
 }
 impl Publication {
     fn active_tab(&self, b: &SampleBrowser) -> u64 {
@@ -513,14 +599,15 @@ impl Publication {
     }
     fn key(&self, b: &SampleBrowser) -> String {
         format!(
-            "{}:{:?}:{}:{}:{}:{}:{}",
+            "{}:{:?}:{}:{}:{}:{}:{:?}:{}",
             self.active_tab(b),
             b.current_directory(),
             b.browse_revision(),
             b.search_revision(),
             b.search_query(),
             b.is_in_search_mode(),
-            entries(b).len()
+            b.similar().map(|s| s.revision()),
+            b.rows().len()
         )
     }
     fn refresh(&mut self, b: &SampleBrowser) {
@@ -542,7 +629,7 @@ impl Publication {
     }
     fn publish(&mut self, t: Transport, b: &SampleBrowser) -> Result<(), CaliberStatus> {
         self.refresh(b);
-        let data = entries(b);
+        let data = b.rows();
         self.offset = self.offset.min(data.len().saturating_sub(1));
         self.tab_offsets.insert(self.active_tab(b), self.offset);
         let window_key = format!("{}:{}", self.epoch, self.offset);
@@ -555,7 +642,7 @@ impl Publication {
                 .enumerate()
                 .skip(self.offset)
                 .take(WINDOW)
-                .map(|(i, e)| entry(b, e, i))
+                .map(|(i, e)| listed(b, e, i))
                 .collect::<Vec<_>>();
             let bytes = encode_window(self.epoch, self.offset, data.len(), &mut rows)?;
             self.count = rows.len();
@@ -624,9 +711,9 @@ impl Publication {
                 .map(|i| i.source_duration.as_secs_f64())
                 .unwrap_or(0.0);
         }
-        let sel = selected(b);
+        let sel = b.selected_row();
         let current = sel
-            .and_then(|i| data.get(i).map(|e| entry(b, e, i)))
+            .and_then(|i| data.get(i).map(|e| listed(b, e, i)))
             .unwrap_or_default();
         let active_tab = self.active_tab(b);
         let tabs = self
@@ -658,19 +745,7 @@ impl Publication {
         );
         let fresh_waveform = if self.waveform_key.as_ref() != Some(&waveform_key) {
             let waveform_peaks = source_peaks
-                .map(|peaks| {
-                    peaks
-                        .peaks
-                        .iter()
-                        .take(MAX_WAVEFORM_PEAKS)
-                        .map(|(low, high)| {
-                            [
-                                (low.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16,
-                                (high.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16,
-                            ]
-                        })
-                        .collect()
-                })
+                .map(|peaks| quantize(&peaks.peaks))
                 .unwrap_or_default();
             let waveform_bytes = serde_json::to_vec(&WaveformWindow {
                 v: PROTOCOL,
@@ -689,6 +764,67 @@ impl Publication {
             Some(t.resource(&waveform_bytes)?)
         } else {
             None
+        };
+        // Peaks belong to the reference file, so they outlive a change of part.
+        let reference = b
+            .similar()
+            .and_then(|s| Some((s, s.reference_peaks.as_ref()?)));
+        let reference_key =
+            reference.map(|(s, p)| (path_text(&s.reference), p.peaks.as_ptr() as usize));
+        let fresh_reference = match reference {
+            Some((s, peaks)) if self.reference_key != reference_key => {
+                let bytes = serde_json::to_vec(&WaveformWindow {
+                    v: PROTOCOL,
+                    analysis_version: 3,
+                    channel_policy: "combined_envelope".into(),
+                    file: path_text(&s.reference),
+                    start: 0.0,
+                    duration: 0.0,
+                    peak_resolution: peaks.peaks.len() as u32,
+                    peaks: quantize(&peaks.peaks),
+                })
+                .map_err(|_| CaliberStatus::Internal)?;
+                Some(t.resource(&bytes)?)
+            }
+            _ => None,
+        };
+        let similar = b.similar().map(|s| Similar {
+            listed: b.similar_rows().is_some(),
+            reference: path_text(&s.reference),
+            part: s.part,
+            message: match &s.status {
+                SimilarStatus::Failed(why) => text(why, 1024),
+                _ => String::new(),
+            },
+            status: match &s.status {
+                SimilarStatus::Searching => "searching",
+                SimilarStatus::Ready => "ready",
+                SimilarStatus::NotIndexed => "not_indexed",
+                SimilarStatus::Failed(_) => "failed",
+            }
+            .into(),
+            library: path_text(&s.root),
+            waveform: match reference {
+                Some(_) => fresh_reference.unwrap_or(self.reference_resource),
+                None => Resource::default(),
+            },
+        });
+        let running = b.index_progress();
+        let indexing = Indexing {
+            active: running.is_some(),
+            library: running.map(|r| path_text(r.0)).unwrap_or_default(),
+            done: running.map(|r| r.1).unwrap_or(0),
+            total: running.map(|r| r.2).unwrap_or(0),
+            report: b.index_report().map(|(root, report)| {
+                let too_long = report.skipped.get("too_long").copied().unwrap_or(0);
+                IndexSummary {
+                    library: path_text(root),
+                    sounds: report.sounds,
+                    too_long,
+                    skipped: report.skipped.values().sum::<usize>() - too_long,
+                    failed: report.failed.len(),
+                }
+            }),
         };
         let progress = b.scan_progress();
         let state = State {
@@ -735,6 +871,8 @@ impl Publication {
             waveform_start,
             waveform_duration,
             waveform: fresh_waveform.unwrap_or(self.waveform_resource),
+            similar: similar.unwrap_or_default(),
+            indexing,
         };
         let bytes = serde_json::to_vec(&state).map_err(|_| CaliberStatus::Internal)?;
         if bytes != self.last {
@@ -746,6 +884,9 @@ impl Publication {
                     t.retire(r);
                 }
                 if let Some(r) = fresh_waveform {
+                    t.retire(r);
+                }
+                if let Some(r) = fresh_reference {
                     t.retire(r);
                 }
                 return Err(e);
@@ -772,6 +913,13 @@ impl Publication {
             }
             self.waveform_resource = r;
             self.waveform_key = Some(waveform_key);
+        }
+        if let Some(r) = fresh_reference {
+            if self.reference_resource.id != 0 {
+                self.old.push(self.reference_resource);
+            }
+            self.reference_resource = r;
+            self.reference_key = reference_key;
         }
         while self.old.len() > 4 {
             t.retire(self.old.remove(0));
@@ -804,30 +952,7 @@ impl Publication {
                     .map_err(|e| e.to_string())?;
                 b.open_directory(&path).map_err(|e| e.to_string())?;
             }
-            "play_file" => {
-                let path = Path::new(&c.path)
-                    .canonicalize()
-                    .map_err(|e| format!("open dropped audio file: {e}"))?;
-                if !path.is_file() {
-                    return Err("Dropped path is not a file".into());
-                }
-                let extension = path
-                    .extension()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_default();
-                if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
-                    return Err(format!(
-                        "Unsupported audio file type; use {}",
-                        SUPPORTED_EXTENSIONS
-                            .iter()
-                            .map(|extension| extension.to_ascii_uppercase())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                b.play_file(&path);
-            }
+            "play_file" => b.play_file(&audio_file(&c.path)?),
             "up" => {
                 b.navigate_up().map_err(|e| e.to_string())?;
             }
@@ -858,9 +983,7 @@ impl Publication {
                         c.listing_revision, self.epoch
                     ));
                 }
-                let item = entries(b)
-                    .get(c.index)
-                    .ok_or("Selection is out of bounds")?;
+                let item = b.rows().get(c.index).ok_or("Selection is out of bounds")?;
                 if b.asset_identity(&item.path) != c.id {
                     return Err("Selection identity changed".into());
                 }
@@ -869,29 +992,21 @@ impl Publication {
                 if c.op == "enter" && is_dir {
                     b.open_directory(&path).map_err(|e| e.to_string())?;
                 } else {
-                    if b.is_in_search_mode() {
-                        b.select_search_result(c.index);
-                    } else {
-                        b.select(c.index);
-                    }
+                    b.select_row(c.index);
                     if c.audition && !is_dir {
                         b.play_selected();
                     }
                 }
             }
             "step" => {
-                let len = entries(b).len();
+                let len = b.rows().len();
                 if len > 0 {
-                    let index = if let Some(i) = selected(b) {
+                    let index = if let Some(i) = b.selected_row() {
                         (i as i64 + c.delta as i64).clamp(0, len as i64 - 1) as usize
                     } else {
                         0
                     };
-                    if b.is_in_search_mode() {
-                        b.select_search_result(index);
-                    } else {
-                        b.select(index);
-                    }
+                    b.select_row(index);
                     self.offset = index.saturating_sub(WINDOW / 2);
                     self.tab_offsets.insert(self.active_tab(b), self.offset);
                     if c.audition {
@@ -937,7 +1052,7 @@ impl Publication {
                         c.listing_revision, self.epoch
                     ));
                 }
-                self.offset = c.offset.min(entries(b).len().saturating_sub(1));
+                self.offset = c.offset.min(b.rows().len().saturating_sub(1));
                 self.tab_offsets.insert(self.active_tab(b), self.offset);
             }
             "folder_window" => {
@@ -1012,6 +1127,16 @@ impl Publication {
                 }
             }
             "create_library" => b.init_library(),
+            // Matching another part keeps the reference, so the path may be empty.
+            "find_similar" => {
+                let reference = match b.similar() {
+                    Some(s) if c.path.is_empty() => s.reference.clone(),
+                    _ => audio_file(&c.path)?,
+                };
+                b.find_similar(&reference, c.part);
+            }
+            "close_similar" => b.close_similar(),
+            "index_sounds" => b.index_sounds(),
             _ => return Err(format!("Unknown command {}", c.op)),
         }
         Ok(())
@@ -1105,11 +1230,12 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
         punks_core::config::save(&cfg);
     }
     drop(browser);
-    for r in p
-        .old
-        .into_iter()
-        .chain([p.resource, p.folder_resource, p.waveform_resource])
-    {
+    for r in p.old.into_iter().chain([
+        p.resource,
+        p.folder_resource,
+        p.waveform_resource,
+        p.reference_resource,
+    ]) {
         t.retire(r);
     }
 }

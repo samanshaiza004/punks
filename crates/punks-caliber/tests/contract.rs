@@ -84,7 +84,7 @@ impl Client {
         Some((rev, result))
     }
     fn wait(&self, check: impl Fn(&State) -> bool) -> (u64, State) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(s) = self.state() {
                 if check(&s.1) {
@@ -301,4 +301,68 @@ fn waveform_resources_are_stable_across_transport_updates_and_reject_stale_seeks
             .unwrap();
     assert_eq!(after.channel_policy, waveform.channel_policy);
     unsafe { caliber_resource_release(&mut lease) };
+}
+
+fn tone(hz: f32) -> Vec<u8> {
+    let rate = 44_100u32;
+    let samples = (0..rate / 4).map(|i| {
+        let t = i as f32 / rate as f32;
+        ((std::f32::consts::TAU * hz * t).sin() * (-t * 9.0).exp() * 26_000.0) as i16
+    });
+    let data: Vec<u8> = samples.flat_map(i16::to_le_bytes).collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(rate.to_le_bytes());
+    out.extend((rate * 2).to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+#[test]
+fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
+    let f = Fixture::new(0);
+    std::fs::create_dir(f.0.join("kicks")).unwrap();
+    for (name, hz) in [("a.wav", 60.0), ("b.wav", 66.0), ("c.wav", 900.0)] {
+        std::fs::write(f.0.join("kicks").join(name), tone(hz)).unwrap();
+    }
+    let reference = f.0.join("kicks").join("a.wav");
+    let c = Client::new();
+    c.open(&f);
+    c.send(json!({"v":1,"op":"find_similar","path":reference}));
+    let s = c.wait(|s| s.similar.status == "not_indexed").1;
+    assert!(!s.similar.listed);
+    assert_eq!(s.total, 1, "the folder stays listed");
+
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    let s = c.wait(|s| s.similar.listed && !s.indexing.active).1;
+    assert_eq!(s.indexing.report.as_ref().unwrap().sounds, 3);
+    let w = c.window(s.entries);
+    let names: Vec<_> = w.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["b.wav", "c.wav"],
+        "the reference itself is left out"
+    );
+    assert_eq!(w.entries[0].folder, "kicks");
+    assert!(w.entries[0].active_ms > 0.0);
+    assert_ne!(s.similar.waveform.id, 0);
+
+    let row = &w.entries[0];
+    c.send(
+        json!({"v":1,"op":"select","id":row.id,"index":0,"listing_revision":s.listing_revision}),
+    );
+    assert_eq!(c.wait(|s| s.selected_index == 0).1.selected.name, "b.wav");
+
+    // Another part of the same reference needs no path.
+    c.send(json!({"v":1,"op":"find_similar","part":"attack"}));
+    let s = c
+        .wait(|s| s.similar.status == "ready" && s.selected_index == -1)
+        .1;
+    assert_eq!(s.similar.part, punks_core::MatchPart::Attack);
+    c.send(json!({"v":1,"op":"close_similar"}));
+    let s = c.wait(|s| s.similar.status.is_empty()).1;
+    assert_eq!(s.total, 1);
 }

@@ -29,7 +29,7 @@ pub use metadata::{
     resolve, Backend, Capability, Field, Metadata, MetadataBackend, MetadataError, MetadataSource,
     ResolvedMetadata, Sourced,
 };
-pub use peaks::WaveformPeaks;
+pub use peaks::{compute_peaks, WaveformPeaks};
 
 /// Container-level info about the currently loaded track: free-text metadata,
 /// its true source length, and whether only a preview window was decoded.

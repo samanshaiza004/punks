@@ -5,9 +5,9 @@ standalone desktop frontend is written in Odin with Alicorn; Caliber connects
 the frontend to the headless Rust application.
 
 **Where it is going:** Punks is becoming a headless, local search engine for
-sound, where you find samples by giving it another sound. An experimental
-[command line](#search-by-sound-experimental) does this now. Which method is best
-is still being researched. See the [roadmap](docs/roadmap.md) and the
+sound, where you find samples by giving it another sound. The application and a
+[command line](#search-by-sound-experimental) do this now, experimentally. Which
+method is best is still being researched. See the [roadmap](docs/roadmap.md) and the
 [research so far](docs/similarity-m0.md).
 
 ## What works today
@@ -86,9 +86,23 @@ previous renderer, kept for comparison. `--trace` prints folder-opening events. 
 opens a folder at launch; the Open Folder button uses the native folder picker.
 Use the search field for filename search, Up/Down to change selection, Return
 to enter a selected folder, and Space to toggle preview playback. Search is
-debounced while typing. Escape clears it.
+debounced while typing. Escape clears it, after closing a search by sound.
 
 ## Search by sound (experimental)
+
+In the application, select a sound and press S, choose Find similar in the deck or
+in the sound's right-click menu, or drop a file from outside onto the window. The
+closest sounds in the library are listed with their folders; Up and Down audition
+them. Overall, Attack and Tail choose what has to match. Escape returns to the
+previous list.
+
+A folder has to be indexed once before it can be searched, which the application
+offers when it is needed. This creates a `.punks` folder there and does not change
+your files. Sounds longer than 4 seconds can be played but not searched for or
+found. The application does not notice files added after indexing yet; run
+`punks-cli index` again for those.
+
+The command line does the same and more:
 
 ```sh
 cargo build --release -p punks-cli

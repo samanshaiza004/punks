@@ -317,3 +317,97 @@ fn parallel_keeps_order_for_any_size() {
         );
     }
 }
+
+/// Run a browser until `done`, as a client woken by its workers would.
+fn until(b: &mut crate::SampleBrowser, done: impl Fn(&crate::SampleBrowser) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done(b) {
+        assert!(Instant::now() < deadline, "the workers never finished");
+        b.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn searched(b: &crate::SampleBrowser) -> bool {
+    b.similar()
+        .is_some_and(|s| s.status != crate::SimilarStatus::Searching)
+}
+
+fn listed(b: &crate::SampleBrowser) -> Vec<String> {
+    b.rows().iter().map(|e| e.name.clone()).collect()
+}
+
+#[test]
+fn a_browser_indexes_searches_and_returns_to_the_folder() {
+    let folder = Folder::new("browser");
+    folder.add("low/kick.wav", &tone(60.0, 9.0));
+    folder.add("low/kick two.wav", &tone(64.0, 9.0));
+    folder.add("high/hat.wav", &noise(40.0));
+    // The reference comes from somewhere else, as a dropped file would.
+    let outside = Folder::new("browser-reference");
+    let reference = outside.add("mine.wav", &tone(61.0, 9.0));
+
+    let config = crate::PunksConfig::default();
+    let mut b = crate::SampleBrowser::without_audio(&config, std::sync::Arc::new(|| {})).unwrap();
+    b.find_similar(&reference, MatchPart::All);
+    assert!(b.similar().is_none(), "there is no folder to search");
+    assert!(b.last_error().is_some());
+
+    b.open_directory(&folder.0).unwrap();
+    let before = listed(&b);
+    b.find_similar(&reference, MatchPart::All);
+    until(&mut b, searched);
+    assert_eq!(
+        b.similar().unwrap().status,
+        crate::SimilarStatus::NotIndexed
+    );
+    assert_eq!(listed(&b), before, "a search that cannot run hides nothing");
+
+    // Indexing answers the search that was waiting for it.
+    b.index_sounds();
+    until(&mut b, |b| b.similar_rows().is_some());
+    assert_eq!(b.index_report().unwrap().1.sounds, 3);
+    let found = listed(&b);
+    assert_eq!(found.len(), 3);
+    assert!(found[0].starts_with("kick") && found[1].starts_with("kick"));
+    assert_eq!(found[2], "hat.wav");
+    assert_eq!(b.similar_rows().unwrap()[0].folder, "low");
+    assert!(b.similar().unwrap().reference_peaks.is_some());
+
+    b.select_row(1);
+    assert_eq!(b.selected_row(), Some(1));
+    b.find_similar(&reference, MatchPart::Attack);
+    assert_eq!(
+        listed(&b),
+        found,
+        "results stay up while the next search runs"
+    );
+    until(&mut b, searched);
+    assert_eq!(b.selected_row(), None, "indexes may name other sounds now");
+
+    b.close_similar();
+    assert_eq!(listed(&b), before);
+}
+
+#[test]
+fn a_reference_that_is_too_long_says_so_and_keeps_the_folder() {
+    let folder = Folder::new("browser-long");
+    folder.add("kick.wav", &tone(60.0, 9.0));
+    folder.index();
+    let mut long = tone(60.0, 0.0);
+    for _ in 0..4 {
+        long.extend(long.clone());
+    }
+    let outside = Folder::new("browser-long-reference");
+    let reference = outside.add("song.wav", &long);
+    let config = crate::PunksConfig::default();
+    let mut b = crate::SampleBrowser::without_audio(&config, std::sync::Arc::new(|| {})).unwrap();
+    b.open_directory(&folder.0).unwrap();
+    b.find_similar(&reference, MatchPart::All);
+    until(&mut b, searched);
+    let crate::SimilarStatus::Failed(why) = &b.similar().unwrap().status else {
+        panic!("expected a refusal");
+    };
+    assert!(why.starts_with("Longer than 4 seconds"), "{why}");
+    assert_eq!(listed(&b), ["kick.wav"]);
+}

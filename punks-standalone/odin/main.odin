@@ -38,6 +38,13 @@ App :: struct {
 	waveform_view: Waveform_View,
 	waveform_memory: [2]arena.Arena,
 	waveform_slot: int,
+	reference: Waveform_Window,
+	reference_memory: [2]arena.Arena,
+	reference_slot: int,
+	similar_waveform: Similar_Waveform,
+	menu_path: string,
+	bindings: [1]alicorn.Command_Binding,
+	browse_offset: f32,
 	window: Entry_Window,
 	folders: Folder_Window,
 	revision: u64,
@@ -188,6 +195,32 @@ read_state :: proc(app: ^App) -> bool {
 			waveform_axis_changed = next_waveform.file != app.waveform.file ||
 				next_waveform.start != app.waveform.start || next_waveform.duration != app.waveform.duration
 		}
+		next_reference := app.reference
+		reference_slot := app.reference_slot
+		if next_state.similar.waveform != app.state.similar.waveform {
+			next_reference = {}
+			if next_state.similar.waveform.id != 0 {
+				view: Resource_View
+				if app.api.map_resource(app.transport, next_state.similar.waveform.id, next_state.similar.waveform.generation, &view) != OK {
+					app.api.release_state(&publication)
+					continue
+				}
+				reference_slot = 1-app.reference_slot
+				arena.arena_free_all(&app.reference_memory[reference_slot])
+				valid := view.len <= 1024*1024
+				if valid {
+					err = json.unmarshal(view.data[:int(view.len)], &next_reference,
+						allocator=arena.arena_allocator(&app.reference_memory[reference_slot]))
+					valid = err == nil && next_reference.v == 1 && next_reference.file == next_state.similar.reference
+				}
+				app.api.release_resource_view(&view)
+				if !valid {
+					app.api.release_state(&publication)
+					app.error = "Reference waveform failed validation"
+					return false
+				}
+			}
+		}
 		next_folders := app.folders
 		entry_slot := app.entry_slot
 		if changed_resource {
@@ -293,6 +326,8 @@ read_state :: proc(app: ^App) -> bool {
 		app.state = next_state
 		app.waveform = next_waveform
 		app.waveform_slot = waveform_slot
+		app.reference = next_reference
+		app.reference_slot = reference_slot
 		app.window = next_window
 		app.folders = next_folders
 		app.state_slot = state_slot
@@ -445,6 +480,7 @@ file_drop :: proc(app: ^App, _window: ui.Application_Context, path: string) {
 	}
 	app.error = ""
 	send(app, Command{op="play_file", path=path})
+	if len(app.state.directory) > 0 { find_similar(app, path) }
 }
 
 dialog_initial_location_for_mode :: proc(mode, current_directory: string) -> string {
@@ -534,7 +570,21 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 }
 
 wake :: proc(app: ^App, window: ui.Application_Context) {
+	listing, listed := app.state.listing_revision, app.state.similar.listed
 	if read_state(app) {
+		rt := ui.runtime_of(window)
+		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
+			// Results start at the closest sound; closing them returns to here.
+			if !listed {
+				app.browse_offset = alicorn.scroll_region_offset(rt, app.list_node)
+				// The control that asked may be gone; Space and the arrows should
+				// audition results, not press whatever took its focus.
+				_ = alicorn.focus(rt, app.list_node)
+			}
+			_ = alicorn.scroll_region_set_offset(rt, app.list_node, 0)
+		} else if listed && !app.state.similar.listed {
+			_ = alicorn.scroll_region_set_offset(rt, app.list_node, app.browse_offset)
+		}
 		if app.keyboard_selection && app.state.selected_index >= 0 {
 			_ = alicorn.scroll_region_set_offset(
 				ui.runtime_of(window),
@@ -614,7 +664,15 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 	case .Open_Repository:
 		open_folder(app, window)
 		return true
+	case .Context_Menu:
+		focused := alicorn.focused_node(rt)
+		info, found := alicorn.node_info(rt, focused)
+		return found && open_row_menu(app, window, focused, {info.bounds.x+24, info.bounds.y+info.bounds.h})
 	case .Escape:
+		if similar_open(app) {
+			send(app, Command{op="close_similar"})
+			return true
+		}
 		_ = ui.text_buffer_set(&app.search, "")
 		send(app, Command{op="search"})
 		return true
@@ -686,18 +744,24 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 	if root == 0 { return }
 	scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme})
 	render_workspace(app, rt, ctx)
+	bindings_update(app, rt)
 	alicorn.style_environment_pop(ctx, scope)
 	alicorn.container_end(ctx)
 }
 
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	waveform_update(app, ui.runtime_of(window))
+	similar_waveform_update(app, ui.runtime_of(window))
 }
 
-// punks_program is everything a host or a test needs to run Punks.
-punks_program :: proc() -> ui.Program(App) {
+// punks_program is everything a host or a test needs to run Punks. It borrows
+// app's bindings, so app must already be where it will stay.
+punks_program :: proc(app: ^App) -> ui.Program(App) {
 	return {
 		render=describe,
+		render_overlays=render_overlays,
+		bindings={bindings=app.bindings[:]},
+		on_command=on_command,
 		on_start=start,
 		on_wake=wake,
 		on_stop=stop,
@@ -716,20 +780,24 @@ punks_program :: proc() -> ui.Program(App) {
 // releases it after the host has returned.
 app_init :: proc(app: ^App) {
 	app.requested_offset = -1
+	bindings_init(app)
 	app.search, _ = ui.text_buffer("", context.allocator)
 	for index in 0..<2 {
 		_ = arena.arena_init_growing(&app.state_memory[index])
 		_ = arena.arena_init_growing(&app.entry_memory[index])
 		_ = arena.arena_init_growing(&app.waveform_memory[index])
+		_ = arena.arena_init_growing(&app.reference_memory[index])
 	}
 }
 
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
+	delete(app.menu_path)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
 		arena.arena_destroy(&app.entry_memory[index])
 		arena.arena_destroy(&app.waveform_memory[index])
+		arena.arena_destroy(&app.reference_memory[index])
 	}
 }
 
@@ -774,7 +842,7 @@ main :: proc() {
 	app_init(&app)
 	defer app_destroy(&app)
 
-	program := punks_program()
+	program := punks_program(&app)
 	if capture.command_line(&app, program, width=960, height=720) { return }
 	if sdl_gpu {
 		// The previous renderer, kept for comparison until Alicorn retires it.

@@ -83,6 +83,8 @@ Entry :: struct {
 	format: string,
 	size: u64,
 	directory: bool,
+	folder: string,
+	active_ms: f64,
 }
 
 Entry_Window :: struct {
@@ -142,6 +144,32 @@ State :: struct {
 	waveform_start: f64,
 	waveform_duration: f64,
 	waveform: Resource,
+	similar: Similar,
+	indexing: Indexing,
+}
+
+// Similar is the active tab's search by sound. status is empty when there is none.
+Similar :: struct {
+	status: string,
+	listed: bool,
+	reference: string,
+	part: string,
+	message: string,
+	library: string,
+	waveform: Resource,
+}
+
+Indexing :: struct {
+	active: bool,
+	library: string,
+	done, total: int,
+	// Zero until a run has finished.
+	report: Index_Report,
+}
+
+Index_Report :: struct {
+	library: string,
+	sounds, too_long, skipped, failed: int,
 }
 
 Waveform_Window :: struct {
@@ -173,4 +201,5 @@ Command :: struct {
 	tab_id: u64,
 	tab_target_id: u64,
 	after: bool,
+	part: string `json:"part,omitempty"`,
 }

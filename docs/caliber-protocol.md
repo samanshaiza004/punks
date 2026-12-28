@@ -50,6 +50,9 @@ rejected.
 | `tab_switch` | `tab_id` | Activate a tab by its session-stable identity. |
 | `tab_reorder` | `tab_id`, `tab_target_id`, `after` | Move a tab before or after another tab without changing its identity. |
 | `create_library` | — | Initialize the library at the current location. |
+| `find_similar` | `path`, `part` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. |
+| `close_similar` | — | Return to the listing the search covered. |
+| `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed. |
 
 Every command may include `tab_id`. Commands targeting the active browsing view
 are rejected when that ID no longer names the active tab. This prevents delayed
@@ -82,13 +85,24 @@ publications. The waveform resource contains `v`, `analysis_version` (2),
 volume updates. The frontend validates its identity and source interval before
 adoption; the source interval can describe a prepared window or the full file.
 
+`similar` describes the active tab's search by sound: `status` (empty, `searching`,
+`ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,
+`library`, and a `waveform` resource of the reference. While `listed` is true, the
+entry window, `total` and `selected` are its results, closest first, and `select`,
+`step` and `window` act on them. It stays true on the previous results while another
+search runs. Similarity scores are not published, because they are not calibrated.
+`indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
+last finished one in `report`, including what it left out.
+
 The immutable entry resource contains `v`, `listing_revision`, `offset`,
 `total`, and a bounded array of entries. Each entry includes its stable asset
-identity, index, display name, path, format, size, and directory flag. The
+identity, index, display name, path, format, size, and directory flag. Similar
+sounds also carry their `folder` within the library and `active_ms`, the length of
+the sounding part. The
 frontend verifies the resource's version, revision, offset, and row count
 against the state before using it.
 
-The adapter retains the current entry, folder, and waveform resources and up to
+The adapter retains the current entry, folder, waveform, and reference resources and up to
 four prior resources while
 publishing replacements. It retires older resources through Caliber. A mapped
 view lease remains valid until released even after retirement or context

@@ -46,14 +46,13 @@ explicit handling of historical analysis results are documented in
 
 ## Similarity search
 
-Search by sound is experimental. `punks-cli` uses it; the desktop application does
-not yet.
+Search by sound is experimental. `punks-cli` and the desktop application use it.
 
 ```text
-punks-cli ──▶ punks-core::similarity ──▶ linda          what to store, how to compare
-                     │
-                     ├──▶ punks-audio                   decoding
-                     └──▶ punks-library                 files, and .punks/similarity.db
+punks-cli, SampleBrowser ──▶ punks-core::similarity ──▶ linda          what to store, how to compare
+                                     │
+                                     ├──▶ punks-audio        decoding
+                                     └──▶ punks-library      files, and .punks/similarity.db
 ```
 
 - **Linda** takes decoded audio and returns representations, comparisons and a few
@@ -67,6 +66,13 @@ punks-cli ──▶ punks-core::similarity ──▶ linda          what to stor
   improves.
 - **A search** loads one method's representations and compares the query with every
   one, on all cores. Nothing approximate is involved.
+
+For the desktop application, `SampleBrowser` runs searches on one worker that keeps
+opened indexes and the last reference in memory. A search belongs to a tab and covers
+its listing until it is closed, so the folder or text results are still there
+afterwards. Starting another search leaves the current results up until it is done.
+Indexing runs on its own worker, one library at a time, and answers the search that
+was waiting for it.
 
 `punks-bench` compares candidate methods using Linda's recipes, so what it measures is
 what ships. See [`similarity-m0.md`](similarity-m0.md).
