@@ -9,3 +9,12 @@ members = [
     "crates/punks-cli",
 ]
 exclude = ["punks-standalone", "vendor/caliber", "vendor/alicorn", "vendor/alicorn-kit"]
+
+# The analysis behind search by sound is slow without optimization: indexing a few
+# dozen sounds took seconds in a debug build.
+[profile.dev.package]
+linda.opt-level = 3
+num-complex.opt-level = 3
+realfft.opt-level = 3
+rustfft.opt-level = 3
+transpose.opt-level = 3
