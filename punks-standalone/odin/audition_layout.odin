@@ -41,17 +41,66 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 }
 
 waveform_ready :: proc(app: ^App) -> bool {
-	return len(app.waveform.peaks) > 0 && app.waveform.duration > 0 &&
+	return len(app.waveform.peaks) > 0 && app.waveform.duration > 0 && len(app.state.error_file) == 0 &&
 		(app.state.playback.status != "loading" || app.state.playback.file == app.waveform.file)
 }
 
-audition_status :: proc(app: ^App) -> (label, detail: string) {
-	if len(app.state.audio_error) > 0 { return "Error", app.state.audio_error }
-	if len(app.state.error) > 0 { return "Error", app.state.error }
-	if len(app.error) > 0 { return "Error", app.error }
-	if app.waveform_view.pending && waveform_ready(app) { return "Seeking", "Waiting for the requested source position" }
-	if app.state.playback.status == "loading" { return "Loading", "Preparing audio" }
-	if app.state.playback.status == "playing" { return "Playing", "" }
-	if app.state.playback.status == "paused" { return "Paused", "" }
-	return "", ""
+// Audition_Deck is the one thing the deck is saying.
+Audition_Deck :: enum { Nothing_Selected, Ready, Loading, Seeking, Playing, Paused, Load_Failed }
+
+Audition_Facts :: struct {
+	app_error, backend_error, audio_error, error_file, playback: string,
+	has_file, seeking: bool,
+}
+
+// Each problem has one place: failure belongs to the file in the deck, notice
+// to the audio output, message to the status line.
+Audition_View :: struct {
+	deck: Audition_Deck,
+	failure, notice, message: string,
+}
+
+// audition_view alone decides which of the errors and states wins.
+audition_view :: proc(facts: Audition_Facts) -> (view: Audition_View) {
+	view.notice = facts.audio_error
+	backend := facts.backend_error
+	// A backend without a device refuses every Play with its audio error.
+	if backend == facts.audio_error { backend = "" }
+	if len(facts.error_file) > 0 && len(backend) > 0 {
+		view.failure, backend = backend, ""
+	}
+	view.message = facts.app_error if len(facts.app_error) > 0 else backend
+	switch {
+	case len(view.failure) > 0: view.deck = .Load_Failed
+	case facts.seeking: view.deck = .Seeking
+	case facts.playback == "loading": view.deck = .Loading
+	case facts.playback == "playing": view.deck = .Playing
+	case facts.playback == "paused": view.deck = .Paused
+	case facts.has_file: view.deck = .Ready
+	case: view.deck = .Nothing_Selected
+	}
+	return
+}
+
+app_audition_view :: proc(app: ^App) -> Audition_View {
+	return audition_view({
+		app_error = app.error if len(app.error) > 0 else app.read_error,
+		backend_error = app.state.error,
+		audio_error = app.state.audio_error,
+		error_file = app.state.error_file,
+		playback = app.state.playback.status,
+		has_file = (len(app.state.selected.id) > 0 && !app.state.selected.directory) || len(app.state.waveform_file) > 0,
+		seeking = app.waveform_view.pending && waveform_ready(app),
+	})
+}
+
+audition_deck_label :: proc(deck: Audition_Deck) -> string {
+	switch deck {
+	case .Seeking: return "Seeking"
+	case .Loading: return "Loading"
+	case .Playing: return "Playing"
+	case .Paused: return "Paused"
+	case .Nothing_Selected, .Ready, .Load_Failed:
+	}
+	return ""
 }

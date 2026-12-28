@@ -56,6 +56,8 @@ App :: struct {
 	state_slot: int,
 	entry_slot: int,
 	error: string,
+	read_error: string,
+	list_scrollbar: bool,
 	tab_drag_source_id: u64,
 	tab_drag_target_id: u64,
 	tab_drag_position: alicorn.Drop_Position,
@@ -134,8 +136,10 @@ send :: proc(app: ^App, command: Command) {
 		if is_directory_open {
 			trace_event(app, "directory.open.command.rejected", c.request_id)
 		}
-	} else if is_directory_open {
-		trace_event(app, "directory.open.command.submitted", c.request_id)
+	} else {
+		if is_directory_open { trace_event(app, "directory.open.command.submitted", c.request_id) }
+		// Window requests are the list's own, not the person moving on.
+		if c.op != "window" && c.op != "folder_window" { app.error = "" }
 	}
 }
 
@@ -151,7 +155,7 @@ read_state :: proc(app: ^App) -> bool {
 		}
 		if publication.schema != 1 || publication.len > 64*1024 {
 			app.api.release_state(&publication)
-			app.error = "Unsupported backend state"
+			app.read_error = "Unsupported backend state"
 			return false
 		}
 
@@ -162,7 +166,7 @@ read_state :: proc(app: ^App) -> bool {
 		err := json.unmarshal(publication.data[:int(publication.len)], &next_state, allocator=state_allocator)
 		if err != nil || next_state.v != 1 || !next_state.ready {
 			app.api.release_state(&publication)
-			app.error = "Backend state could not be decoded"
+			app.read_error = "Backend state could not be decoded"
 			return false
 		}
 
@@ -194,7 +198,7 @@ read_state :: proc(app: ^App) -> bool {
 			app.api.release_resource_view(&view)
 			if !valid {
 				app.api.release_state(&publication)
-				app.error = "Waveform resource failed validation"
+				app.read_error = "Waveform resource failed validation"
 				return false
 			}
 			waveform_axis_changed = next_waveform.file != app.waveform.file ||
@@ -221,7 +225,7 @@ read_state :: proc(app: ^App) -> bool {
 				app.api.release_resource_view(&view)
 				if !valid {
 					app.api.release_state(&publication)
-					app.error = "Reference waveform failed validation"
+					app.read_error = "Reference waveform failed validation"
 					return false
 				}
 			}
@@ -243,7 +247,7 @@ read_state :: proc(app: ^App) -> bool {
 			if view.len > 1024*1024 {
 				app.api.release_resource_view(&view)
 				app.api.release_state(&publication)
-				app.error = "Entry resource exceeds protocol limit"
+				app.read_error = "Entry resource exceeds protocol limit"
 				return false
 			}
 
@@ -258,7 +262,7 @@ read_state :: proc(app: ^App) -> bool {
 				next_window.offset != next_state.offset ||
 				len(next_window.entries) > 128 {
 				app.api.release_state(&publication)
-				app.error = "Entry window failed revision validation"
+				app.read_error = "Entry window failed revision validation"
 				return false
 			}
 
@@ -276,7 +280,7 @@ read_state :: proc(app: ^App) -> bool {
 			if folder_view.len > 1024*1024 {
 				app.api.release_resource_view(&folder_view)
 				app.api.release_state(&publication)
-				app.error = "Folder resource exceeds protocol limit"
+				app.read_error = "Folder resource exceeds protocol limit"
 				return false
 			}
 			err = json.unmarshal(
@@ -291,7 +295,7 @@ read_state :: proc(app: ^App) -> bool {
 				next_folders.offset != next_state.folder_offset ||
 				len(next_folders.entries) > 128 {
 				app.api.release_state(&publication)
-				app.error = "Folder window failed revision validation"
+				app.read_error = "Folder window failed revision validation"
 				return false
 			}
 		}
@@ -328,6 +332,7 @@ read_state :: proc(app: ^App) -> bool {
 			app.waveform_view.zoom = 1
 			app.waveform_view.center_fraction = 0.5
 		}
+		app.read_error = ""
 		app.state = next_state
 		app.waveform = next_waveform
 		app.waveform_slot = waveform_slot
@@ -463,6 +468,7 @@ open_folder :: proc(app: ^App, window: ui.Application_Context) {
 	app.next_diagnostic_request_id += 1
 	request_id := app.next_diagnostic_request_id
 	trace_event(app, "directory.open.requested", request_id)
+	app.error = ""
 	initial_location := dialog_initial_location_for_mode(app.dialog_initial_mode, app.state.directory)
 	if !ui.open_file_dialog(
 		window,
@@ -644,8 +650,10 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 		app.keyboard_selection = true
 		return true
 	case .Return:
-		if rt.focused == app.search_node {
-			return false
+		// Return presses a focused control. It enters the selection only from
+		// the results, or when nothing has the keyboard.
+		if focused := alicorn.focused_node(rt); focused != 0 && focused != app.list_node {
+			if _, row := row_entry(app, rt, focused); !row { return false }
 		}
 		if len(app.state.selected.id) > 0 {
 			send(
@@ -758,6 +766,10 @@ after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	waveform_update(app, ui.runtime_of(window))
 	similar_waveform_update(app, ui.runtime_of(window))
 	thumbnails_update(app, ui.runtime_of(window))
+	// The headings are described before the list knows whether it scrolls.
+	if results_scrollbar_update(app, ui.runtime_of(window)) {
+		ui.invalidate(window, "results scrollbar changed")
+	}
 }
 
 // punks_program is everything a host or a test needs to run Punks. It borrows

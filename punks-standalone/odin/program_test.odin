@@ -1,9 +1,11 @@
 package main
 
 import "core:encoding/endian"
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 import "core:time"
 import alicorn "alicorn:runtime"
@@ -170,8 +172,12 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, testui.press_key(&f.h, .Down), testui.Status.Ok)
 	until(t, &f, "a result selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 })
 
+	result := strings.clone(f.app.state.selected.name, context.temp_allocator)
 	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
 	until(t, &f, "the folder returns", browsing)
+	// The first result is the closest kick, which the folder does not list.
+	testing.expect(t, result != "bright.wav", result)
+	expect_gone(t, &f, result)
 	for name in ([]string{"Overall", "Attack", "Close similar sounds"}) {
 		gone := testui.find(&f.h, {name=name, match_name=true})
 		testing.expect_value(t, gone.match, testui.Find_Match.None)
@@ -212,6 +218,215 @@ test_program_finds_similar_from_a_row_and_by_key :: proc(t: ^testing.T) {
 	until(t, &f, "it is refused", proc(app: ^App) -> bool { return app.state.similar.status == "failed" })
 	expect_shown(t, &f, "Longer than 4 seconds. Punks can play this sound but not search by it yet.")
 	testing.expect_value(t, f.app.state.total, 3)
+}
+
+// expect_gone asserts that nothing of that name is left in the semantic tree.
+expect_gone :: proc(t: ^testing.T, f: ^Library_Fixture, name: string, loc := #caller_location) {
+	found := testui.find(&f.h, {name=name, match_name=true})
+	defer testui.destroy_find_result(&found)
+	testing.expectf(t, found.match == .None, "%q is still in the semantic tree: %v", name, found.match, loc=loc)
+}
+
+// The folder tree and the results both show a folder's name.
+click_folder :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
+	found := testui.find(&f.h, {role=.Tree_Item, name=name, match_role=true, match_name=true})
+	defer testui.destroy_find_result(&found)
+	if testing.expect_value(t, found.match, testui.Find_Match.Unique) {
+		testing.expect_value(t, testui.click(&f.h, &found.element), testui.Status.Ok)
+	}
+}
+
+// node_text is what the text node of that key says, or "" when there is none.
+node_text :: proc(f: ^Library_Fixture, key: string) -> string {
+	id, found := alicorn.node_by_key(f.h.runtime, alicorn.key_string(key), .Text)
+	if !found { return "" }
+	return f.h.runtime.nodes[id].text
+}
+
+@(test)
+test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	testing.expect_value(t, node_text(&f, "audition-track-name"), "Select an audio file")
+	testing.expect_value(t, node_text(&f, "waveform-status"), "")
+	testing.expect_value(t, node_text(&f, "audio-notice"), "Audio output unavailable")
+	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+
+	// The backend refuses to play; that is the same fact, not another error.
+	// The sound can still be seen.
+	select_row_by_name(t, &f, "bright.wav")
+	if !until(t, &f, "the waveform arrives", proc(app: ^App) -> bool { return waveform_ready(app) && app.state.playback.status == "idle" }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	testing.expect_value(t, f.app.waveform.file, f.app.state.selected.path)
+	testing.expect_value(t, node_text(&f, "No waveform available"), "")
+	testing.expect_value(t, node_text(&f, "waveform-status"), "")
+	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+
+	// A command error reaches the status line and goes with the next success.
+	send(&f.app, Command{op="nonsense"})
+	if !until(t, &f, "the command fails", proc(app: ^App) -> bool { return len(app.state.error) > 0 && app.state.error != app.state.audio_error }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	testing.expect_value(t, node_text(&f, "application-status"), f.app.state.error)
+	f.app.error = "Folder dialog failed"
+	select_row_by_name(t, &f, "long.wav")
+	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+
+	// A file that cannot be loaded says so in the deck, and only there.
+	broken, _ := filepath.join({f.root, "bright.wav"}, context.temp_allocator)
+	_ = os.write_entire_file(broken, "not audio")
+	select_row_by_name(t, &f, "bright.wav")
+	if !until(t, &f, "it fails", proc(app: ^App) -> bool { return app.state.error_file == app.state.selected.path }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	failure := fmt.tprintf("Could not load this file: %s", f.app.state.error)
+	// Drawn, not merely described: it was once laid out with no width.
+	testing.expect_value(t, node_text(&f, failure), failure)
+	placeholder, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string(failure), .Text)
+	info, _ := alicorn.node_info(f.h.runtime, placeholder)
+	testing.expectf(t, info.bounds.w > 100, "placeholder width %v", info.bounds.w)
+	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	select_row_by_name(t, &f, "long.wav")
+	testing.expect_value(t, f.app.state.error_file, "")
+}
+
+@(test)
+test_program_return_presses_the_focused_control :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	// Next keeps the keyboard after a click, and Return presses it again.
+	expect_click(t, &f, "Next")
+	if !until(t, &f, "the first row selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 }) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	if !until(t, &f, "Next is pressed", proc(app: ^App) -> bool { return app.state.selected_index == 1 }) { return }
+	testing.expect_value(t, f.app.state.total, 3)
+
+	// From a row, Return still enters the folder, here one stepped to by arrow.
+	select_row_by_name(t, &f, "bright.wav")
+	testing.expect_value(t, testui.press_key(&f.h, .Up), testui.Status.Ok)
+	if !until(t, &f, "the folder selects", proc(app: ^App) -> bool { return app.state.selected.name == "Kicks" }) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	until(t, &f, "the folder opens", proc(app: ^App) -> bool { return app.state.total == 2 })
+}
+
+@(test)
+test_program_offers_to_update_a_stale_index :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	send(&f.app, Command{op="index_sounds"})
+	if !until(t, &f, "indexed", proc(app: ^App) -> bool { return len(app.state.indexing.report.library) > 0 }) { return }
+	expect_gone(t, &f, "Update index (1)")
+
+	added, _ := filepath.join({f.root, "added.wav"}, context.temp_allocator)
+	write_tone(t, added, 70, 0.3)
+	send(&f.app, Command{op="open", path=f.root})
+	if !until(t, &f, "it is noticed", proc(app: ^App) -> bool { return app.state.indexing.stale_files == 1 }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	expect_click(t, &f, "Update index (1)")
+	if !until(t, &f, "it catches up", proc(app: ^App) -> bool { return !app.state.indexing.active && app.state.indexing.stale_files == 0 && app.state.indexing.report.sounds == 4 }) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	expect_gone(t, &f, "Update index (1)")
+}
+
+select_row_by_name :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
+	expect_click(t, f, name)
+	start := time.tick_now()
+	for f.app.state.selected.name != name && time.tick_since(start) < 8*time.Second {
+		if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(2*time.Millisecond) }
+	}
+	testing.expect_value(t, f.app.state.selected.name, name)
+}
+
+@(test)
+test_program_rows_leave_the_semantic_tree_with_their_listing :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	// A search that finds nothing removes the list altogether.
+	select_row_by_name(t, &f, "bright.wav")
+	testing.expect_value(t, testui.click(&f.h, "Search"), testui.Status.Ok)
+	testing.expect_value(t, testui.type_text(&f.h, "nothing like it"), testui.Status.Ok)
+	testing.expect_value(t, testui.advance_time(&f.h, 160*time.Millisecond), testui.Status.Ok)
+	if !until(t, &f, "no matches", proc(app: ^App) -> bool { return app.state.query != "" && app.state.total == 0 }) { return }
+	expect_gone(t, &f, "bright.wav")
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	if !until(t, &f, "the folder returns", browsing) { return }
+
+	// Closing a search leaves none of its results behind.
+	testing.expect_value(t, testui.click(&f.h, "Search"), testui.Status.Ok)
+	testing.expect_value(t, testui.type_text(&f.h, "low"), testui.Status.Ok)
+	testing.expect_value(t, testui.advance_time(&f.h, 160*time.Millisecond), testui.Status.Ok)
+	if !until(t, &f, "names match", proc(app: ^App) -> bool { return app.state.query == "low" && app.state.total == 2 && len(app.window.entries) == 2 }) { return }
+	select_row_by_name(t, &f, "low two.wav")
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	if !until(t, &f, "the folder returns", browsing) { return }
+	expect_gone(t, &f, "low two.wav")
+
+	// Entering a folder replaces the rows.
+	select_row_by_name(t, &f, "long.wav")
+	click_folder(t, &f, "Kicks")
+	if !until(t, &f, "the folder opens", proc(app: ^App) -> bool { return app.state.total == 2 && len(app.window.entries) == 2 }) { return }
+	expect_gone(t, &f, "long.wav")
+}
+
+@(test)
+test_program_selected_row_keeps_its_place_when_scrolled_away :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	for i in 0..<40 {
+		path, _ := filepath.join({f.root, "Kicks", fmt.tprintf("zz %02d.wav", i)}, context.temp_allocator)
+		write_tone(t, path, 100, 0.05)
+	}
+	click_folder(t, &f, "Kicks")
+	if !until(t, &f, "the folder opens", proc(app: ^App) -> bool { return app.state.total == 42 }) { return }
+	select_row_by_name(t, &f, "low one.wav")
+
+	_ = alicorn.scroll_region_set_offset(f.h.runtime, f.app.list_node, 30*ROW_HEIGHT)
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	row := testui.find(&f.h, {name="low one.wav", match_name=true})
+	defer testui.destroy_find_result(&row)
+	if testing.expect_value(t, row.match, testui.Find_Match.Unique) {
+		testing.expect_value(t, row.element.role, alicorn.Semantic_Role.List_Box_Option)
+		testing.expect(t, alicorn.semantic_states_has(row.element.states, .Selected), "still selected")
+		testing.expect(t, row.element.visual_node == 0, "it has no node while scrolled away")
+		node, found := alicorn.semantic_node_lookup(f.h.runtime, row.element.semantic_id)
+		testing.expect(t, found && node.position_in_set == 0 && node.size_of_set == 42,
+			fmt.tprintf("position in the list: %d of %d", node.position_in_set, node.size_of_set))
+	}
+
+	expect_click(t, &f, "Up")
+	if !until(t, &f, "the parent lists", browsing) { return }
+	expect_gone(t, &f, "low one.wav")
+}
+
+@(test)
+test_program_next_starts_the_list_and_space_is_playback :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	testing.expect_value(t, f.app.state.selected_index, -1)
+	expect_click(t, &f, "Next")
+	if !until(t, &f, "the first row selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 }) { return }
+
+	// Next still has the keyboard after that click. Space plays; it must not
+	// press Next again.
+	sent := f.app.next_diagnostic_request_id
+	testing.expect_value(t, testui.press_key(&f.h, .Space), testui.Status.Ok)
+	if !until(t, &f, "one command", proc(app: ^App) -> bool { return app.state.last_request_id == app.next_diagnostic_request_id }) { return }
+	testing.expect_value(t, f.app.next_diagnostic_request_id, sent+1)
+	testing.expect_value(t, f.app.state.selected_index, 0)
 }
 
 thumbnailed :: proc(app: ^App) -> bool {

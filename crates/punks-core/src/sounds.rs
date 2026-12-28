@@ -6,9 +6,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use linda::Analyzer;
 use punks_audio::{compute_peaks, decode_file, WaveformPeaks};
+use punks_library::SimilarityStore;
 
 use crate::similarity::{
     self, IndexReport, MatchPart, PreparedQuery, Progress, Query, SearchMethod, SimilarityError,
@@ -56,6 +58,8 @@ pub struct SimilarSearch {
     pub(crate) showing: bool,
     pub(crate) ticket: u64,
     cancelled: Arc<AtomicBool>,
+    /// The same search again over a refreshed index, so the selection stays.
+    refreshing: bool,
 }
 
 impl SimilarSearch {
@@ -66,6 +70,11 @@ impl SimilarSearch {
     /// Changes whenever the listed results may have.
     pub fn revision(&self) -> (u64, bool) {
         (self.ticket, self.status == SimilarStatus::Ready)
+    }
+
+    /// Keep the selected sound selected in the results that replace these.
+    pub(crate) fn refreshing(&mut self) {
+        self.refreshing = true;
     }
 
     /// Leave the previous results up while this search runs.
@@ -83,12 +92,15 @@ impl SimilarSearch {
         if found.peaks.is_some() {
             self.reference_peaks = found.peaks;
         }
-        self.selected = None;
+        let selected = self.selected.take().filter(|_| self.refreshing);
+        let selected = selected.and_then(|i| Some(self.entries.get(i)?.path.clone()));
         self.showing = found.result.is_ok();
         match found.result {
             Ok(sounds) => {
                 self.entries = sounds.iter().map(|s| s.entry.clone()).collect();
                 self.sounds = sounds;
+                self.selected =
+                    selected.and_then(|path| self.entries.iter().position(|e| e.path == path));
                 self.status = SimilarStatus::Ready;
             }
             Err(status) => {
@@ -172,6 +184,79 @@ impl Indexing {
     }
 }
 
+/// How far each library's search index is behind its folder, looked up in the
+/// background when something asks, never on a timer.
+#[derive(Default)]
+pub(crate) struct Freshness {
+    counts: HashMap<PathBuf, usize>,
+    running: Option<(PathBuf, mpsc::Receiver<Option<usize>>)>,
+    /// Asked for while another look was running.
+    waiting: Vec<PathBuf>,
+    checked: HashMap<PathBuf, Instant>,
+}
+
+impl Freshness {
+    pub fn stale_files(&self, root: &Path) -> usize {
+        self.counts.get(root).copied().unwrap_or(0)
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    pub fn check(&mut self, root: PathBuf, workers: &mut Workers) {
+        if !self.waiting.contains(&root) {
+            self.waiting.push(root);
+        }
+        self.start(workers);
+    }
+
+    /// Look again unless it was done recently. Listing a large library is too much
+    /// work to repeat for every search.
+    pub fn check_if_old(&mut self, root: PathBuf, workers: &mut Workers) {
+        let recent = |at: &Instant| at.elapsed() < Duration::from_secs(60);
+        if !self.checked.get(&root).is_some_and(recent) {
+            self.check(root, workers);
+        }
+    }
+
+    fn start(&mut self, workers: &mut Workers) {
+        while self.running.is_none() && !self.waiting.is_empty() {
+            let root = self.waiting.remove(0);
+            if !SimilarityStore::exists(&root) {
+                self.counts.remove(&root);
+                continue;
+            }
+            self.checked.insert(root.clone(), Instant::now());
+            let (tx, rx) = Completion::channel(1, workers.wake.clone());
+            let folder = root.clone();
+            workers.spawn(move |cancel, _wake| {
+                let stale = similarity::stale(&folder, &|| cancel.load(Ordering::Acquire));
+                if let Err(e) = &stale {
+                    log::warn!("checking the index of {}: {e}", folder.display());
+                }
+                let _ = tx.send(stale.ok().map(|s| s.total()));
+            });
+            self.running = Some((root, rx));
+        }
+    }
+
+    /// Whether a count changed.
+    pub fn poll(&mut self, workers: &mut Workers) -> bool {
+        let Some((root, rx)) = &self.running else {
+            return false;
+        };
+        let found = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            found => found.ok().flatten(),
+        };
+        let changed = found.is_some_and(|n| self.counts.insert(root.clone(), n).unwrap_or(0) != n);
+        self.running = None;
+        self.start(workers);
+        changed
+    }
+}
+
 pub(crate) struct SoundWorker {
     tx: mpsc::Sender<Message>,
     pub rx: mpsc::Receiver<Found>,
@@ -197,6 +282,9 @@ impl SoundWorker {
                     }
                     Message::Forget(root) => {
                         searcher.indexes.remove(&root);
+                        // The reference may have changed too. A deleted one is
+                        // kept, so that its search can still be repeated.
+                        searcher.query.take_if(|q| q.0.is_file());
                     }
                     Message::Shutdown => return,
                 }
@@ -231,6 +319,7 @@ impl SoundWorker {
             showing: false,
             ticket: self.last_ticket,
             cancelled,
+            refreshing: false,
         }
     }
 

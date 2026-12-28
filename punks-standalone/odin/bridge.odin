@@ -138,6 +138,8 @@ State :: struct {
 	audio_available: bool,
 	audio_error: string,
 	error: string,
+	// The sound the error is about, when it could not be loaded.
+	error_file: string,
 	scanning: bool,
 	scan_done: int,
 	scan_total: int,
@@ -168,6 +170,8 @@ Indexing :: struct {
 	done, total: int,
 	// Zero until a run has finished.
 	report: Index_Report,
+	// Files new, changed or removed since the current library was indexed.
+	stale_files: int,
 }
 
 Index_Report :: struct {

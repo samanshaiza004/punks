@@ -99,14 +99,22 @@ previous list.
 A folder has to be indexed once before it can be searched, which the application
 offers when it is needed. This creates a `.punks` folder there and does not change
 your files. Sounds longer than 4 seconds can be played but not searched for or
-found. The application does not notice files added after indexing yet; run
-`punks-cli index` again for those.
+found.
+
+Punks notices files added, changed or removed since indexing when you open the
+folder or search it, without opening them. Indexing again does only the new work;
+results stay up meanwhile and are refreshed when it is done. The application
+offers this as "Update index" beside its status line; `punks-cli rescan` does the
+same.
 
 The command line does the same and more:
 
 ```sh
 cargo build --release -p punks-cli
 target/release/punks-cli index ~/Samples
+target/release/punks-cli status ~/Samples
+target/release/punks-cli rescan ~/Samples
+target/release/punks-cli search kick ~/Samples
 target/release/punks-cli similar kick.wav
 target/release/punks-cli similar song.wav --start 43.12 --duration 0.25 --type kick
 target/release/punks-cli similar vocal.wav --compare-methods
@@ -114,9 +122,19 @@ target/release/punks-cli similar snare.wav --match attack
 ```
 
 `index` adds the folder to a Punks library and analyzes sounds up to 4 seconds
-long. Run it again after adding files; it does only the new work. It reports
+long. Run it again, or as `rescan`, after adding files; it does only the new work. It reports
 whatever it left out, and `--failures` lists files it could not decode. Search data
 goes in `.punks/similarity.db`, which can be deleted and rebuilt.
+
+`status` shows what the index holds, what it left out, how many files are new,
+changed or removed since, and how much space the search data takes. `search` is
+the application's search by file name, and needs no index. Both take `--json`.
+Without a folder, `rescan` and `status` use the library around the current one.
+
+The command line needs no Odin, Alicorn, SDL3, graphics or audio device, only
+Rust (and on Linux the ALSA headers, which `punks-audio` links). Cargo loads the
+whole workspace, so initialize `vendor/caliber` first:
+`git submodule update --init vendor/caliber`.
 
 `similar` leaves out the query and exact copies of it. `--json` is for programs.
 

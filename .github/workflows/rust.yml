@@ -1,0 +1,42 @@
+# The Rust workspace: the core, the Caliber adapter and the command line.
+name: Rust
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # Cargo reads every workspace member, and punks-caliber needs this one.
+      - run: git submodule update --init --depth 1 vendor/caliber
+      # punks-audio links the system audio library.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+
+  # The command line has to build and pass its tests on a machine with no Odin,
+  # Alicorn, SDL3, graphics or audio device. None are installed here, and no
+  # frontend submodule is checked out. vendor/caliber is only there because cargo
+  # will not load the workspace without it; the command line does not build it.
+  command-line:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --depth 1 vendor/caliber
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo build --locked -p punks-cli
+      - run: cargo test --locked -p punks-cli

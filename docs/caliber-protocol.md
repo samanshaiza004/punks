@@ -52,7 +52,7 @@ rejected.
 | `create_library` | — | Initialize the library at the current location. |
 | `find_similar` | `path`, `part` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. |
 | `close_similar` | — | Return to the listing the search covered. |
-| `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed. |
+| `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
 Every command may include `tab_id`. Commands targeting the active browsing view
 are rejected when that ID no longer names the active tab. This prevents delayed
@@ -77,6 +77,12 @@ owned by `punks-core`.
 The state also reports playback (`idle`, `loading`, `paused`, or `playing`), selected
 filename, position and duration, audio availability and errors, the most recent
 operation error, scan progress, `command_sequence`, and `last_request_id`.
+`error_file` names the sound `error` is about when it could not be loaded, and is
+empty otherwise. `error` lasts until the next action that succeeds or replaces it,
+such as opening, searching, selecting, playing, switching tabs, closing a search
+or indexing. Without an output device playing is refused in `error`, but the sound
+is still loaded: playback is `loading` and then `idle`, the waveform is published
+as usual, and `seek` does nothing.
 State carries a `waveform` immutable resource reference plus `waveform_file`,
 `waveform_start`, and `waveform_duration`. Peak arrays are not repeated in state
 publications. The waveform resource contains `v`, `analysis_version` (2),
@@ -92,7 +98,13 @@ entry window, `total` and `selected` are its results, closest first, and `select
 `step` and `window` act on them. It stays true on the previous results while another
 search runs. Similarity scores are not published, because they are not calibrated.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
-last finished one in `report`, including what it left out.
+last finished one in `report`, including what it left out. `indexing.stale_files`
+counts the files of the current library that are new, changed or removed since it
+was indexed, and is 0 without an index. It is looked up in the background after
+`open`, a library scan and an indexing run, and after `find_similar` if the last
+look was over a minute ago; never on a timer.
+`index_sounds` keeps the current results up, and when it is done searches again in
+every tab searching that library, keeping the selected sound selected.
 
 The immutable entry resource contains `v`, `listing_revision`, `offset`,
 `total`, and a bounded array of entries. Each entry includes its stable asset

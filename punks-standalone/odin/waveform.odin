@@ -182,15 +182,22 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		v.head_node = ui.geometry_surface(ctx, "waveform-playhead", height=graph_height)
 		_ = alicorn.grid_cell(ctx, v.head_node, 0, 0)
 		placeholder := ""
-		if !v.ready {
-			placeholder = "Select an audio file to see its waveform"
-			if app.state.playback.status == "loading" { placeholder = "Loading waveform…" }
-			if len(app.state.audio_error) > 0 { placeholder = "Could not load audio" }
+		view := app_audition_view(app)
+		#partial switch view.deck {
+		case .Load_Failed: placeholder = fmt.tprintf("Could not load this file: %s", view.failure)
+		case .Loading: if !v.ready { placeholder = "Loading waveform…" }
+		case .Nothing_Selected:
+		case: if !v.ready { placeholder = "No waveform available" }
 		}
-		placeholder_id := ui.text(ctx, placeholder, key="waveform-placeholder", size=14,
-			style=ui.layout_style(height=24*layout.text_scale), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-			color=alicorn.style_color(ctx, .Muted_Text))
-		_ = alicorn.grid_cell(ctx, placeholder_id, 0, 0, align_x=.Center, align_y=.Center)
+		if len(placeholder) > 0 {
+			// Keyed by its words: a centred grid cell keeps the width it first
+			// measured, so changed text in the same node is clipped or invisible.
+			placeholder_id := ui.text(ctx, placeholder, key=alicorn.key_string(placeholder), size=14,
+				style=ui.layout_style(height=24*layout.text_scale), text_style=alicorn.Text_Style{overflow=.Ellipsis},
+				color=alicorn.style_color(ctx, .Muted_Text))
+			if view.deck == .Load_Failed { _ = alicorn.tooltip(ctx, placeholder) }
+			_ = alicorn.grid_cell(ctx, placeholder_id, 0, 0, align_x=.Center, align_y=.Center)
+		}
 		alicorn.grid_end(ctx)
 	}
 	}
@@ -231,11 +238,9 @@ render_time_footer :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	_ = alicorn.tooltip(ctx, numeric)
 	_ = alicorn.grid_cell(ctx, current, 0, column)
 	column += 1
-	status, detail := audition_status(app)
-	status_id := ui.text(ctx, status, key="waveform-status", size=12,
+	status_id := ui.text(ctx, audition_deck_label(app_audition_view(app).deck), key="waveform-status", size=12,
 		style=ui.layout_style(height=layout.footer), text_style=alicorn.Text_Style{overflow=.Ellipsis},
 		color=alicorn.style_color(ctx, .Muted_Text))
-	if len(detail) > 0 { _ = alicorn.tooltip(ctx, detail) }
 	_ = alicorn.grid_cell(ctx, status_id, 0, column)
 	column += 1
 	if !layout.compact {

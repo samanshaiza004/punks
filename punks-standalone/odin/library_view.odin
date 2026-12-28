@@ -7,6 +7,7 @@ import ui "alicorn:ui"
 import tree_view "alikit:tree_view"
 
 TAB_BAR_HEIGHT :: 36
+PUNKS_ROW_SEMANTIC_NAMESPACE :: u64(0x50554E4B53524F57)
 WAVEFORM_HEIGHT :: 100
 WAVEFORM_BARS :: 512
 SIMILAR_FOLDER_WIDTH :: 180
@@ -204,7 +205,9 @@ punks_entry_button :: proc(
 	similar: bool,
 	row_height: f32,
 	roles: Punks_Style_Roles,
-	app: ^App = nil,
+	app: ^App,
+	list: alicorn.Semantic_Collection_Handle,
+	position: int,
 ) -> bool {
 	style := ui.layout_style(.Row, width=-1, height=row_height, padding=6, gap=9, align=.Center, clip=true)
 	id, activated := alicorn.button_begin(
@@ -221,8 +224,10 @@ punks_entry_button :: proc(
 	}
 	states: alicorn.Semantic_States
 	if selected { states = alicorn.semantic_states_add(states, .Selected) }
-	_ = alicorn.semantic_description(ctx, .Button, item.name,
-		states=states, actions=alicorn.semantic_actions_add({}, .Press))
+	_ = alicorn.semantic_collection_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
+		id=punks_row_semantic_id(item.id), role=.List_Box_Option, label=item.name,
+		states=states, actions=alicorn.semantic_actions_add({}, .Press),
+	})
 	_ = alicorn.tooltip(ctx, item.name)
 	icon_id := alicorn.Icon_ID.File
 	if item.directory {
@@ -237,7 +242,7 @@ punks_entry_button :: proc(
 		style=ui.layout_style(width=-1, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
-	if columns && app != nil {
+	if columns {
 		render_thumbnail(app, ctx, item, THUMBNAIL_WIDTH, row_height-12, alicorn.style_color(ctx, .Accent))
 		// Similar sounds have their own length column.
 		if !similar {
@@ -261,6 +266,7 @@ punks_entry_button :: proc(
 		format := ui.text(
 			ctx,
 			item.format,
+			key="entry-format",
 			style=ui.layout_style(width=76),
 			color=alicorn.style_color(ctx, .Muted_Text),
 	)
@@ -268,6 +274,7 @@ punks_entry_button :: proc(
 		size := ui.text(
 			ctx,
 			format_bytes(item.size),
+			key="entry-size",
 			style=ui.layout_style(width=88),
 			color=alicorn.style_color(ctx, .Muted_Text),
 		)
@@ -279,6 +286,36 @@ punks_entry_button :: proc(
 	}
 	alicorn.button_end(ctx)
 	return activated
+}
+
+// A row keeps one semantic identity while it scrolls in and out of view.
+punks_row_semantic_id :: proc(id: string) -> alicorn.Semantic_ID {
+	return {namespace=PUNKS_ROW_SEMANTIC_NAMESPACE, value=u64(punks_folder_item_id(id))}
+}
+
+// results_list describes the rows as a list, so that they leave the
+// accessibility tree with their listing and keep their positions in it. The
+// selected row stays described while it is scrolled out of view. The list has no
+// selected_id: Alicorn would keep it, and that row, after the list is gone.
+results_list :: proc(app: ^App, ctx: ^ui.UI, node: alicorn.Node_ID, first, last: int) -> alicorn.Semantic_Collection_Handle {
+	list := alicorn.semantic_collection_begin(ctx, node,
+		alicorn.Semantic_ID{namespace=PUNKS_ROW_SEMANTIC_NAMESPACE, value=1}, .List_Box, "Audio results",
+		u64(app.state.total), realized_first=u64(first), realized_last=u64(last))
+	position := int(app.state.selected_index)
+	if position >= 0 && (position < first || position >= last) && len(app.state.selected.id) > 0 {
+		_ = alicorn.semantic_collection_virtual_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
+			id=punks_row_semantic_id(app.state.selected.id), role=.List_Box_Option, label=app.state.selected.name,
+			states=alicorn.semantic_states_add({}, .Selected),
+		})
+	}
+	return list
+}
+
+results_scrollbar_update :: proc(app: ^App, rt: ^alicorn.Runtime) -> (changed: bool) {
+	visible := app.state.total > 0 && alicorn.scroll_region_state(rt, app.list_node).vertical_bar_visible
+	changed = visible != app.list_scrollbar
+	app.list_scrollbar = visible
+	return
 }
 
 punks_folder_item_id :: proc(value: string) -> tree_view.Item_ID {
@@ -656,7 +693,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			// Line up with the rows, whose selection rail comes first.
 			_ = ui.text(ctx, "", key="results-heading-rail", style=ui.layout_style(width=2))
 			_ = ui.icon(ctx, .File, size=16)
-			_ = ui.text(ctx, "Name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
+			_ = ui.text(ctx, "Name", key="results-heading-name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
 			if columns {
 				_ = ui.text(ctx, "Shape", style=ui.layout_style(width=THUMBNAIL_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
 				if !app.state.similar.listed {
@@ -669,8 +706,12 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 					_ = ui.text(ctx, "Length", style=ui.layout_style(width=SIMILAR_LENGTH_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
 				}
 			} else if columns {
-				_ = ui.text(ctx, "Format", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
-				_ = ui.text(ctx, "Size", style=ui.layout_style(width=88), color=alicorn.style_color(ctx, .Muted_Text))
+				_ = ui.text(ctx, "Format", key="results-heading-format", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
+				_ = ui.text(ctx, "Size", key="results-heading-size", style=ui.layout_style(width=88), color=alicorn.style_color(ctx, .Muted_Text))
+			}
+			// The rows give up this much to the scrollbar; the row gap is part of it.
+			if app.list_scrollbar {
+				_ = ui.text(ctx, "", key="results-heading-scrollbar", style=ui.layout_style(width=alicorn.SCROLLBAR_THICKNESS-10))
 			}
 		}
 		if app.state.total == 0 && !app.state.searching {
@@ -691,12 +732,13 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 		); opened {
 			app.list_node = list.scroll.id
 			first, last := list.first, list.last
+			rows := results_list(app, ctx, list.scroll.id, first, last)
 			for position := first; position < last; position += 1 {
 				local := position-app.window.offset
 				if local >= 0 && local < len(app.window.entries) &&
 					app.window.listing_revision == app.state.listing_revision {
 					row := app.window.entries[local]
-					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles, app) {
+					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles, app, rows, position) {
 						op := "select"
 						if row.directory {
 							op = "enter"
@@ -788,23 +830,28 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 				source = app.state.playback.file
 				name = path_basename(source)
 			}
+			deck := app_audition_view(app).deck
+			if deck == .Load_Failed {
+				source = app.state.error_file
+				name = path_basename(source)
+			}
 			if len(name) == 0 { name = "Select an audio file" }
-			status, _ := audition_status(app)
 			indicator_color := alicorn.style_color(ctx, .Muted_Text)
 			indicator_opacity := f64(0.38)
-			switch status {
-			case "Playing":
+			switch deck {
+			case .Playing:
 				indicator_color = punks_style_color(ctx, app.style_roles.active_status, alicorn.style_color(ctx, .Accent))
 				indicator_opacity = 1
-			case "Paused":
+			case .Paused:
 				indicator_color = alicorn.style_color(ctx, .Accent_Hover)
 				indicator_opacity = 0.72
-			case "Loading", "Seeking":
+			case .Loading, .Seeking:
 				indicator_color = alicorn.style_color(ctx, .Accent_Hover)
 				indicator_opacity = 0.82
-			case "Error":
+			case .Load_Failed:
 				indicator_color = alicorn.style_color(ctx, .Danger)
 				indicator_opacity = 1
+			case .Nothing_Selected, .Ready:
 			}
 			indicator := ui.box(ctx, key=alicorn.key_string("audition-status-indicator"),
 				size=10, fill=indicator_color, radius=5)
@@ -835,7 +882,7 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 				key=alicorn.key_string("audition-previous"),
 				width=78,
 				height=layout.transport,
-				state=ui.Button_State{disabled=len(app.state.selected.id) == 0 || app.state.selected.directory},
+				state=ui.Button_State{disabled=len(app.state.selected.id) == 0},
 				variant=.Quiet,
 			) {
 				send(app, Command{op="step", delta=-1, audition=true})
@@ -880,7 +927,8 @@ render_audio_deck :: proc(app: ^App, ctx: ^ui.UI) {
 				key=alicorn.key_string("audition-next"),
 				width=66,
 				height=layout.transport,
-				state=ui.Button_State{disabled=len(app.state.selected.id) == 0 || app.state.selected.directory},
+				// With nothing selected, the backend steps to the first row.
+				state=ui.Button_State{disabled=app.state.total == 0},
 				variant=.Quiet,
 			) {
 				send(app, Command{op="step", delta=1, audition=true})
@@ -966,10 +1014,25 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		if app.state.scanning && app.state.scan_total > 0 {
 			message = fmt.tprintf("Indexing %d / %d", app.state.scan_done, app.state.scan_total)
 		}
-		if len(app.state.audio_error) > 0 { message = app.state.audio_error }
-		if len(app.state.error) > 0 { message = app.state.error }
-		if len(app.error) > 0 { message = app.error }
-		_ = ui.text(ctx, message, size=12, key="application-status", style=ui.layout_style(height=18),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
+		view := app_audition_view(app)
+		if len(view.message) > 0 { message = view.message }
+		stale := 0 if app.state.indexing.active else app.state.indexing.stale_files
+		line := f32(28 if stale > 0 else 18)
+		if ui.row(ctx, key="status-line", height=line, gap=12, align=.Center, clip=true) {
+			_ = ui.text(ctx, message, size=12, key="application-status", style=ui.layout_style(grow=1, height=18),
+				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
+			if stale > 0 {
+				if ui.button(ctx, fmt.tprintf("Update index (%d)", stale), key=alicorn.key_string("update-index"),
+					height=line, variant=.Quiet) {
+					send(app, Command{op="index_sounds"})
+				}
+			}
+			// Not an error: browsing and search work without a device.
+			if len(view.notice) > 0 {
+				_ = ui.text(ctx, "Audio output unavailable", size=12, key="audio-notice", style=ui.layout_style(height=18),
+					color=alicorn.style_color(ctx, .Muted_Text))
+				_ = alicorn.tooltip(ctx, view.notice)
+			}
+		}
 	}
 }

@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 mod worker;
-use sounds::{Indexing, SoundWorker};
+use audition::Audition;
+use sounds::{Freshness, Indexing, SoundWorker};
 use std::sync::Arc;
 use std::time::Duration;
 pub use worker::WakeCallback;
 use worker::{Completion, Workers};
 
+mod audition;
 mod command;
 pub mod config;
 pub mod filesystem;
@@ -718,6 +720,28 @@ pub struct PollOutcome {
     pub pending: bool,
 }
 
+/// The most recent operation that did not work.
+struct Failure {
+    message: String,
+    /// The sound that could not be loaded, when that is what failed.
+    file: Option<PathBuf>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure {
+            message,
+            file: None,
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Failure {
+        Failure::from(message.to_owned())
+    }
+}
+
 pub struct SampleBrowser {
     tabs: Vec<TabState>,
     active_tab: usize,
@@ -726,7 +750,9 @@ pub struct SampleBrowser {
     audio_error: Option<String>,
     volume: std::sync::atomic::AtomicU32,
     workers: Workers,
-    last_error: Option<String>,
+    last_error: Option<Failure>,
+    /// What is auditioned when there is no device to play it on.
+    audition: Audition,
     libraries: Vec<LibraryContext>,
     /// Persistent background worker computing full-source waveforms (latest
     /// request wins, so scrolling past files doesn't queue up work).
@@ -746,6 +772,7 @@ pub struct SampleBrowser {
     indexing: Option<Indexing>,
     /// What the last indexing run left out, so a gap is never silent.
     index_report: Option<(PathBuf, IndexReport)>,
+    freshness: Freshness,
 }
 
 /// Max analysis completions folded into caches per frame, so a fast worker
@@ -814,6 +841,7 @@ impl SampleBrowser {
         }
 
         let (analysis_tx, analysis_done_rx) = spawn_analysis_worker(&mut workers);
+        let audition = Audition::spawn(&mut workers);
 
         let sounds = SoundWorker::spawn(&mut workers);
         let thumbnails = thumbs::Thumbnails::spawn(&mut workers);
@@ -827,6 +855,7 @@ impl SampleBrowser {
             volume: std::sync::atomic::AtomicU32::new(cfg.volume.to_bits()),
             workers,
             last_error: None,
+            audition,
             libraries: Vec::new(),
             peaks_request,
             peaks_result_rx,
@@ -837,6 +866,7 @@ impl SampleBrowser {
             thumbnails,
             indexing: None,
             index_report: None,
+            freshness: Freshness::default(),
         };
 
         browser.set_volume(cfg.volume);
@@ -875,10 +905,28 @@ impl SampleBrowser {
         let mut changed = false;
         let mut pending = false;
 
-        if let Some(err) = self.playback.as_mut().and_then(|p| p.poll()) {
-            self.last_error = Some(err.to_string());
-            changed = true;
+        if let Some(playback) = self.playback.as_mut() {
+            let loading = match playback.status() {
+                PlaybackStatus::Loading { file } => Some(file),
+                _ => None,
+            };
+            if let Some(err) = playback.poll() {
+                self.last_error = Some(Failure {
+                    // A device failure is not the file's fault.
+                    file: loading.filter(|_| !matches!(err, PlaybackError::DeviceError(_))),
+                    message: err.to_string(),
+                });
+                changed = true;
+            }
         }
+        let was_loading = self.audition.loading().is_some();
+        if let Some((file, message)) = self.audition.poll() {
+            self.last_error = Some(Failure {
+                message,
+                file: Some(file),
+            });
+        }
+        changed |= was_loading && self.audition.loading().is_none();
         if matches!(
             self.playback_status(),
             PlaybackStatus::Playing { .. } | PlaybackStatus::Loading { .. }
@@ -919,7 +967,7 @@ impl SampleBrowser {
         }
         for error in search_errors {
             log::error!("{error}");
-            self.last_error = Some(error);
+            self.last_error = Some(Failure::from(error));
         }
         for i in rebuild {
             self.rebuild_tab_results(i);
@@ -965,7 +1013,7 @@ impl SampleBrowser {
         }
         for e in scan_errors {
             log::error!("library scan: {e}");
-            self.last_error = Some(format!("library scan: {e}"));
+            self.last_error = Some(Failure::from(format!("library scan: {e}")));
         }
         if !scanned.is_empty() {
             for i in 0..self.tabs.len() {
@@ -978,7 +1026,9 @@ impl SampleBrowser {
             }
             // Jobs were enqueued during the scan; kick the worker to drain them.
             for &i in &scanned {
-                self.sounds.forget(&self.libraries[i].root);
+                let root = &self.libraries[i].root;
+                self.sounds.forget(root);
+                self.freshness.check(root.clone(), &mut self.workers);
                 let _ = self
                     .analysis_tx
                     .send(AnalysisMsg::Drain(self.libraries[i].root.clone()));
@@ -1028,7 +1078,10 @@ impl SampleBrowser {
         if self.poll_sounds() {
             changed = true;
         }
-        if self.indexing.is_some() {
+        if self.freshness.poll(&mut self.workers) {
+            changed = true;
+        }
+        if self.indexing.is_some() || self.freshness.busy() {
             pending = true;
         }
         if self.libraries.iter().any(|ctx| ctx.health_rx.is_some()) {
@@ -1087,8 +1140,9 @@ impl SampleBrowser {
         let mut changed = false;
         while let Ok((path, peaks)) = self.peaks_result_rx.try_recv() {
             if let Some(peaks) = peaks {
-                if let Some(p) = self.playback.as_mut() {
-                    p.set_full_peaks(&path, peaks);
+                match self.playback.as_mut() {
+                    Some(p) => p.set_full_peaks(&path, peaks),
+                    None => self.audition.set_full_peaks(&path, peaks),
                 }
                 changed = true;
             }
@@ -1100,7 +1154,8 @@ impl SampleBrowser {
         let listing = match filesystem::list_directory(path) {
             Ok(listing) => listing,
             Err(error) => {
-                self.last_error = Some(format!("open directory {:?}: {error}", path));
+                self.last_error =
+                    Some(Failure::from(format!("open directory {:?}: {error}", path)));
                 return Err(error.into());
             }
         };
@@ -1118,6 +1173,10 @@ impl SampleBrowser {
         self.last_error = None;
         self.clear_search();
         self.attach_library_for_active();
+        // A library being scanned is checked once that is done.
+        if self.library_state() != LibraryState::Scanning {
+            self.check_index();
+        }
         Ok(())
     }
 
@@ -1133,7 +1192,10 @@ impl SampleBrowser {
         let listing = match filesystem::list_directory(&path) {
             Ok(listing) => listing,
             Err(error) => {
-                self.last_error = Some(format!("enter directory {:?}: {error}", path));
+                self.last_error = Some(Failure::from(format!(
+                    "enter directory {:?}: {error}",
+                    path
+                )));
                 return Err(error.into());
             }
         };
@@ -1160,7 +1222,7 @@ impl SampleBrowser {
         let listing = match filesystem::list_directory(&path) {
             Ok(listing) => listing,
             Err(error) => {
-                self.last_error = Some(format!("navigate to {:?}: {error}", path));
+                self.last_error = Some(Failure::from(format!("navigate to {:?}: {error}", path)));
                 return Err(error.into());
             }
         };
@@ -1184,7 +1246,7 @@ impl SampleBrowser {
         let listing = match filesystem::list_directory(&path) {
             Ok(listing) => listing,
             Err(error) => {
-                self.last_error = Some(format!("navigate to {:?}: {error}", path));
+                self.last_error = Some(Failure::from(format!("navigate to {:?}: {error}", path)));
                 return Err(error.into());
             }
         };
@@ -1247,6 +1309,7 @@ impl SampleBrowser {
     /// what a keyboard step or an unmodified click does.
     pub fn select(&mut self, index: usize) {
         if index < self.entries().len() {
+            self.last_error = None;
             let is_directory = self.entries()[index].is_directory;
             let tab = self.active_mut();
             tab.selected = Some(index);
@@ -1335,6 +1398,7 @@ impl SampleBrowser {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             if index < similar.entries.len() {
                 similar.selected = Some(index);
+                self.last_error = None;
             }
         } else if self.is_in_search_mode() {
             self.select_search_result(index);
@@ -1375,10 +1439,11 @@ impl SampleBrowser {
     /// which may be any audio file. Results arrive through [`poll`](Self::poll).
     pub fn find_similar(&mut self, reference: &Path, part: MatchPart) {
         let Some(root) = self.sound_root() else {
-            self.last_error = Some("Open a sample folder to search it by sound".into());
+            self.last_error = Some(Failure::from("Open a sample folder to search it by sound"));
             return;
         };
         self.last_error = None;
+        self.freshness.check_if_old(root.clone(), &mut self.workers);
         let mut next = self.sounds.find(root, reference.to_path_buf(), part);
         if let Some(old) = self.active_mut().similar.take() {
             next.keep_showing(old);
@@ -1387,6 +1452,7 @@ impl SampleBrowser {
     }
 
     pub fn close_similar(&mut self) {
+        self.last_error = None;
         self.active_mut().similar = None;
     }
 
@@ -1417,10 +1483,26 @@ impl SampleBrowser {
     /// must stay behind a clearly labelled action.
     pub fn index_sounds(&mut self) {
         if self.indexing.is_some() {
-            self.last_error = Some("Another folder is still being indexed".into());
+            self.last_error = Some(Failure::from("Another folder is still being indexed"));
         } else if let Some(root) = self.sound_root() {
+            self.last_error = None;
             self.index_report = None;
             self.indexing = Some(Indexing::start(root, &mut self.workers));
+        }
+    }
+
+    /// How many files of the current library its search index does not reflect:
+    /// new, changed or removed. [`index_sounds`](Self::index_sounds) brings it
+    /// up to date. 0 when there is no index. Looked up in the background when a
+    /// folder is opened, searched or indexed.
+    pub fn stale_files(&self) -> usize {
+        let root = self.sound_root();
+        root.map_or(0, |r| self.freshness.stale_files(&r))
+    }
+
+    fn check_index(&mut self) {
+        if let Some(root) = self.sound_root() {
+            self.freshness.check(root, &mut self.workers);
         }
     }
 
@@ -1453,6 +1535,7 @@ impl SampleBrowser {
             Ok(report) => {
                 self.index_report = Some((root.clone(), report));
                 self.sounds.forget(&root);
+                self.freshness.check(root.clone(), &mut self.workers);
                 // Indexing may have created the library or changed its files.
                 if let Some(i) = self.libraries.iter().position(|c| c.root == root) {
                     self.libraries[i].reload();
@@ -1460,17 +1543,19 @@ impl SampleBrowser {
                     self.attach_library_for_active();
                 }
                 for tab in &mut self.tabs {
-                    let waiting =
-                        |s: &SimilarSearch| s.root == root && s.status == SimilarStatus::NotIndexed;
-                    if let Some(old) = tab.similar.take_if(|s| waiting(s)) {
+                    // Searches waiting for an index, and results from the old one.
+                    if let Some(old) = tab.similar.take_if(|s| s.root == root) {
                         let reference = old.reference.clone();
                         let mut next = self.sounds.find(root.clone(), reference, old.part);
                         next.keep_showing(old);
+                        next.refreshing();
                         tab.similar = Some(next);
                     }
                 }
             }
-            Err(e) => self.last_error = Some(format!("Indexing {}: {e}", root.display())),
+            Err(e) => {
+                self.last_error = Some(Failure::from(format!("Indexing {}: {e}", root.display())))
+            }
         }
         true
     }
@@ -1501,7 +1586,8 @@ impl SampleBrowser {
         if let Some(p) = self.playback.as_mut() {
             p.play(path);
         } else {
-            self.last_error = self.audio_error.clone();
+            self.last_error = self.audio_error.clone().map(Failure::from);
+            self.audition.load(path);
         }
     }
 
@@ -1536,10 +1622,15 @@ impl SampleBrowser {
     }
 
     pub fn playback_status(&self) -> PlaybackStatus {
-        self.playback
-            .as_ref()
-            .map(|p| p.status())
-            .unwrap_or(PlaybackStatus::Idle)
+        match &self.playback {
+            Some(p) => p.status(),
+            None => match self.audition.loading() {
+                Some(file) => PlaybackStatus::Loading {
+                    file: file.to_path_buf(),
+                },
+                None => PlaybackStatus::Idle,
+            },
+        }
     }
 
     /// Whether the active browse/search selection names a playable file.
@@ -1553,22 +1644,37 @@ impl SampleBrowser {
     }
 
     pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+        Some(&self.last_error.as_ref()?.message)
+    }
+
+    /// The sound [`last_error`](Self::last_error) is about, when it could not be
+    /// loaded.
+    pub fn error_file(&self) -> Option<&Path> {
+        self.last_error.as_ref()?.file.as_deref()
     }
 
     pub fn waveform_peaks(&self) -> Option<&WaveformPeaks> {
-        self.playback.as_ref()?.waveform_peaks()
+        match &self.playback {
+            Some(p) => p.waveform_peaks(),
+            None => self.audition.peaks(),
+        }
     }
 
     /// Container metadata + preview info for the current track (global, like
     /// playback). `None` when nothing is loaded.
     pub fn current_track_info(&self) -> Option<&TrackInfo> {
-        self.playback.as_ref()?.current_info()
+        match &self.playback {
+            Some(p) => p.current_info(),
+            None => self.audition.info(),
+        }
     }
 
     /// The loaded track's path, or `None` when nothing is loaded.
     pub fn current_file(&self) -> Option<&Path> {
-        self.playback.as_ref()?.current_file()
+        match &self.playback {
+            Some(p) => p.current_file(),
+            None => self.audition.file(),
+        }
     }
     pub fn audio_available(&self) -> bool {
         self.playback.is_some()
@@ -1731,7 +1837,7 @@ impl SampleBrowser {
                 lib: &mut self.libraries[li].lib,
             };
             if let Err(e) = cmd.execute(&mut ctx) {
-                self.last_error = Some(e.to_string());
+                self.last_error = Some(Failure::from(e.to_string()));
             }
         }
         // Inside a transaction the command only accumulates (grouped into one
@@ -1771,7 +1877,7 @@ impl SampleBrowser {
         match ctx_lib.undo_stack.undo(&mut ctx) {
             Some(Ok(())) => self.libraries[li].reload(),
             Some(Err(e)) => {
-                self.last_error = Some(e.to_string());
+                self.last_error = Some(Failure::from(e.to_string()));
                 self.libraries[li].reload();
             }
             None => {}
@@ -1805,7 +1911,7 @@ impl SampleBrowser {
         match ctx_lib.undo_stack.redo(&mut ctx) {
             Some(Ok(())) => self.libraries[li].reload(),
             Some(Err(e)) => {
-                self.last_error = Some(e.to_string());
+                self.last_error = Some(Failure::from(e.to_string()));
                 self.libraries[li].reload();
             }
             None => {}
@@ -1901,7 +2007,10 @@ impl SampleBrowser {
     /// or `None` when nothing is loaded. The UI maps the playhead and scrub
     /// clicks against this.
     pub fn waveform_axis(&self) -> Option<(f64, f64)> {
-        self.playback.as_ref().and_then(|p| p.waveform_axis())
+        match &self.playback {
+            Some(p) => p.waveform_axis(),
+            None => self.audition.axis(),
+        }
     }
 
     /// Seek to `target` seconds into the source and play from there (decoding
@@ -2009,6 +2118,7 @@ impl SampleBrowser {
             .as_ref()
             .is_some_and(|r| index < r.len());
         if valid {
+            self.last_error = None;
             let tab = self.active_mut();
             tab.search_selected = Some(index);
             tab.search_selection = vec![index];
@@ -2208,7 +2318,7 @@ impl SampleBrowser {
                 let idx = self.push_library(lib);
                 self.active_mut().library_idx = Some(idx);
             }
-            Err(e) => self.last_error = Some(e.to_string()),
+            Err(e) => self.last_error = Some(Failure::from(e.to_string())),
         }
     }
 
@@ -2238,7 +2348,7 @@ impl SampleBrowser {
         // On Windows, an open worker connection can prevent this directory
         // from being removed.
         if let Err(e) = std::fs::remove_dir_all(root.join(".punks")) {
-            self.last_error = Some(format!("delete library: {e}"));
+            self.last_error = Some(Failure::from(format!("delete library: {e}")));
         }
         for i in 0..self.tabs.len() {
             self.rebuild_tab_results(i);
@@ -2384,7 +2494,7 @@ impl SampleBrowser {
             return;
         };
         if let Err(e) = self.libraries[li].lib.create_tag(name) {
-            self.last_error = Some(e.to_string());
+            self.last_error = Some(Failure::from(e.to_string()));
         }
         self.after_tag_mutation(li);
     }
@@ -2453,7 +2563,7 @@ impl SampleBrowser {
                 self.rebuild_tag_filtered_tabs(li);
             }
             Err(e) => {
-                self.last_error = Some(e.to_string());
+                self.last_error = Some(Failure::from(e.to_string()));
                 self.after_tag_mutation(li);
             }
         }
@@ -2539,7 +2649,7 @@ impl SampleBrowser {
                 self.rebuild_tag_filtered_tabs(li);
             }
             Err(e) => {
-                self.last_error = Some(e.to_string());
+                self.last_error = Some(Failure::from(e.to_string()));
                 self.after_tag_mutation(li);
             }
         }
@@ -2550,7 +2660,7 @@ impl SampleBrowser {
             return;
         };
         if let Err(e) = self.libraries[li].lib.delete_tag(tag_id) {
-            self.last_error = Some(e.to_string());
+            self.last_error = Some(Failure::from(e.to_string()));
         }
         for tab in &mut self.tabs {
             tab.tag_filter.retain(|&t| t != tag_id);
@@ -2585,6 +2695,7 @@ impl SampleBrowser {
     /// leaves it blank. The caller owns the policy (clone current / blank /
     /// last-saved) so it can be made pref-driven later.
     pub fn new_tab(&mut self, start: Option<&Path>) {
+        self.last_error = None;
         self.tabs.push(TabState::default());
         self.active_tab = self.tabs.len() - 1;
         if let Some(dir) = start {
@@ -2597,6 +2708,7 @@ impl SampleBrowser {
         if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return;
         }
+        self.last_error = None;
         self.tabs.remove(index);
         self.active_tab = adjust_active_after_close(self.active_tab, index, self.tabs.len());
     }
@@ -2604,6 +2716,7 @@ impl SampleBrowser {
     /// Make `index` the active tab (no-op if out of range).
     pub fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
+            self.last_error = None;
             self.active_tab = index;
         }
     }
@@ -2715,6 +2828,7 @@ impl Drop for SampleBrowser {
         drop(std::mem::replace(&mut self.analysis_done_rx, rx));
         self.sounds.shutdown();
         self.thumbnails.shutdown();
+        self.audition.shutdown();
         self.workers.shutdown();
         self.playback.take();
     }

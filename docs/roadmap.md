@@ -32,7 +32,7 @@ interface work.
 | milestone | delivers | status |
 |---|---|---|
 | M0 Research | a similarity method chosen on evidence | in progress, see [`similarity-m0.md`](similarity-m0.md) |
-| M1 Headless index | `punks-cli index`: persistent, incremental indexing from the command line | experimental, in use |
+| M1 Headless index | `punks-cli index`, `rescan` and `status`: persistent, incremental indexing from the command line | experimental, in use |
 | M2 Similarity CLI | `punks-cli similar`: ranked results from an audio file, with JSON output | experimental, in use |
 | M3 Robust retrieval | matches for processed, layered and imperfectly isolated sounds | not started |
 | M4 Desktop integration | search by sound inside the existing app | experimental: whole files and three match parts. Not yet: searching with a waveform selection |
@@ -47,7 +47,10 @@ fails. They are done when M0 has chosen the methods and the output format is set
 
 ## Command line
 
-See the [README](../README.md#search-by-sound-experimental). The binary is
+See the [README](../README.md#search-by-sound-experimental). The command line and
+the application are equal clients of `punks-core`, and
+`crates/punks-cli/tests/parity.rs` holds them to the same results. Favorites and a
+shortlist are in neither, until how to keep them is decided. The binary is
 `punks-cli` for now, because the desktop application already builds as `punks`.
 Options and JSON fields may still change.
 

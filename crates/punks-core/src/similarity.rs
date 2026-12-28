@@ -4,7 +4,7 @@
 //! Experimental: which methods stay, and what they are called, depends on
 //! listening tests. See `docs/similarity-m0.md`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use linda::{Analyzer, AudioView, Focus, Profile, Representation};
 use punks_audio::{decode_file, decode_window, instrument_from_path, DecodedAudio};
 use punks_library::{
-    content_hash, scan_files_cancellable, AssetContent, Fact, Library, LibraryError, Outcome,
-    ScanSummary, SimilarityStore, SoundRecord,
+    content_hash, scan_files_cancellable, AssetContent, Fact, Known, Library, LibraryError,
+    Outcome, ScanSummary, SimilarityStore, SoundRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +203,7 @@ pub fn index(
             || known.skipped.contains_key(hash)
     };
     // One file per content, in path order, which is kind to hard disks.
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let todo: Vec<&AssetContent> = contents
         .iter()
         .filter(|a| !complete(&a.content_hash) && seen.insert(a.content_hash.as_str()))
@@ -229,32 +229,127 @@ pub fn index(
         total: todo.len(),
     });
 
-    let known = store.known(GENERATION)?;
-    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut failed = Vec::new();
-    for asset in &contents {
-        match known.skipped.get(&asset.content_hash) {
-            Some(why) => match why.strip_prefix(UNDECODABLE) {
-                Some(error) => failed.push((asset.path.clone(), error.to_owned())),
-                None => *skipped.entry(why.clone()).or_default() += 1,
-            },
-            None => continue,
-        }
-    }
-    let present: std::collections::HashSet<&str> =
-        contents.iter().map(|a| a.content_hash.as_str()).collect();
+    let held = Held::of(&contents, &store.known(GENERATION)?);
     let report = IndexReport {
         files: contents.len(),
-        sounds: present
-            .iter()
-            .filter(|h| known.profiles.contains_key(**h))
-            .count(),
+        sounds: held.sounds,
         analyzed: todo.len(),
-        skipped,
-        failed,
+        skipped: held.skipped,
+        failed: held.failed,
         seconds: start.elapsed().as_secs_f32(),
     };
     Ok((summary, report))
+}
+
+/// What the index holds of a library's files.
+struct Held {
+    sounds: usize,
+    skipped: BTreeMap<String, usize>,
+    failed: Vec<(PathBuf, String)>,
+}
+
+impl Held {
+    fn of(contents: &[AssetContent], known: &Known) -> Held {
+        let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+        let mut failed = Vec::new();
+        for asset in contents {
+            if let Some(why) = known.skipped.get(&asset.content_hash) {
+                match why.strip_prefix(UNDECODABLE) {
+                    Some(error) => failed.push((asset.path.clone(), error.to_owned())),
+                    None => *skipped.entry(why.clone()).or_default() += 1,
+                }
+            }
+        }
+        let present: HashSet<&str> = contents.iter().map(|a| a.content_hash.as_str()).collect();
+        let searchable = present.iter().filter(|h| known.profiles.contains_key(**h));
+        Held {
+            sounds: searchable.count(),
+            skipped,
+            failed,
+        }
+    }
+}
+
+/// Files on disk that a library's search index does not reflect. [`index`]
+/// brings it up to date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Stale {
+    /// Files the index has nothing for.
+    pub new: usize,
+    /// Files whose size or time differs from what the library recorded. One
+    /// that the library has since rescanned counts as new.
+    pub changed: usize,
+    /// Files the library still lists that are gone.
+    pub removed: usize,
+}
+
+impl Stale {
+    pub fn total(&self) -> usize {
+        self.new + self.changed + self.removed
+    }
+}
+
+/// Compare the folder with its index. Lists the files and reads the databases,
+/// but opens no sound, so it is cheap next to [`index`].
+pub fn stale(root: &Path, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Stale, SimilarityError> {
+    if !SimilarityStore::exists(root) {
+        return Err(SimilarityError::NotIndexed(root.to_path_buf()));
+    }
+    let library = Library::open(root)?;
+    let indexed = SimilarityStore::open(root)?.hashes(GENERATION)?;
+    let hashes: HashMap<PathBuf, String> = library
+        .contents()?
+        .into_iter()
+        .map(|a| (a.path, a.content_hash))
+        .collect();
+    let mut listed: HashMap<PathBuf, (u64, i64)> = library
+        .list_assets()?
+        .into_iter()
+        .map(|a| (root.join(a.relative_path), (a.size, a.mtime_ms)))
+        .collect();
+    let mut stale = Stale::default();
+    for file in scan_files_cancellable(root, cancelled)? {
+        let path = root.join(file.relative_path);
+        match listed.remove(&path) {
+            None => stale.new += 1,
+            Some(seen) if seen != (file.size, file.mtime_ms) => stale.changed += 1,
+            Some(_) if hashes.get(&path).is_some_and(|h| indexed.contains(h)) => {}
+            Some(_) => stale.new += 1,
+        }
+    }
+    stale.removed = listed.len();
+    Ok(stale)
+}
+
+/// What a library's index holds and how far behind the folder it is.
+#[derive(Debug, Serialize)]
+pub struct IndexStatus {
+    /// Files the library lists.
+    pub files: usize,
+    /// Distinct sounds that can be searched.
+    pub sounds: usize,
+    pub skipped: BTreeMap<String, usize>,
+    pub failed: Vec<(PathBuf, String)>,
+    pub stale: Stale,
+    /// Size of the search data on disk.
+    pub index_bytes: u64,
+}
+
+/// [`stale`] plus what was left out. Reads the whole index, so not for opening.
+pub fn status(root: &Path) -> Result<IndexStatus, SimilarityError> {
+    let stale = stale(root, &|| false)?;
+    let contents = Library::open(root)?.contents()?;
+    let held = Held::of(&contents, &SimilarityStore::open(root)?.known(GENERATION)?);
+    let data = SimilarityStore::path(root);
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    Ok(IndexStatus {
+        files: contents.len(),
+        sounds: held.sounds,
+        skipped: held.skipped,
+        failed: held.failed,
+        stale,
+        index_bytes: size(&data) + size(&data.with_extension("db-wal")),
+    })
 }
 
 const UNDECODABLE: &str = "error: ";
