@@ -1139,35 +1139,89 @@ pub fn decode_window(
     })
 }
 
-pub fn compute_source_peaks(
-    path: &Path,
-    num_buckets: usize,
-) -> Result<WaveformPeaks, PlaybackError> {
-    compute_source_peaks_cancellable(path, num_buckets, || false)
+/// What [`overview`] found out about a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overview {
+    /// Length of the whole source. `None` if the header does not say and the
+    /// file ran past the limit.
+    pub seconds: Option<f64>,
+    /// Largest absolute sample in each of the equal stretches the file was
+    /// divided into, over all channels. `None` past the limit.
+    pub envelope: Option<Vec<f32>>,
 }
-pub fn compute_source_peaks_cancellable(
+
+/// The amplitude envelope and length of a sound, decoded as a stream and never
+/// held whole. Sources longer than `max_seconds` are not read past it.
+pub fn overview(
     path: &Path,
-    num_buckets: usize,
+    buckets: usize,
+    max_seconds: f64,
     cancelled: impl Fn() -> bool,
-) -> Result<WaveformPeaks, PlaybackError> {
-    let num_buckets = num_buckets.max(1);
+) -> Result<Overview, PlaybackError> {
+    // Frames folded into one stored value, so that the length need not be known
+    // in advance.
+    const STEP: usize = 64;
+    let buckets = buckets.max(1);
     let prefix = read_header_prefix(path, HEADER_PREFIX_MAX)?;
     let (mss, hint, sfo) = full_source_stream(path, &prefix)?;
     let mut probed = probe_format(mss, &hint)?;
-    let source_frames = sfo.or(probed.n_frames).unwrap_or(0);
-    if source_frames == 0 {
-        return Err(PlaybackError::DecodeError(
-            "unknown source length; full-file peaks unavailable".into(),
-        ));
+    let rate = probed.sample_rate as f64;
+    let claimed = sfo.or(probed.n_frames).filter(|&n| n > 0);
+    let too_long = |seconds| Overview {
+        seconds,
+        envelope: None,
+    };
+    if let Some(seconds) = claimed.map(|n| n as f64 / rate) {
+        if seconds > max_seconds {
+            return Ok(too_long(Some(seconds)));
+        }
     }
+    let limit = (max_seconds * rate) as usize;
+    let mut fine: Vec<f32> = Vec::new();
+    let mut frames = 0usize;
+    for_each_packet(&mut probed, cancelled, |samples, channels| {
+        for frame in samples.chunks(channels) {
+            let level = frame.iter().fold(0.0f32, |top, s| top.max(s.abs()));
+            match fine.last_mut() {
+                Some(top) if !frames.is_multiple_of(STEP) => *top = top.max(level),
+                _ => fine.push(level),
+            }
+            frames += 1;
+        }
+        frames <= limit
+    })?;
+    if frames > limit {
+        return Ok(too_long(None));
+    }
+    if fine.is_empty() {
+        return Err(PlaybackError::DecodeError("no audio data decoded".into()));
+    }
+    let envelope = (0..buckets)
+        .map(|b| {
+            let first = b * fine.len() / buckets;
+            let end = ((b + 1) * fine.len() / buckets).max(first + 1);
+            fine[first..end.min(fine.len())]
+                .iter()
+                .fold(0.0f32, |top, &v| top.max(v))
+                .min(1.0)
+        })
+        .collect();
+    Ok(Overview {
+        seconds: Some(frames as f64 / rate),
+        envelope: Some(envelope),
+    })
+}
 
+/// Decode `probed` packet by packet, handing each packet's interleaved samples
+/// and channel count to `take` until the stream ends or `take` returns false.
+fn for_each_packet(
+    probed: &mut Probed,
+    cancelled: impl Fn() -> bool,
+    mut take: impl FnMut(&[f32], usize) -> bool,
+) -> Result<(), PlaybackError> {
     let mut decoder = symphonia::default::get_codecs()
         .make(&probed.codec_params, &DecoderOptions::default())
         .map_err(|e| PlaybackError::DecodeError(format!("codec init failed: {e}")))?;
-
-    let mut mins = vec![f32::MAX; num_buckets];
-    let mut maxs = vec![f32::MIN; num_buckets];
-    let mut frame_idx: u64 = 0;
 
     loop {
         if cancelled() {
@@ -1201,22 +1255,53 @@ pub fn compute_source_peaks_cancellable(
         if num_frames == 0 {
             continue;
         }
-        let ch = spec.channels.count().max(1);
         let mut sample_buf = SampleBuffer::<f32>::new(num_frames as u64, spec);
         sample_buf.copy_interleaved_ref(decoded);
-        let samples = sample_buf.samples();
-        for f in 0..num_frames {
-            let base = f * ch;
+        if !take(sample_buf.samples(), spec.channels.count().max(1)) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub fn compute_source_peaks(
+    path: &Path,
+    num_buckets: usize,
+) -> Result<WaveformPeaks, PlaybackError> {
+    compute_source_peaks_cancellable(path, num_buckets, || false)
+}
+pub fn compute_source_peaks_cancellable(
+    path: &Path,
+    num_buckets: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<WaveformPeaks, PlaybackError> {
+    let num_buckets = num_buckets.max(1);
+    let prefix = read_header_prefix(path, HEADER_PREFIX_MAX)?;
+    let (mss, hint, sfo) = full_source_stream(path, &prefix)?;
+    let mut probed = probe_format(mss, &hint)?;
+    let source_frames = sfo.or(probed.n_frames).unwrap_or(0);
+    if source_frames == 0 {
+        return Err(PlaybackError::DecodeError(
+            "unknown source length; full-file peaks unavailable".into(),
+        ));
+    }
+
+    let mut mins = vec![f32::MAX; num_buckets];
+    let mut maxs = vec![f32::MIN; num_buckets];
+    let mut frame_idx: u64 = 0;
+
+    for_each_packet(&mut probed, cancelled, |samples, channels| {
+        for frame in samples.chunks(channels) {
             let bucket = ((frame_idx.saturating_mul(num_buckets as u64) / source_frames) as usize)
                 .min(num_buckets - 1);
-            for c in 0..ch {
-                let sample = samples[base + c];
+            for &sample in frame {
                 mins[bucket] = mins[bucket].min(sample);
                 maxs[bucket] = maxs[bucket].max(sample);
             }
             frame_idx += 1;
         }
-    }
+        true
+    })?;
 
     let peaks = (0..num_buckets)
         .map(|b| {

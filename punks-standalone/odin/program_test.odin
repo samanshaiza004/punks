@@ -213,3 +213,33 @@ test_program_finds_similar_from_a_row_and_by_key :: proc(t: ^testing.T) {
 	expect_shown(t, &f, "Longer than 4 seconds. Punks can play this sound but not search by it yet.")
 	testing.expect_value(t, f.app.state.total, 3)
 }
+
+thumbnailed :: proc(app: ^App) -> bool {
+	for entry in app.window.entries {
+		if !entry.directory && len(entry.thumbnail) != 2*THUMBNAIL_BUCKETS { return false }
+	}
+	return browsing(app)
+}
+
+@(test)
+test_program_rows_gain_thumbnails_and_go_quiet :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	listing := f.app.state.listing_revision
+	if !until(t, &f, "every sound has a thumbnail", thumbnailed) { return }
+	testing.expect_value(t, f.app.state.listing_revision, listing)
+	// Kicks is a folder, then bright.wav and long.wav.
+	testing.expect_value(t, len(f.app.thumbnails.slots), 2)
+	for slot in f.app.thumbnails.slots {
+		surface, ok := alicorn.gpu_surface_context(f.h.runtime, slot.node)
+		testing.expect(t, ok && surface.payload_revision != 0, "the row drew its thumbnail")
+	}
+	expect_shown(t, &f, "5.00 s")
+	// Describing again redraws nothing.
+	updates := f.app.thumbnails.updates
+	expect_click(t, &f, "bright.wav")
+	until(t, &f, "a row selects", proc(app: ^App) -> bool { return app.state.selected.name == "bright.wav" })
+	testing.expect_value(t, f.app.thumbnails.updates, updates)
+}

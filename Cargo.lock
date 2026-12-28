@@ -891,6 +891,7 @@ dependencies = [
  "dirs",
  "linda",
  "log",
+ "lru",
  "punks-audio",
  "punks-library",
  "serde",

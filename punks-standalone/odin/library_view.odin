@@ -11,6 +11,8 @@ WAVEFORM_HEIGHT :: 100
 WAVEFORM_BARS :: 512
 SIMILAR_FOLDER_WIDTH :: 180
 SIMILAR_LENGTH_WIDTH :: 72
+THUMBNAIL_WIDTH :: 96
+DURATION_WIDTH :: 56
 
 format_bytes :: proc(size: u64) -> string {
 	if size >= 1024*1024*1024 {
@@ -23,6 +25,14 @@ format_bytes :: proc(size: u64) -> string {
 		return fmt.tprintf("%.1f KB", f64(size)/1024)
 	}
 	return fmt.tprintf("%d B", size)
+}
+
+// format_length is empty for a length not known.
+format_length :: proc(seconds: f64) -> string {
+	if seconds <= 0 { return "" }
+	if seconds < 60 { return fmt.tprintf("%.2f s", seconds) }
+	whole := int(seconds+0.5)
+	return fmt.tprintf("%d:%02d", whole/60, whole%60)
 }
 
 path_basename :: proc(value: string) -> string {
@@ -194,6 +204,7 @@ punks_entry_button :: proc(
 	similar: bool,
 	row_height: f32,
 	roles: Punks_Style_Roles,
+	app: ^App = nil,
 ) -> bool {
 	style := ui.layout_style(.Row, width=-1, height=row_height, padding=6, gap=9, align=.Center, clip=true)
 	id, activated := alicorn.button_begin(
@@ -226,6 +237,15 @@ punks_entry_button :: proc(
 		style=ui.layout_style(width=-1, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
+	if columns && app != nil {
+		render_thumbnail(app, ctx, item, THUMBNAIL_WIDTH, row_height-12, alicorn.style_color(ctx, .Accent))
+		// Similar sounds have their own length column.
+		if !similar {
+			length := ui.text(ctx, format_length(item.seconds), key="entry-duration", size=12,
+				style=ui.layout_style(width=DURATION_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
+			_ = alicorn.visual_part_attach(ctx, length, id, alicorn.visual_part_core(.Content))
+		}
+	}
 	if similar {
 		// Where a match lives matters more than its format.
 		muted := alicorn.style_color(ctx, .Muted_Text)
@@ -637,6 +657,12 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = ui.text(ctx, "", key="results-heading-rail", style=ui.layout_style(width=2))
 			_ = ui.icon(ctx, .File, size=16)
 			_ = ui.text(ctx, "Name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
+			if columns {
+				_ = ui.text(ctx, "Shape", style=ui.layout_style(width=THUMBNAIL_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
+				if !app.state.similar.listed {
+					_ = ui.text(ctx, "Time", style=ui.layout_style(width=DURATION_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
+				}
+			}
 			if app.state.similar.listed {
 				_ = ui.text(ctx, "Folder", style=ui.layout_style(width=SIMILAR_FOLDER_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
 				if columns {
@@ -670,7 +696,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 				if local >= 0 && local < len(app.window.entries) &&
 					app.window.listing_revision == app.state.listing_revision {
 					row := app.window.entries[local]
-					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles) {
+					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles, app) {
 						op := "select"
 						if row.directory {
 							op = "enter"

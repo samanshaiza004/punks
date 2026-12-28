@@ -391,7 +391,8 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 						if entry.id == value && !entry.directory && len(entry.path) > 0 {
 							app.file_drag_candidate = true
 							app.file_drag_candidate_node = target
-							app.file_drag_candidate_path = entry.path
+							length := copy(app.file_drag_path_bytes[:], entry.path)
+							app.file_drag_candidate_path = string(app.file_drag_path_bytes[:length])
 							app.file_drag_start_x, app.file_drag_start_y = event.x, event.y
 							break
 						}

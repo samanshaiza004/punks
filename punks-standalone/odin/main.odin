@@ -44,6 +44,7 @@ App :: struct {
 	reference_memory: [2]arena.Arena,
 	reference_slot: int,
 	similar_waveform: Similar_Waveform,
+	thumbnails: Thumbnails,
 	menu_path: string,
 	bindings: [1]alicorn.Command_Binding,
 	browse_offset: f32,
@@ -80,6 +81,8 @@ App :: struct {
 	file_drag_candidate: bool,
 	file_drag_candidate_node: alicorn.Node_ID,
 	file_drag_candidate_path: string,
+	// Holds that path: entry windows are replaced as thumbnails arrive.
+	file_drag_path_bytes: [4096]u8,
 	file_drag_start_x, file_drag_start_y: f32,
 	smoke: bool,
 	smoke_audio: bool,
@@ -754,6 +757,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	waveform_update(app, ui.runtime_of(window))
 	similar_waveform_update(app, ui.runtime_of(window))
+	thumbnails_update(app, ui.runtime_of(window))
 }
 
 // punks_program is everything a host or a test needs to run Punks. It borrows
@@ -807,6 +811,7 @@ app_init :: proc(app: ^App) {
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
+	thumbnails_destroy(&app.thumbnails)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
 		arena.arena_destroy(&app.entry_memory[index])
