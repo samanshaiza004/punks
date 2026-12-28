@@ -694,59 +694,6 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 	}
 }
 
-application_drag :: proc(app: ^App, window: ui.Application_Context, event: ui.Drag_Event) {
-	if event.drag_type != PUNKS_TAB_DRAG_TYPE { return }
-	switch event.kind {
-	case .Started:
-		if event.source.namespace != PUNKS_TAB_SEMANTIC_NAMESPACE { return }
-		app.tab_drag_source_id = event.source.value
-		app.tab_drag_target_id = event.target.value if event.target.namespace == PUNKS_TAB_SEMANTIC_NAMESPACE else 0
-		app.tab_drag_position = event.position
-		app.tab_reorder_motion_signature = 0
-		app.tab_motion_reset_pending = false
-		ui.invalidate(window, "Punks tab drag started")
-	case .Target_Changed:
-		if app.tab_drag_source_id == 0 || event.source.value != app.tab_drag_source_id { return }
-		target_id := event.target.value if event.target.namespace == PUNKS_TAB_SEMANTIC_NAMESPACE else 0
-		if target_id != app.tab_drag_target_id || event.position != app.tab_drag_position {
-			app.tab_drag_target_id = target_id
-			app.tab_drag_position = event.position
-			app.tab_reorder_motion_signature = 0
-			ui.invalidate(window, "Punks tab reorder target changed")
-		}
-	case .Dropped:
-		if app.tab_drag_source_id != 0 &&
-			event.source.namespace == PUNKS_TAB_SEMANTIC_NAMESPACE &&
-			event.target.namespace == PUNKS_TAB_SEMANTIC_NAMESPACE &&
-			(event.position == .Before || event.position == .After) &&
-			event.source.value != event.target.value {
-			send(app, Command{
-				op="tab_reorder",
-				tab_id=event.source.value,
-				tab_target_id=event.target.value,
-				after=event.position == .After,
-			})
-		}
-		app.tab_drag_source_id = 0
-		app.tab_drag_target_id = 0
-		app.tab_drag_position = .None
-		app.tab_motion_reset_pending = true
-		app.tab_motion_reset_snap = true
-		app.tab_reorder_motion_signature = 0
-		ui.invalidate(window, "Punks tab drag completed")
-	case .Cancelled:
-		if app.tab_drag_source_id == 0 || event.source.value == app.tab_drag_source_id {
-			app.tab_drag_source_id = 0
-			app.tab_drag_target_id = 0
-			app.tab_drag_position = .None
-			app.tab_motion_reset_pending = true
-			app.tab_motion_reset_snap = false
-			app.tab_reorder_motion_signature = 0
-			ui.invalidate(window, "Punks tab drag cancelled")
-		}
-	}
-}
-
 describe :: proc(app: ^App, ctx: ^ui.UI) {
 	rt := ui.runtime_of(ctx)
 	app.builds += 1

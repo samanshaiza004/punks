@@ -377,60 +377,6 @@ waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Even
 	waveform_update(app, rt)
 }
 
-punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
-	rt := ui.runtime_of(window)
-	primary := event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY
-	if event.kind == .Down && event.button == alicorn.POINTER_BUTTON_SECONDARY {
-		_ = open_row_menu(app, window, target, {event.x, event.y})
-	}
-	if event.kind == .Down {
-		app.file_drag_candidate = false
-		app.file_drag_candidate_node = 0
-		app.file_drag_candidate_path = ""
-		if primary && target != 0 {
-			key, key_ok := alicorn.node_identity_key(rt, target)
-			if key_ok {
-				switch value in key {
-				case string:
-					for entry in app.window.entries {
-						if entry.id == value && !entry.directory && len(entry.path) > 0 {
-							app.file_drag_candidate = true
-							app.file_drag_candidate_node = target
-							length := copy(app.file_drag_path_bytes[:], entry.path)
-							app.file_drag_candidate_path = string(app.file_drag_path_bytes[:length])
-							app.file_drag_start_x, app.file_drag_start_y = event.x, event.y
-							break
-						}
-					}
-				case alicorn.UI_Unkeyed, u64, alicorn.UI_Key_Pair:
-				}
-			}
-		}
-	} else if event.kind == .Move && app.file_drag_candidate {
-		captured, captured_ok := alicorn.node_info(rt, app.file_drag_candidate_node)
-		if !captured_ok || !captured.captured {
-			app.file_drag_candidate = false
-			app.file_drag_candidate_node = 0
-			app.file_drag_candidate_path = ""
-		} else if abs(event.x-app.file_drag_start_x) >= 5 || abs(event.y-app.file_drag_start_y) >= 5 {
-			if ui.start_file_drag(window, app.file_drag_candidate_path) {
-				// OLE owns the pointer sequence until drop or cancellation. Clear
-				// Alicorn's pressed state so it cannot activate the row afterwards.
-				_ = alicorn.cancel_pointer_capture(rt)
-				app.file_drag_candidate = false
-				app.file_drag_candidate_node = 0
-				app.file_drag_candidate_path = ""
-				return
-			}
-		}
-	} else if event.kind == .Up || event.kind == .Cancel {
-		app.file_drag_candidate = false
-		app.file_drag_candidate_node = 0
-		app.file_drag_candidate_path = ""
-	}
-	waveform_pointer(app, rt, event, target)
-}
-
 waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) {
 	rt := ui.runtime_of(window)
 	v := &app.waveform_view

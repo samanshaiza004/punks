@@ -1,7 +1,7 @@
 # Frontend audit
 
 How much a developer has to know to change the Punks frontend, ranked by what is
-worth fixing first. Line numbers are in `punks-standalone/odin` unless a path says
+worth fixing first. Files are in `punks-standalone/odin` unless a path says
 otherwise. "Verified" means seen in a test or a capture; the rest is from reading
 the code.
 
@@ -16,7 +16,7 @@ the code.
 2. **`selected_id` keeps a whole list alive** (from the code, not reproduced).
    `semantics.odin:1631-1637` preserves a retiring collection, and its selected
    row, when `selected_id` names a live entity. A list that is replaced by an
-   empty-state message would stay. So `results_list` (`library_view.odin:280`)
+   empty-state message would stay. So `results_list` (`results.odin`)
    passes no `selected_id`, and pins the off-screen selected row by describing it
    as a virtual item each frame. Toggle buttons use `.Checked`
    (`similar_view.odin`, `similar_part_button`) for the same family of reason.
@@ -50,18 +50,18 @@ No `ui` equivalent in this version:
 | --- | --- | --- |
 | scroll position | `scroll_region_offset`, `_set_offset`, `_state` | `main.odin` `wake`, `results_scrollbar_update` |
 | focus and geometry queries | `focused_node`, `node_info`, `node_by_key`, `node_identity_key` | keys, waveform, row menu |
-| list semantics | `semantic_collection_*` | `library_view.odin` |
+| list semantics | `semantic_collection_*` | `results.odin` |
 | custom drawing | `gpu_surface_*`, `surface_shape_*` | waveforms, play button |
 | style parts and themes | `visual_part_*`, `style_*_register` | rows, `appearance.odin` |
 
 Finding a row from a node means reading its identity key back and searching the
-window (`similar_view.odin:79`, `waveform.odin:391`). A per-row pointer or context
+window (`similar_view.odin`, `waveform.odin`). A per-row pointer or context
 callback that carries the app's own key would replace both.
 
 ## 3. Tab reorder motion
 
-`punks_tab_reorder_motion` (`library_view.odin:433-507`), five `App` fields and
-four invalidations in `application_drag` (`main.odin:700-750`) animate neighbors
+`punks_tab_reorder_motion` (`tabs.odin`), five `App` fields and
+four invalidations in `application_drag` animate neighbors
 out of the way during a drag. `ui.tab_bar` in this version has
 `options.layout_continuity` (see "layout continuity" in Alicorn's
 `docs/reference.md`). Experiment for #142: pass `items` in the previewed order
@@ -70,52 +70,40 @@ drag source's own preview, and whether drop targets stay stable when slots move
 under the pointer. Hit targets move at once, so that needs hands-on testing.
 Without the preview order, continuity only animates the drop, open and close.
 
-## 4. `library_view.odin` holds everything
+## 4. One file held every view (done)
 
-About 1000 lines: play button drawing, rows, folder tree, tabs, breadcrumbs,
-toolbar, sidebar, results, deck and status line. Proposed split by feature, moves
-only, after the redesigns land:
-
-| file | content |
-| --- | --- |
-| `tabs.odin` | tab strip, reorder motion, `application_drag` |
-| `navigation.odin` | breadcrumbs, location and search toolbar, sidebar, folder tree |
-| `results.odin` | row, list semantics, headings, row menu, `row_entry` |
-| `deck.odin` | play button, deck, plus `audition_layout.odin` |
-| `status.odin` | `Audition_View`, error dismissal, status line |
-| `library_view.odin` | `render_workspace` only |
-
-`waveform.odin` also holds `punks_pointer`, which does row file-drag and the row
-menu; that belongs with the results.
+`library_view.odin` was about 1000 lines. It is now split by feature: `tabs.odin`,
+`navigation.odin`, `results.odin`, `deck.odin`, and `library_view.odin` for the
+workspace that places them.
 
 ## 5. Sizes computed by hand
 
-- **Deck height** (`audition_layout.odin:15-42`) adds up each band, a
+- **Deck height** (`audition_layout.odin`) adds up each band, a
   `spacing_reserve` of 24 or 16 and four gaps, from theme metrics and text scale.
   Adding a row means updating the sum, and nothing fails if you forget except
   clipping. Try `ui.fit_content()` on the deck with fixed-height bands; results
   already take the remaining space. `test_audition_slots_stay_stable_*` will say
   whether anything moves between states.
 - **900 px** decides compact layout from the window width
-  (`audition_layout.odin:21`, `library_view.odin:656`, `similar_view.odin:143,150`),
-  and 600 × text scale hides Find similar (`library_view.odin:911`). The content
+  (`audition_layout.odin`, `library_view.odin`, `similar_view.odin`),
+  and 600 × text scale hides Find similar (`deck.odin`). The content
   pane is the window minus a resizable sidebar (216 px by default), so a wide
   sidebar gets the wide layout in a narrow pane. Decide from the pane's width, or
   use `ui.adaptive_begin`.
 
 ## 6. Experimental calls
 
-`issue248_surface_radial_gradient_set` (`library_view.odin:102`),
+`issue248_surface_radial_gradient_set` (`deck.odin`),
 `issue248_surface_gradient_set` and `issue248_surface_effect_stack_set`
-(`library_view.odin:773,780`) are named after an Alicorn research issue and can
+(`deck.odin`) are named after an Alicorn research issue and can
 change or vanish. They only shade the deck and play button. A redesign should
 either drop them or ask upstream to promote them.
 
 ## 7. Invalidations
 
 All remaining `ui.invalidate` calls are from callbacks after which the host does
-not describe on its own: tab drag (`main.odin:709,717,738,747`), waveform scroll
-(`waveform.odin:452`) and the scrollbar change after a frame (`main.odin`
+not describe on its own: tab drag (`main.odin`), waveform scroll
+(`waveform.odin`) and the scrollbar change after a frame (`main.odin`
 `after_frame`). None was removed or tested by removal.
 
 ## 8. State and behavior left open

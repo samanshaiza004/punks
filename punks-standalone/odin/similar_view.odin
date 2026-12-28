@@ -76,17 +76,6 @@ open_row_menu :: proc(app: ^App, window: ui.Application_Context, node: alicorn.N
 	return ui.open_context_menu(window, position, node)
 }
 
-row_entry :: proc(app: ^App, rt: ^alicorn.Runtime, node: alicorn.Node_ID) -> (entry: Entry, found: bool) {
-	key, key_ok := alicorn.node_identity_key(rt, node)
-	if !key_ok { return }
-	id, is_string := key.(string)
-	if !is_string { return }
-	for row in app.window.entries {
-		if row.id == id { return row, true }
-	}
-	return
-}
-
 render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 	if menu, open := ui.context_menu_begin(ctx, "sound-row-menu"); open {
 		ui.context_menu_item(ctx, COMMAND_FIND_SIMILAR, "Find similar")
