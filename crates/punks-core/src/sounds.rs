@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use linda::Analyzer;
 use punks_audio::{compute_peaks, decode_file, WaveformPeaks};
@@ -191,6 +192,7 @@ pub(crate) struct Freshness {
     running: Option<(PathBuf, mpsc::Receiver<Option<usize>>)>,
     /// Asked for while another look was running.
     waiting: Vec<PathBuf>,
+    checked: HashMap<PathBuf, Instant>,
 }
 
 impl Freshness {
@@ -209,6 +211,15 @@ impl Freshness {
         self.start(workers);
     }
 
+    /// Look again unless it was done recently. Listing a large library is too much
+    /// work to repeat for every search.
+    pub fn check_if_old(&mut self, root: PathBuf, workers: &mut Workers) {
+        let recent = |at: &Instant| at.elapsed() < Duration::from_secs(60);
+        if !self.checked.get(&root).is_some_and(recent) {
+            self.check(root, workers);
+        }
+    }
+
     fn start(&mut self, workers: &mut Workers) {
         while self.running.is_none() && !self.waiting.is_empty() {
             let root = self.waiting.remove(0);
@@ -216,6 +227,7 @@ impl Freshness {
                 self.counts.remove(&root);
                 continue;
             }
+            self.checked.insert(root.clone(), Instant::now());
             let (tx, rx) = Completion::channel(1, workers.wake.clone());
             let folder = root.clone();
             workers.spawn(move |cancel, _wake| {

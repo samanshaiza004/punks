@@ -1359,7 +1359,7 @@ impl SampleBrowser {
             return;
         };
         self.last_error = None;
-        self.check_index();
+        self.freshness.check_if_old(root.clone(), &mut self.workers);
         let mut next = self.sounds.find(root, reference.to_path_buf(), part);
         if let Some(old) = self.active_mut().similar.take() {
             next.keep_showing(old);
