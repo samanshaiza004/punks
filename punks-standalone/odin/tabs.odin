@@ -8,7 +8,7 @@ TAB_MAX_WIDTH :: 180
 tab_strip_width :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 {
 	identity := 104*text_scale(rt)+8 if app.viewport_width >= 520 else 0
 	// The New tab key, the end inset and the gaps between them.
-	return min(f32(len(app.state.tabs))*TAB_MAX_WIDTH, f32(app.viewport_width)-identity-32-2-16)
+	return min(f32(len(app.state.tabs))*TAB_MAX_WIDTH, f32(app.viewport_width)-identity-2*32-6-5*8)
 }
 
 render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
@@ -148,6 +148,8 @@ render_title_row :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		}
 		render_tab_strip(app, rt, ctx)
 		_ = ui.text(ctx, "", key="title-end", style=ui.layout_style(grow=1))
+		render_settings_gear(app, ctx)
+		_ = ui.text(ctx, "", key="title-inset", style=ui.layout_style(width=0))
 	}
 }
 

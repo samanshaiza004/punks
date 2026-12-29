@@ -157,6 +157,7 @@ State :: struct {
 	similar: Similar,
 	indexing: Indexing,
 	filter: Filter,
+	settings: Settings,
 }
 
 // Filter narrows the folder, the favorites or a search by name.
@@ -190,6 +191,8 @@ Indexing :: struct {
 	report: Index_Report,
 	// Files new, changed or removed since the current library was indexed.
 	stale_files: int,
+	// Whether the current library has an index at all.
+	indexed: bool,
 }
 
 Index_Report :: struct {
@@ -230,4 +233,5 @@ Command :: struct {
 	kinds: []string `json:"kinds,omitempty"`,
 	min_seconds: f64 `json:"min_seconds,omitempty"`,
 	max_seconds: f64 `json:"max_seconds,omitempty"`,
+	settings: Maybe(Settings),
 }

@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -42,7 +43,8 @@ filters_key :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 }
 
 render_filters :: proc(app: ^App, ctx: ^ui.UI) {
-	if !app.filters_open || app.state.similar.listed { return }
+	if app.state.similar.listed { return }
+	if !app.filters_open { filter_chips(app, ctx); return }
 	if len(app.state.breadcrumbs) == 0 && !app.state.favorites_listed { return }
 	scale := text_scale(ctx.runtime)
 	width := main_width(app)
@@ -68,6 +70,33 @@ render_filters :: proc(app: ^App, ctx: ^ui.UI) {
 				filter_kinds(app, ctx, scale, width, labels)
 				filter_clear(app, ctx, scale)
 			}
+		}
+	}
+	rule(ctx, "filters-rule")
+}
+
+// filter_chips says what narrows the list while the bar is closed. A press on
+// one drops it.
+filter_chips :: proc(app: ^App, ctx: ^ui.UI) {
+	if !filtering(app) { return }
+	filter := app.state.filter
+	scale := text_scale(ctx.runtime)
+	if ui.row(ctx, key="filter-chips", height=(GROUP_KEY_HEIGHT+8)*scale, gap=8, align=.Center, clip=true, label="Filters in use") {
+		toolbar_inset(ctx, "filter-chips-start")
+		chip :: proc(app: ^App, ctx: ^ui.UI, what: string, scale: f32) -> bool {
+			label := fmt.tprintf("%s  ×", what)
+			return key_button(app, ctx, fmt.tprintf("Remove the filter %s", what), what, text_width(ctx.runtime, label, SIZE_CONTROL*scale, 600)+18,
+				GROUP_KEY_HEIGHT*scale, {label=label, tip="Drop this filter"})
+		}
+		for choice in length_choices {
+			if choice.min+choice.max == 0 || choice.min != filter.min_seconds || choice.max != filter.max_seconds { continue }
+			if chip(app, ctx, choice.label, scale) { filter_send(app, ctx, filter.kinds, 0, 0) }
+		}
+		for kind in filter.kinds {
+			if !chip(app, ctx, kind, scale) { continue }
+			others := make([dynamic]string, 0, len(filter.kinds), context.temp_allocator)
+			for other in filter.kinds { if other != kind { append(&others, other) } }
+			filter_send(app, ctx, others[:], filter.min_seconds, filter.max_seconds)
 		}
 	}
 	rule(ctx, "filters-rule")

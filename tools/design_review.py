@@ -59,7 +59,7 @@ def searched(text, result):
 
 
 # Keeps the pointer's tooltip and hover state out of the frame.
-AWAY = ["--hover", "key:application-status"]
+AWAY = ["--hover", "key:audition-volume-value"]
 
 PICK = "808 Kick - Long.wav"
 
@@ -76,10 +76,10 @@ INDEX = arrowed(2) + press("s") + wait("Index sounds")
 # the reference afterwards gives the search and the status line time to arrive; the
 # second time leaves focus in the same place however early the results came.
 REPLAY = click("Play reference") + wait("Pause") + wait("Start")
-# The advance finishes the change to the workspace of similar sounds. Down then
-# chooses the closest match, which the comparison shows as B.
+# The advance finishes the change to the workspace of similar sounds. B then plays
+# the closest match, which is chosen already.
 OPEN = ["--advance", "300"]
-FIRST = press("Down") + wait("Pause") + wait("Start")
+FIRST = press("b") + wait("Pause") + wait("Start")
 SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
 
 # name, folder in the fixture (None: no folder), steps, and what differs.
@@ -104,9 +104,13 @@ SCENES = {
     "similar-closing": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location") + ["--advance", "70"], {"varies": True, "running": True}),
     "similar-reranking": ("Drum kits", SIMILAR + click("Attack") + wait("Tom 01 - Low.wav") + ["--advance", "60"], {"varies": True, "running": True}),
     # From match to match: the second reference, with the first behind it.
-    "similar-again": ("Drum kits", SIMILAR + click("Find similar") + REPLAY + FIRST + AWAY, {}),
+    "similar-again": ("Drum kits", SIMILAR + press("r") + REPLAY + FIRST + AWAY, {}),
+    "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
+    "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
+    "settings": ("Session picks", arrowed(1) + click("Settings") + ["--advance", "400"] + AWAY, {}),
+    "filter-chips": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + wait("Bass - Round.wav") + click("Filters") + AWAY, {}),
     "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
-    "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + FIRST + AWAY, {}),
+    "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + press("Down") + wait("Pause") + wait("Start") + AWAY, {}),
     # The refusal brings no new control, so the loop is played through while it arrives.
     "too-long": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause")
                  + click("Stop") + wait("Start") + press("s") + wait("Play reference")
@@ -366,6 +370,10 @@ def run(exe, out, jobs, label, renderer):
     try:
         fixture = os.path.join(work, "fixture")
         generate(fixture)
+        # The first start of a new executable can take far longer than the rest,
+        # while Windows scans it, and a start that is cut off begins that again.
+        subprocess.run([exe, "--no-settings", "--capture", os.path.join(work, "first"), "--size", "360x720"],
+                       capture_output=True, timeout=300, cwd=ROOT)
         # Indexing keeps the disk busy: several at once are slower than one after
         # another, and slow enough for a step to give up waiting.
         with concurrent.futures.ThreadPoolExecutor(2) as quick, concurrent.futures.ThreadPoolExecutor(1) as indexing:

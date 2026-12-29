@@ -28,7 +28,7 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 		stacked=width < 560*scale,
 		text_scale=scale,
 		header=max(28, 26*scale),
-		waveform=56,
+		waveform=72,
 		axis=max(14, 16*scale),
 		transport=max(36, 26*scale),
 		key_width=36*min(scale, 1.2),
@@ -55,8 +55,8 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 	}
 	layout.transport_width = keys(layout.key_width)+layout.time_width
 	// The status word, label, percentage and gaps come before the slider.
-	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-150*scale, 48, 100) }
-	if layout.stacked { layout.volume_width = max(80, min(220, width-150*scale)) }
+	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-40-150*scale, 48, 100) }
+	if layout.stacked { layout.volume_width = max(80, min(220, width-40-150*scale)) }
 	layout.height = 2*DECK_PADDING+layout.header+layout.waveform+layout.axis+layout.transport+3*DECK_GAP
 	if layout.stacked { layout.height += layout.volume+DECK_GAP }
 	return layout

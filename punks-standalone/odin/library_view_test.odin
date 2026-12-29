@@ -501,6 +501,8 @@ test_audition_status_motion_snaps_for_reduced_motion :: proc(t: ^testing.T) {
 @(test)
 test_column_headings_line_up_with_rows_beside_a_scrollbar :: proc(t: ^testing.T) {
 	app := layout_test_app()
+	app.state.settings = DEFAULT_SETTINGS
+	app.state.settings.show_size = true
 	app.search, _ = ui.text_buffer("", context.allocator)
 	defer ui.text_buffer_destroy(&app.search)
 	rt := alicorn.new_runtime({0, 0, 1100, 760})

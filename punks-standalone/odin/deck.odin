@@ -45,12 +45,12 @@ render_ab :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR, label="deck-ab") {
 		if ui.row(ctx, key="deck-ab-keys", height=height) {
 			if key_button(app, ctx, "Listen to A", "deck-a", width, height, {label="A", radio=true, quiet=true,
-				held=similar.listed && signal == .Reference, disabled=!similar.listed, tip="Play the reference"}) {
+				held=similar.listed && signal == .Reference, disabled=!similar.listed, tip="Play the reference (A)"}) {
 				send(app, Command{op="play_file", path=similar.reference})
 			}
 			candidate := app.state.selected
 			if key_button(app, ctx, "Listen to B", "deck-b", width, height, {label="B", radio=true, quiet=true,
-				held=signal == .Candidate, disabled=!similar.listed || len(candidate.path) == 0, tip="Play the chosen match"}) {
+				held=signal == .Candidate, disabled=!similar.listed || len(candidate.path) == 0, tip="Play the chosen match (B)"}) {
 				send(app, Command{op="play_file", path=candidate.path})
 			}
 		}
@@ -105,9 +105,18 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
 			if len(metadata) > 0 { _ = alicorn.tooltip(ctx, metadata) }
 		}
-		if key_button(app, ctx, "Find similar", "audition-find-similar", 112*layout.text_scale, layout.header,
-			{label="Find similar", disabled=!can_find_similar(app) || deck_signal(app) == .Reference, tip="Find sounds like this one (S)"}) {
-			find_similar(app, audition_path(app))
+		// One key for both ways, in one place and size. It says which way the
+		// next press goes, also while the last one is still being answered.
+		narrow := layout.stacked
+		width := (104 if narrow else 144)*layout.text_scale
+		if exploring_wanted(app) {
+			if key_button(app, ctx, "Back to library", "audition-find-similar", width, layout.header,
+				{glyph=.Back, label="Library" if narrow else "Back to library", tip="Back to where you were (S or Esc)"}) {
+				close_similar(app)
+			}
+		} else if key_button(app, ctx, "Find similar", "audition-find-similar", width, layout.header,
+			{glyph=nil if narrow else Maybe(Glyph)(.Similar), label="Find similar", disabled=!can_find_similar(app), tip="Find sounds like this one (S)"}) {
+			toggle_similar(app)
 		}
 	}
 }
@@ -159,6 +168,12 @@ render_time_window :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.row(ctx, key="audition-volume-row", height=layout.volume, grow=1, gap=8, align=.Center, justify=.End,
 		clip=true, label="audition-volume-row") {
+		loops := settings_now(app)
+		if key_button(app, ctx, "Loop", "audition-loop", 32, max(28, layout.volume-2), {glyph=.Loop, quiet=true, toggle=true,
+			held=loops.loop_preview, tip="Play again from the start at the end"}) {
+			loops.loop_preview = !loops.loop_preview
+			settings_send(app, loops)
+		}
 		_ = ui.text(ctx, audition_deck_label(app_audition_view(app).deck), key="waveform-status", size=SIZE_META,
 			style=ui.layout_style(width=0, grow=1), font=.Monospace,
 			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))

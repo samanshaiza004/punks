@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
@@ -52,6 +53,12 @@ comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 	if len(b.path) > 0 && app.candidate.file == b.path {
 		b.peaks, b.duration = app.candidate.peaks[:], app.candidate.duration
 	}
+	if len(b.peaks) == 0 {
+		// Not played yet: its thumbnail will do.
+		for row in app.window.entries {
+			if row.path == b.path && len(b.path) > 0 { b.peaks, b.duration = thumbnail_peaks(row.thumbnail), row.seconds }
+		}
+	}
 	if map_current(app) {
 		for p in app.sound_map.points {
 			if i64(p.index) == app.state.selected_index { b.shape = {p.attack_ms, p.tail_ms, p.levels} }
@@ -63,7 +70,7 @@ comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 SIDE_WAVE_HEIGHT :: 72
 
 // Both waveforms share one time scale, so that a longer sound looks longer.
-render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_height: f32) {
+render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_height: f32, usable := false) {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key="side-heading", height=max(28, 24*scale), gap=8, align=.Center, clip=true) {
 		badge(ctx, side.letter, "side-badge", side.color, scale)
@@ -71,6 +78,9 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 		_ = ui.text(ctx, name, key="side-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
 			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700}, color=ui.rgb(INK if len(side.name) > 0 else INK_2))
 		_ = alicorn.tooltip(ctx, side.path if len(side.path) > 0 else name)
+		if usable && key_button(app, ctx, "Use B as reference", "side-use", 44*scale, 28, {label="Use", disabled=len(side.path) == 0, tip="Use B as the reference (R)"}) {
+			use_match(app)
+		}
 		if key_button(app, ctx, side.play, "side-play", 32, 28, {glyph=.Play, quiet=true, disabled=len(side.path) == 0, tip=side.play}) {
 			send(app, Command{op="play_file", path=side.path})
 		}
@@ -96,13 +106,63 @@ render_side_axis :: proc(ctx: ^ui.UI, longest: f64) {
 	}
 }
 
-render_measure :: proc(ctx: ^ui.UI, name, key, a, b: string) {
+render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string) {
 	scale := text_scale(ctx.runtime)
-	if ui.row(ctx, key=key, height=22*scale, gap=8, align=.Center, clip=true) {
+	if ui.row(ctx, key=key, height=22*scale, gap=6, align=.Center, clip=true) {
+		cell :: proc(ctx: ^ui.UI, value, key: string, width: f32, color: u32, font := alicorn.Font_Role.Monospace) {
+			_ = ui.text(ctx, value, key=key, size=SIZE_META, font=font, color=ui.rgb(color), style=ui.layout_style(width=width),
+				text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		}
 		_ = ui.text(ctx, name, key="measure-name", size=SIZE_META, color=ui.rgb(INK_2), style=ui.layout_style(grow=1),
 			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		_ = ui.text(ctx, a, key="measure-a", size=SIZE_META, font=.Monospace, color=ui.rgb(INK), style=ui.layout_style(width=64*scale))
-		_ = ui.text(ctx, b, key="measure-b", size=SIZE_META, font=.Monospace, color=ui.rgb(INK), style=ui.layout_style(width=64*scale))
+		cell(ctx, a, "measure-a", 56*scale, INK)
+		cell(ctx, b, "measure-b", 56*scale, INK)
+		cell(ctx, difference, "measure-difference", 56*scale, INK, .UI)
+	}
+}
+
+// difference_word says how B compares with A, or that it hardly differs.
+difference_word :: proc(a, b: f64, more, less: string) -> string {
+	if a <= 0 || b <= 0 { return "" }
+	if max(a, b)/min(a, b) < 1.1 { return "Similar" }
+	return more if b > a else less
+}
+
+format_difference :: proc(a, b: f64) -> string {
+	if a <= 0 || b <= 0 { return "" }
+	ms := (b-a)*1000
+	if abs(ms) < 0.5 { return "Same" }
+	sign := "+" if ms > 0 else "−"
+	if abs(ms) >= 1000 { return fmt.tprintf("%s%.2f s", sign, abs(ms)/1000) }
+	return fmt.tprintf("%s%.0f ms", sign, abs(ms))
+}
+
+COMPARE_KEY_HEIGHT :: 30
+
+// What can be done with the chosen match.
+render_match_actions :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32, rows: int) {
+	if rows == 0 { return }
+	b := app.state.selected
+	none := len(b.path) == 0
+	height := COMPARE_KEY_HEIGHT*scale
+	if ui.row(ctx, key="match-actions", height=height, gap=6, align=.Center, clip=true) {
+		if key_button(app, ctx, "Use B as reference", "match-use", width-38, height, {label="Use B as reference", disabled=none, tip="Find sounds like B; Back returns to A (R)"}) {
+			use_match(app)
+		}
+		if key_button(app, ctx, "Remove B from favorites" if b.favorite else "Add B to favorites", "match-favorite", 32, height,
+			{glyph=.Star if b.favorite else .Star_Outline, quiet=true, disabled=none, tip="Favorite (F)"}) {
+			send(app, Command{op="favorite", path=b.path, after=!b.favorite})
+		}
+	}
+	if rows < 2 { return }
+	if ui.row(ctx, key="match-actions-more", height=height, gap=6, align=.Center, clip=true) {
+		half := (width-6)/2
+		if key_button(app, ctx, "Show B in its folder", "match-reveal", half, height, {label="Show in folder", quiet=true, disabled=none, tip="Leave the similar sounds for the folder B is in"}) {
+			reveal(app, b.path)
+		}
+		if key_button(app, ctx, "Copy the path of B", "match-copy", half, height, {label="Copy path", quiet=true, disabled=none}) {
+			_ = ui.clipboard_set(ctx, b.path)
+		}
 	}
 }
 
@@ -110,18 +170,27 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	a, b := comparison_sides(app)
 	longest := max(a.duration, b.duration)
 	scale := text_scale(ctx.runtime)
+	heading := max(28, 24*scale)
+	// The keys give way first in a low window: R and the row menu do the same.
+	fixed := 24+2*(heading+4)+16*scale+4*22*scale+3*8
+	key_line := COMPARE_KEY_HEIGHT*scale+8
+	rows := 2
+	for rows > 0 && fixed+f32(rows)*key_line+2*44 > height { rows -= 1 }
 	if ui.panel(ctx, key="comparison", width=width, height=height, padding=12, gap=8, clip=true, fill=ui.rgb(BODY), label="Comparison") {
-		wave := clamp((height-24-2*28*scale-16*scale-3*22*scale-24*scale-8*7)/2, 32, 120)
-		if ui.column(ctx, key="side-a", height=wave+max(28, 24*scale)+4, gap=4) { render_side(app, ctx, a, longest, wave) }
-		if ui.column(ctx, key="side-b", height=wave+max(28, 24*scale)+4, gap=4) { render_side(app, ctx, b, longest, wave) }
+		wave := clamp((height-fixed-f32(rows)*key_line)/2, 28, 110)
+		if ui.column(ctx, key="side-a", height=wave+heading+4, gap=4) { render_side(app, ctx, a, longest, wave) }
+		if ui.column(ctx, key="side-b", height=wave+heading+4, gap=4) { render_side(app, ctx, b, longest, wave) }
 		render_side_axis(ctx, longest)
 		ms :: proc(shape: Map_Shape, value: f64) -> string { return format_ms(value) if len(shape.levels) > 0 else "–" }
 		if ui.column(ctx, key="measures", height=4*22*scale) {
-			render_measure(ctx, "", "measure-heading", "A", "B")
-			render_measure(ctx, "Attack", "measure-attack", ms(a.shape, a.shape.attack_ms), ms(b.shape, b.shape.attack_ms))
-			render_measure(ctx, "Tail", "measure-tail", ms(a.shape, a.shape.tail_ms), ms(b.shape, b.shape.tail_ms))
-			render_measure(ctx, "Length", "measure-length", format_length(a.duration), format_length(b.duration))
+			render_measure(ctx, "", "measure-heading", "A", "B", "B is")
+			render_measure(ctx, "Attack", "measure-attack", ms(a.shape, a.shape.attack_ms), ms(b.shape, b.shape.attack_ms),
+				difference_word(a.shape.attack_ms, b.shape.attack_ms, "Softer", "Sharper"))
+			render_measure(ctx, "Tail", "measure-tail", ms(a.shape, a.shape.tail_ms), ms(b.shape, b.shape.tail_ms),
+				difference_word(a.shape.tail_ms, b.shape.tail_ms, "Longer", "Shorter"))
+			render_measure(ctx, "Length", "measure-length", format_length(a.duration), format_length(b.duration), format_difference(a.duration, b.duration))
 		}
+		render_match_actions(app, ctx, width-24, scale, rows)
 	}
 }
 
@@ -132,7 +201,7 @@ render_comparison_below :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	if ui.row(ctx, key="comparison", width=width, height=height, padding=10, gap=12, clip=true, label="Comparison") {
 		wave := height-20-max(28, 24*text_scale(ctx.runtime))-4
 		if ui.column(ctx, key="side-a", height=height-20, grow=1, gap=4) { render_side(app, ctx, a, longest, wave) }
-		if ui.column(ctx, key="side-b", height=height-20, grow=1, gap=4) { render_side(app, ctx, b, longest, wave) }
+		if ui.column(ctx, key="side-b", height=height-20, grow=1, gap=4) { render_side(app, ctx, b, longest, wave, usable=true) }
 	}
 }
 

@@ -72,8 +72,9 @@ pub struct SimilarSearch {
     pub(crate) showing: bool,
     pub(crate) ticket: u64,
     cancelled: Arc<AtomicBool>,
-    /// The same search again over a refreshed index, so the selection stays.
-    refreshing: bool,
+    /// The same reference again, matched by another part or over a refreshed
+    /// index, so the selection stays.
+    keep_selected: bool,
     /// Select this sound when the results arrive, if it is among them.
     pub(crate) reselect: Option<PathBuf>,
     /// Every reference on the way here and, after going back, the ones ahead.
@@ -118,8 +119,8 @@ impl SimilarSearch {
     }
 
     /// Keep the selected sound selected in the results that replace these.
-    pub(crate) fn refreshing(&mut self) {
-        self.refreshing = true;
+    pub(crate) fn keep_selected(&mut self) {
+        self.keep_selected = true;
     }
 
     /// Leave the previous results up while this search runs.
@@ -143,7 +144,7 @@ impl SimilarSearch {
             self.reference_seconds = seconds;
             self.reference_shape = found.shape;
         }
-        let selected = self.selected.take().filter(|_| self.refreshing);
+        let selected = self.selected.take().filter(|_| self.keep_selected);
         let selected = selected.and_then(|i| Some(self.entries.get(i)?.path.clone()));
         let selected = selected.or(self.reselect.take());
         self.showing = found.result.is_ok();
@@ -151,8 +152,10 @@ impl SimilarSearch {
             Ok(sounds) => {
                 self.entries = sounds.iter().map(|s| s.entry.clone()).collect();
                 self.sounds = sounds;
-                self.selected =
-                    selected.and_then(|path| self.entries.iter().position(|e| e.path == path));
+                // With nothing chosen before, the closest match is, unheard.
+                self.selected = selected
+                    .and_then(|path| self.entries.iter().position(|e| e.path == path))
+                    .or((!self.entries.is_empty()).then_some(0));
                 self.status = SimilarStatus::Ready;
             }
             Err(status) => {
@@ -261,6 +264,11 @@ pub(crate) struct Freshness {
 impl Freshness {
     pub fn stale_files(&self, root: &Path) -> usize {
         self.counts.get(root).copied().unwrap_or(0)
+    }
+
+    /// Whether the library has a search index, as far as anyone has looked.
+    pub fn indexed(&self, root: &Path) -> bool {
+        self.counts.contains_key(root)
     }
 
     pub fn busy(&self) -> bool {
@@ -392,7 +400,7 @@ impl SoundWorker {
             showing: false,
             ticket: self.last_ticket,
             cancelled,
-            refreshing: false,
+            keep_selected: false,
             reselect: None,
             trail: Vec::new(),
             at: 0,

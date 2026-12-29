@@ -16,7 +16,7 @@ use lru::LruCache;
 
 use crate::worker::{WakeCallback, Workers};
 
-pub const BUCKETS: usize = 48;
+pub const BUCKETS: usize = 160;
 /// Longer files get a length and no waveform.
 pub const MAX_SECONDS: f64 = 30.0;
 const CAPACITY: usize = 4096;
@@ -228,9 +228,13 @@ mod tests {
             assert!((found.seconds.unwrap() - 0.6).abs() < 1e-9);
             let levels = found.levels.unwrap();
             // A bucket on a boundary may take either side.
-            assert!(levels[..15].iter().all(|&v| v == 127), "{levels:?}");
-            assert!(levels[17..31].iter().all(|&v| v == 0), "{levels:?}");
-            assert!(levels[33..].iter().all(|&v| v == 64), "{levels:?}");
+            let (one, two) = (BUCKETS / 3, 2 * BUCKETS / 3);
+            assert!(levels[..one - 1].iter().all(|&v| v == 127), "{levels:?}");
+            assert!(
+                levels[one + 1..two - 1].iter().all(|&v| v == 0),
+                "{levels:?}"
+            );
+            assert!(levels[two + 1..].iter().all(|&v| v == 64), "{levels:?}");
         });
     }
 

@@ -22,6 +22,8 @@ ON_PLAY :: u32(0x160803) // ink on that
 WAVE    :: u32(0x9FFFC0) // recorded sound
 REF     :: INK           // reference A
 CAND    :: PLAY          // candidate B
+CHOSEN  :: u32(0x2E1E16) // the chosen row, a warm shade of the list
+HOVER   :: u32(0x8A8E92) // what the pointer is on, elsewhere
 FOCUS   :: u32(0xFFFFFF)
 DANGER  :: u32(0xFF8F7F)
 
@@ -29,7 +31,7 @@ DANGER  :: u32(0xFF8F7F)
 // a color that differs from it.
 CLEAR :: alicorn.Color{1, 1, 1, 0}
 
-ROW_HEIGHT        :: 30
+ROW_HEIGHT        :: 34 // comfortable; see row_height
 FOLDER_ROW_HEIGHT :: 28
 TAB_BAR_HEIGHT :: 36
 TITLE_HEIGHT      :: 40
@@ -48,13 +50,15 @@ SIZE_LABEL    :: 11
 SIZE_FOLDER   :: 13.5
 SIZE_TIME     :: 17 // the figures in the time window
 
-Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline }
+Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline, Loop, Similar }
 Glyph_Ink :: enum { Ink, Off, On_Play, Play }
 GLYPH_SIZE :: 14
 
 punks_styles_ensure :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	if app.theme != 0 { return }
 	app.theme = alicorn.style_theme_register(rt, punks_theme())
+	app.row_theme = alicorn.style_theme_register(rt, row_theme())
+	app.list_theme = alicorn.style_theme_register(rt, list_theme())
 	for glyph in Glyph {
 		for color, ink in ([Glyph_Ink]u32{.Ink=INK, .Off=INK_OFF, .On_Play=ON_PLAY, .Play=PLAY}) {
 			app.glyphs[glyph][ink] = glyph_image(rt, glyph, color)
@@ -123,6 +127,24 @@ punks_theme :: proc() -> alicorn.Style_Theme {
 	return theme
 }
 
+// row_theme is for the rows of the results. A chosen row is a warm shade with a
+// bright name and an orange edge, so that solid orange is left for what plays,
+// the open tab and the main action, and a waveform keeps its color.
+row_theme :: proc() -> alicorn.Style_Theme {
+	theme := punks_theme()
+	theme.colors[int(alicorn.Style_Color_Role.Accent)] = ui.rgb(CHOSEN)
+	theme.colors[int(alicorn.Style_Color_Role.Accent_Text)] = ui.rgb(FOCUS)
+	return theme
+}
+
+// list_theme leaves out the ring of the list itself. Its rows cover all of it but
+// what shows between them as they move; the rule under the headings says it.
+list_theme :: proc() -> alicorn.Style_Theme {
+	theme := punks_theme()
+	theme.colors[int(alicorn.Style_Color_Role.Focus)] = ui.rgb(PAPER)
+	return theme
+}
+
 // Alicorn has no transport icons, so Punks draws its own set, all from one
 // grid: rasterized at twice their size and smoothed by sampling.
 glyph_image :: proc(rt: ^alicorn.Runtime, glyph: Glyph, hex: u32) -> alicorn.Image_Handle {
@@ -156,6 +178,19 @@ glyph_image :: proc(rt: ^alicorn.Runtime, glyph: Glyph, hex: u32) -> alicorn.Ima
 			reach := (tip.x*edge.y-tip.y*edge.x)/(at.x*edge.y-at.y*edge.x)
 			if glyph == .Star { return distance <= reach }
 			return distance <= reach && distance >= reach*0.70
+		case .Loop:
+			// A round trip: a ring open at the upper right, with a head there.
+			dx, dy := x-0.48, y-0.54
+			distance := math.sqrt(dx*dx+dy*dy)
+			open := dx > 0 && dy < 0 && dx > -dy*0.25
+			if distance >= 0.29 && distance <= 0.42 && !open { return true }
+			return x >= 0.52 && x <= 0.86 && abs(y-0.185) <= 0.19*(0.86-x)/0.34
+		case .Similar:
+			// Two waveforms alike, one behind the other.
+			for bar in ([5][2]f32{{0.12, 0.16}, {0.31, 0.42}, {0.50, 0.30}, {0.69, 0.42}, {0.88, 0.16}}) {
+				if abs(x-bar[0]) <= 0.055 && abs(y-0.5) <= bar[1] { return true }
+			}
+			return false
 		case .Up: return (y >= 0.10 && y <= 0.52 && abs(x-0.5) <= y-0.10) || (abs(x-0.5) <= 0.10 && y >= 0.50 && y <= 0.90)
 		}
 		return false

@@ -83,7 +83,9 @@ playback_command :: proc(app: ^App) -> Command {
 	case "playing": return {op="pause"}
 	case "paused": return {op="resume"}
 	}
-	if !row_playable(app) && len(app.state.waveform_file) > 0 {
+	// The closest match is chosen before it is heard, with A still in the deck.
+	unheard := app.state.similar.listed && deck_signal(app) == .Reference && settings_now(app).preview_on_click
+	if (!row_playable(app) || unheard) && len(app.state.waveform_file) > 0 {
 		return {op="play_file", path=app.state.waveform_file}
 	}
 	return {op="play"}
@@ -187,25 +189,37 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	render_time_axis(app, ctx, layout)
 }
 
-// The times at the waveform's ends and middle, under it.
+// format_axis_time is for a place along a sound of that length. Drum sounds are
+// told apart by milliseconds.
+format_axis_time :: proc(seconds, length: f64) -> string {
+	if length < 2 { return fmt.tprintf("%.0f ms", max(0, seconds)*1000) }
+	return format_audio_time(seconds)
+}
+
+// The times at the waveform's ends, under it, and the zoom if there is one.
 render_time_axis :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	start, duration := waveform_visible_interval(app)
-	if !waveform_ready(app) { start, duration = 0, 0 }
+	ready := waveform_ready(app)
 	mark :: proc(ctx: ^ui.UI, key, value: string, width: f32) {
 		_ = ui.text(ctx, value, key=key, size=SIZE_LABEL, font=.Monospace, style=ui.layout_style(width=width),
 			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
 	}
-	width := 52*layout.text_scale
+	from, zoomed, to := "", "", ""
+	if ready {
+		length := app.waveform.duration
+		from, to = format_axis_time(start, length), format_axis_time(start+duration, length)
+		if zoom := waveform_zoom_level(&app.waveform_view); zoom > 1.001 { zoomed = fmt.tprintf("%.1fx", f64(zoom)) }
+	}
+	scale := layout.text_scale
 	if ui.row(ctx, key="waveform-axis", height=layout.axis, gap=8, align=.Center, clip=true) {
-		mark(ctx, "waveform-start-time", format_audio_time(start), width)
+		mark(ctx, "waveform-start-time", from, 60*scale)
 		if ui.row(ctx, key="waveform-axis-middle", grow=1, height=layout.axis, justify=.Center, clip=true) {
-			middle := format_audio_time(start+duration/2)
-			if zoom := waveform_zoom_level(&app.waveform_view); zoom > 1.001 {
-				middle = fmt.tprintf("%s  %.1fx", middle, f64(zoom))
-			}
-			mark(ctx, "waveform-middle-time", middle, 100*layout.text_scale)
+			mark(ctx, "waveform-middle-time", zoomed, 60*scale)
 		}
-		mark(ctx, "waveform-end-time", format_audio_time(start+duration), width)
+		if ui.row(ctx, key="waveform-axis-end", width=60*scale, height=layout.axis, justify=.End, clip=true) {
+			_ = ui.text(ctx, to, key="waveform-end-time", size=SIZE_LABEL, font=.Monospace,
+				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+		}
 		if ui.panel(ctx, key="waveform-axis-inset", width=WAVEFORM_ZOOM_WIDTH, height=1, fill=CLEAR) {}
 	}
 }
@@ -275,6 +289,11 @@ waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Even
 		waveform_seek(app, fraction)
 		if event.kind == .Down && event.click_count == 2 { toggle_playback(app) }
 	}
+}
+
+punks_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) {
+	if map_scroll(app, window, event) { return }
+	waveform_scroll(app, window, event)
 }
 
 waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) {

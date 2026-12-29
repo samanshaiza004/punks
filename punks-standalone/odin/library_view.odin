@@ -14,10 +14,6 @@ path_basename :: proc(value: string) -> string {
 	return value[start:]
 }
 
-counted :: proc(count: int, thing: string) -> string {
-	return fmt.tprintf("%d %s%s", count, thing, "" if count == 1 else "s")
-}
-
 render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	// A scoped UI helper must enclose its children in its positive if block.
 	// Filling panes use height=-1; the helper default is content-sized.
@@ -25,6 +21,8 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		fill=alicorn.style_color(ctx, .Window_Background)) {
 		render_title_row(app, rt, ctx)
 		rule(ctx, "title-rule", RULE, 2)
+		render_toolbar(app, ctx)
+		rule(ctx, "toolbar-rule")
 		app.folder_node = 0
 		if app.viewport_width < SIDEBAR_MIN_WINDOW {
 			// The results list folders too, so nothing is lost with the sidebar.
@@ -71,12 +69,6 @@ render_main :: proc(app: ^App, ctx: ^ui.UI) {
 	w := app.workspace
 	exploring := app.state.similar.listed && w.map_fits
 	if ui.column(ctx, height=-1, grow=1, clip=true, label="audio-browser-main") {
-		if app.state.similar.listed {
-			render_similar_toolbar(app, ctx)
-		} else {
-			render_location_toolbar(app, ctx)
-		}
-		rule(ctx, "toolbar-rule")
 		render_filters(app, ctx)
 		render_similar_strip(app, ctx)
 		if ui.row(ctx, key="workspace-panes", height=-1, grow=1, clip=true, label="workspace-panes") {
@@ -90,44 +82,42 @@ render_main :: proc(app: ^App, ctx: ^ui.UI) {
 
 title_height :: proc(rt: ^alicorn.Runtime) -> f32 { return max(TITLE_HEIGHT, 34*text_scale(rt)) }
 
-status_height :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 {
-	scale := text_scale(rt)
-	height := max(STATUS_HEIGHT, 20*scale)
-	if !app.state.indexing.active && app.state.indexing.stale_files > 0 { height = max(height, 28*scale) }
-	return height
-}
+status_height :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 { return max(STATUS_HEIGHT, 26*text_scale(rt)) }
 
+// The status line says what the library is like and what is being done, and
+// offers the one thing there is to do about it. The toolbar has the count.
 render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
-	message := counted(app.state.total, "item")
-	if summary := index_summary(app); similar_open(app) && len(summary) > 0 { message = summary }
-	if app.state.indexing.active {
-		message = fmt.tprintf("Indexing sounds in %s: %d / %d", folder_label(app.state.indexing.library),
-			app.state.indexing.done, app.state.indexing.total)
-	}
-	if !app.state.ready { message = "Starting backend…" }
-	if app.state.searching { message = "Searching audio…" }
+	library := library_status(app)
+	message, offer := library.text, library.offer
+	busy := ""
+	if !app.state.ready { busy = "Starting backend…" }
+	if app.state.searching { busy = "Searching audio…" }
 	if app.state.filter.total > 0 {
-		message = fmt.tprintf("Reading lengths: %d / %d", app.state.filter.done, app.state.filter.total)
+		busy = fmt.tprintf("Reading lengths: %d / %d", app.state.filter.done, app.state.filter.total)
 	}
-	if app.state.similar.status == "searching" { message = "Searching by sound…" }
+	if app.state.similar.status == "searching" { busy = "Searching by sound…" }
 	if app.state.scanning && app.state.scan_total > 0 {
-		message = fmt.tprintf("Indexing %d / %d", app.state.scan_done, app.state.scan_total)
+		busy = fmt.tprintf("Reading the folder: %s of %s", grouped(app.state.scan_done), grouped(app.state.scan_total))
 	}
 	view := app_audition_view(app)
-	if len(view.message) > 0 { message = view.message }
-	stale := 0 if app.state.indexing.active else app.state.indexing.stale_files
+	if len(view.message) > 0 { busy = view.message }
+	if len(busy) > 0 { message, offer = busy, "" }
+	// The strip offers it already, in the middle of the window.
+	if app.state.similar.status == "not_indexed" { offer = "" }
 	scale := text_scale(ctx.runtime)
 	height := status_height(app, ctx.runtime)
-	if ui.row(ctx, key="status-row", height=height, gap=12, align=.Center, clip=true) {
+	if ui.row(ctx, key="status-row", height=height, gap=10, align=.Center, clip=true) {
 		_ = ui.text(ctx, "", key="status-inset", style=ui.layout_style(width=0))
-		_ = ui.text(ctx, message, size=SIZE_META, key="application-status", style=ui.layout_style(grow=1),
+		_ = ui.text(ctx, message, size=SIZE_META, key="application-status",
 			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
-		if stale > 0 {
-			label := fmt.tprintf("Update index (%d)", stale)
-			if key_button(app, ctx, label, "update-index", 148*scale, height-2, {label=label}) {
+		if len(offer) > 0 {
+			updates := app.state.indexing.indexed
+			width := 62*scale if updates else min(text_width(ctx.runtime, offer, SIZE_CONTROL*scale, 600)+16, f32(app.viewport_width)-24)
+			if key_button(app, ctx, "Update index" if updates else offer, "update-index", width, height-2, {label=offer, quiet=!updates, tip=INDEX_TIP}) {
 				send(app, Command{op="index_sounds"})
 			}
 		}
+		_ = ui.text(ctx, "", key="status-space", style=ui.layout_style(width=0, grow=1))
 		// Not an error: browsing and search work without a device.
 		if len(view.notice) > 0 {
 			_ = ui.box(ctx, key="audio-notice-lamp", size=8, radius=4, fill=CLEAR, stroke=ui.border(2, ui.rgb(DANGER)))

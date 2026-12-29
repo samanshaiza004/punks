@@ -16,18 +16,35 @@ COMMAND_PLAY_ROW :: alicorn.Action_ID(0x504B0002)
 COMMAND_FAVORITE :: alicorn.Action_ID(0x504B0003)
 COMMAND_BACK :: alicorn.Action_ID(0x504B0004)
 COMMAND_FORWARD :: alicorn.Action_ID(0x504B0005)
+COMMAND_PLAY_REFERENCE :: alicorn.Action_ID(0x504B0006)
+COMMAND_PLAY_MATCH :: alicorn.Action_ID(0x504B0007)
+COMMAND_USE_MATCH :: alicorn.Action_ID(0x504B0008)
+COMMAND_SETTINGS :: alicorn.Action_ID(0x504B0009)
+COMMAND_SEARCH :: alicorn.Action_ID(0x504B000A)
+COMMAND_REVEAL :: alicorn.Action_ID(0x504B000B)
+COMMAND_COPY_PATH :: alicorn.Action_ID(0x504B000C)
 
 similar_strokes := [][]alicorn.Binding_Key{{{key=.S}}}
 favorite_strokes := [][]alicorn.Binding_Key{{{key=.F}}}
 back_strokes := [][]alicorn.Binding_Key{{{key=.Left, modifiers={.Alt}}}}
 forward_strokes := [][]alicorn.Binding_Key{{{key=.Right, modifiers={.Alt}}}}
+reference_strokes := [][]alicorn.Binding_Key{{{key=.A}}}
+match_strokes := [][]alicorn.Binding_Key{{{key=.B}}}
+use_strokes := [][]alicorn.Binding_Key{{{key=.R}}}
+settings_strokes := [][]alicorn.Binding_Key{{{key=.Comma, modifiers={.Primary}}}}
+search_strokes := [][]alicorn.Binding_Key{{{key=.F, modifiers={.Primary}}}}
 
 bindings_init :: proc(app: ^App) {
 	app.bindings = {
 		{command=COMMAND_FIND_SIMILAR, strokes=similar_strokes, scope="Global", description="Find similar sounds"},
 		{command=COMMAND_FAVORITE, strokes=favorite_strokes, scope="Global", description="Add to or remove from favorites"},
+		{command=COMMAND_PLAY_REFERENCE, strokes=reference_strokes, scope="Global", description="Listen to A"},
+		{command=COMMAND_PLAY_MATCH, strokes=match_strokes, scope="Global", description="Listen to B"},
+		{command=COMMAND_USE_MATCH, strokes=use_strokes, scope="Global", description="Use B as the reference"},
 		{command=COMMAND_BACK, strokes=back_strokes, scope="Global", description="Back"},
 		{command=COMMAND_FORWARD, strokes=forward_strokes, scope="Global", description="Forward"},
+		{command=COMMAND_SETTINGS, strokes=settings_strokes, scope="Global", preempt_text=true, description="Settings"},
+		{command=COMMAND_SEARCH, strokes=search_strokes, scope="Global", description="Search names"},
 	}
 }
 
@@ -36,8 +53,11 @@ bindings_init :: proc(app: ^App) {
 // describing makes a change of focus describe again, which keeps this current.
 bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	preempt := app.search_node == 0 || alicorn.focused_node(rt) != app.search_node
-	app.bindings[0].preempt_text, app.bindings[1].preempt_text = preempt, preempt
+	for &binding in app.bindings[:LETTER_BINDINGS] { binding.preempt_text = preempt }
 }
+
+// The first bindings are bare letters.
+LETTER_BINDINGS :: 5
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
 
@@ -49,6 +69,45 @@ audition_path :: proc(app: ^App) -> string {
 	return ""
 }
 
+// exploring_wanted is whether similar sounds are what the person last asked for.
+// The backend may not have answered yet, and a second press in that time must
+// turn the first one back rather than repeat it.
+exploring_wanted :: proc(app: ^App) -> bool {
+	if app.explore_request > app.state.last_request_id { return app.explore_wanted }
+	return similar_open(app)
+}
+
+@(private="file")
+explore_send :: proc(app: ^App, command: Command, wanted: bool) {
+	app.next_diagnostic_request_id += 1
+	c := command
+	c.request_id = app.next_diagnostic_request_id
+	app.explore_wanted, app.explore_request = wanted, c.request_id
+	send(app, c)
+}
+
+close_similar :: proc(app: ^App) { explore_send(app, Command{op="close_similar"}, false) }
+
+// toggle_similar goes to the sounds like this one, or back from them.
+toggle_similar :: proc(app: ^App) {
+	if exploring_wanted(app) {
+		close_similar(app)
+	} else if can_find_similar(app) {
+		// The selected row is what the person is looking at; the deck may still
+		// be loading it.
+		path := app.state.selected.path
+		if len(path) == 0 || app.state.selected.directory { path = audition_path(app) }
+		find_similar(app, path)
+	}
+}
+
+// use_match searches on from the chosen match. Back returns to this reference.
+use_match :: proc(app: ^App) {
+	b := app.state.selected
+	if !app.state.similar.listed || len(b.path) == 0 || b.path == app.state.similar.reference { return }
+	find_similar(app, b.path)
+}
+
 can_find_similar :: proc(app: ^App) -> bool {
 	return len(app.state.directory) > 0 && len(audition_path(app)) > 0
 }
@@ -56,28 +115,28 @@ can_find_similar :: proc(app: ^App) -> bool {
 find_similar :: proc(app: ^App, path: string) {
 	if len(path) == 0 { return }
 	part := app.state.similar.part if similar_open(app) else "all"
-	send(app, Command{op="find_similar", path=path, part=part})
+	explore_send(app, Command{op="find_similar", path=path, part=part}, true)
 }
 
-// go_through_history moves through the references of a search by sound, or
-// through folders where there is no such search.
+// go_through_history moves through the references of a search by sound, and
+// from the first of them back to the library; or through folders where there is
+// no such search.
 go_through_history :: proc(app: ^App, forward: bool) {
 	if app.state.similar.listed {
-		send(app, Command{op="similar_forward" if forward else "similar_back"})
+		if !forward && !app.state.similar.can_go_back {
+			close_similar(app)
+		} else {
+			send(app, Command{op="similar_forward" if forward else "similar_back"})
+		}
 	} else {
 		send(app, Command{op="forward" if forward else "back"})
 	}
 }
 
-on_command :: proc(app: ^App, _window: ui.Application_Context, command: alicorn.Action_ID) {
+on_command :: proc(app: ^App, window: ui.Application_Context, command: alicorn.Action_ID) {
 	switch command {
 	case COMMAND_FIND_SIMILAR:
-		if !can_find_similar(app) { return }
-		// The selected row is what the person is looking at; the deck may still
-		// be loading it.
-		path := app.state.selected.path
-		if len(path) == 0 || app.state.selected.directory { path = audition_path(app) }
-		find_similar(app, path)
+		toggle_similar(app)
 	case COMMAND_FAVORITE:
 		selected := app.state.selected
 		if len(selected.path) > 0 && !selected.directory {
@@ -85,6 +144,15 @@ on_command :: proc(app: ^App, _window: ui.Application_Context, command: alicorn.
 		}
 	case COMMAND_BACK: go_through_history(app, false)
 	case COMMAND_FORWARD: go_through_history(app, true)
+	case COMMAND_PLAY_REFERENCE:
+		if app.state.similar.listed { send(app, Command{op="play_file", path=app.state.similar.reference}) }
+	case COMMAND_PLAY_MATCH:
+		if app.state.similar.listed && len(app.state.selected.path) > 0 { send(app, Command{op="play_file", path=app.state.selected.path}) }
+	case COMMAND_USE_MATCH: use_match(app)
+	case COMMAND_SETTINGS:
+		settings_toggle(app, ui.runtime_of(window), from_keyboard=true)
+		ui.invalidate(window, "the settings opened or closed")
+	case COMMAND_SEARCH: _ = alicorn.focus(ui.runtime_of(window), app.search_node)
 	}
 }
 
@@ -100,9 +168,14 @@ open_row_menu :: proc(app: ^App, window: ui.Application_Context, node: alicorn.N
 
 render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 	if menu, open := ui.context_menu_begin(ctx, "sound-row-menu"); open {
-		ui.context_menu_item(ctx, COMMAND_FIND_SIMILAR, "Find similar")
+		exploring := app.state.similar.listed
+		ui.context_menu_item(ctx, COMMAND_FIND_SIMILAR, "Use as reference" if exploring else "Find similar")
 		ui.context_menu_item(ctx, COMMAND_PLAY_ROW, "Play")
 		ui.context_menu_item(ctx, COMMAND_FAVORITE, "Remove from favorites" if app.menu_favorite else "Add to favorites")
+		if exploring || app.state.favorites_listed || len(app.state.query) > 0 {
+			ui.context_menu_item(ctx, COMMAND_REVEAL, "Show in its folder")
+		}
+		ui.context_menu_item(ctx, COMMAND_COPY_PATH, "Copy path")
 		switch ui.context_menu_end(ctx, menu) {
 		case COMMAND_FIND_SIMILAR:
 			find_similar(app, app.menu_path)
@@ -110,8 +183,19 @@ render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 			send(app, Command{op="play_file", path=app.menu_path})
 		case COMMAND_FAVORITE:
 			send(app, Command{op="favorite", path=app.menu_path, after=!app.menu_favorite})
+		case COMMAND_REVEAL:
+			reveal(app, app.menu_path)
+		case COMMAND_COPY_PATH:
+			_ = ui.clipboard_set(ctx, app.menu_path)
 		}
 	}
+}
+
+// reveal opens the folder a sound is in, with its row in view.
+reveal :: proc(app: ^App, path: string) {
+	if len(path) == 0 { return }
+	send(app, Command{op="reveal", path=path})
+	app.keyboard_selection = true
 }
 
 folder_label :: proc(path: string) -> string {
@@ -137,59 +221,6 @@ similar_message :: proc(app: ^App) -> string {
 		return "Not indexed yet. Covers sounds up to 4 seconds."
 	}
 	return ""
-}
-
-// render_similar_toolbar takes the place of the location while similar sounds
-// are listed: the way back, the way here, and what is being matched.
-render_similar_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
-	scale := text_scale(ctx.runtime)
-	height := max(32, 30*scale)
-	if !toolbar_stacked(app, scale) {
-		if ui.row(ctx, key="similar-toolbar", height=height+16, gap=8, align=.Center, clip=true, label="similar-toolbar") {
-			toolbar_inset(ctx, "similar-toolbar-start")
-			similar_way(app, ctx, height)
-			if f32(app.viewport_width) >= 760*scale { _ = panel_label(ctx, "MATCH", "similar-match-label") }
-			similar_choices(app, ctx, scale)
-			toolbar_inset(ctx, "similar-toolbar-end")
-		}
-		return
-	}
-	if ui.column(ctx, key="similar-toolbar", height=2*height+14, gap=2, justify=.Center, clip=true, label="similar-toolbar") {
-		if ui.row(ctx, key="similar-toolbar-way", height=height, gap=8, align=.Center, clip=true) {
-			toolbar_inset(ctx, "similar-toolbar-start")
-			similar_way(app, ctx, height)
-		}
-		if ui.row(ctx, key="similar-toolbar-match", height=height+4, gap=8, align=.Center, clip=true) {
-			toolbar_inset(ctx, "similar-match-start")
-			similar_choices(app, ctx, scale)
-		}
-	}
-}
-
-similar_way :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
-	scale := text_scale(ctx.runtime)
-	place := "library"
-	if count := len(app.state.breadcrumbs); count > 0 { place = app.state.breadcrumbs[count-1] }
-	if app.state.favorites_listed { place = "Favorites" }
-	label := fmt.tprintf("Back to %s", place)
-	if key_button(app, ctx, label, "similar-close", clamp(crumb_width(label, 1)+34, 100, 220)*scale, height,
-		{glyph=.Back, label=label, tip="Back to where you were (Esc)"}) {
-		send(app, Command{op="close_similar"})
-	}
-	if key_button(app, ctx, "Previous reference", "similar-back", 30, height,
-		{glyph=.Back, quiet=true, disabled=!app.state.similar.can_go_back, tip="Previous reference (Alt+Left)"}) {
-		send(app, Command{op="similar_back"})
-	}
-	if key_button(app, ctx, "Next reference", "similar-forward", 30, height,
-		{glyph=.Forward, quiet=true, disabled=!app.state.similar.can_go_forward, tip="Next reference (Alt+Right)"}) {
-		send(app, Command{op="similar_forward"})
-	}
-	message := similar_message(app)
-	if len(message) == 0 {
-		message = fmt.tprintf("%d match%s in %s", app.state.total, "" if app.state.total == 1 else "es", folder_label(app.state.similar.library))
-	}
-	_ = ui.text(ctx, message, key="similar-message", size=SIZE_CONTROL, color=ui.rgb(INK_2),
-		style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
 }
 
 // The strip speaks for a search that has no results to show yet, or for the
@@ -218,9 +249,9 @@ render_similar_strip :: proc(app: ^App, ctx: ^ui.UI) {
 				if !compact { similar_choices(app, ctx, scale) }
 				if ui.icon_button(ctx, "Close similar sounds", .Close, key="similar-strip-close",
 					style=ui.layout_style(width=32, height=32)) {
-					send(app, Command{op="close_similar"})
+					close_similar(app)
 				}
-				_ = alicorn.tooltip(ctx, "Back to the previous list (Esc)")
+				_ = alicorn.tooltip(ctx, "Back to the library (Esc)")
 			}
 		}
 		if second {

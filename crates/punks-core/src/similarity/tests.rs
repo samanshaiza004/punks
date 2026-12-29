@@ -374,6 +374,7 @@ fn a_browser_indexes_searches_and_returns_to_the_folder() {
     assert_eq!(b.similar_rows().unwrap()[0].folder, "low");
     assert!(b.similar().unwrap().reference_peaks.is_some());
 
+    assert_eq!(b.selected_row(), Some(0), "the closest is chosen");
     b.select_row(1);
     assert_eq!(b.selected_row(), Some(1));
     b.find_similar(&reference, MatchPart::Attack);
@@ -383,7 +384,12 @@ fn a_browser_indexes_searches_and_returns_to_the_folder() {
         "results stay up while the next search runs"
     );
     until(&mut b, searched);
-    assert_eq!(b.selected_row(), None, "indexes may name other sounds now");
+    let chosen = b.selected_row().unwrap();
+    assert_eq!(
+        listed(&b)[chosen],
+        found[1],
+        "another part keeps the choice"
+    );
 
     b.close_similar();
     assert_eq!(listed(&b), before);

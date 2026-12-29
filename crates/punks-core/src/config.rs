@@ -91,6 +91,48 @@ impl Default for Keybinds {
     }
 }
 
+/// How much room each row of a listing takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+/// What the person chose in the settings drawer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Open the tabs of the last session at startup.
+    pub restore_session: bool,
+    pub density: Density,
+    /// Reduce motion even when the system does not ask for it.
+    pub reduce_motion: bool,
+    /// Play a sound when it is clicked, or reached with the arrow keys.
+    pub preview_on_click: bool,
+    pub preview_on_keys: bool,
+    pub loop_preview: bool,
+    pub show_waveforms: bool,
+    pub show_size: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            restore_session: true,
+            density: Density::default(),
+            reduce_motion: false,
+            preview_on_click: true,
+            preview_on_keys: true,
+            loop_preview: false,
+            show_waveforms: true,
+            show_size: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PunksConfig {
     #[serde(default)]
@@ -116,6 +158,8 @@ pub struct PunksConfig {
     /// Marked sounds, newest first.
     #[serde(default)]
     pub favorites: Vec<PathBuf>,
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 impl Default for PunksConfig {
@@ -128,6 +172,7 @@ impl Default for PunksConfig {
             active_tab: 0,
             inspector_visible: default_true(),
             favorites: Vec::new(),
+            settings: Settings::default(),
         }
     }
 }

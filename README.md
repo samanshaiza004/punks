@@ -25,8 +25,8 @@ and Stop resets the position. Zoom the waveform with its controls or Ctrl+wheel,
 and pan with the wheel. Drop an audio file from your file
 manager onto the window to audition it without changing the active browsing
 folder. Drag an audio result out to another application to copy its file there
-(currently supported by the Windows native host). Library tagging controls and
-settings remain future work.
+(currently supported by the Windows native host). The gear, or Ctrl+comma, opens the
+settings, which also list the shortcuts. Library tagging controls remain future work.
 
 ## Build
 
@@ -101,9 +101,10 @@ In the application, select a sound and press S, choose Find similar in the deck 
 in the sound's right-click menu, or drop a file from outside onto the window. The
 closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
-sound you searched with (A) stays beside the chosen match (B). Find similar on a
-match searches again from there, and Back returns. Overall, Attack and Tail choose
-what has to match. Escape returns to the previous list as you left it.
+sound you searched with (A) stays beside the chosen match (B); the A and B keys play
+them. Use B as reference (R) searches again from there, and Back returns. Overall,
+Attack and Tail choose what has to match. S again, or Escape, returns to the previous
+list as you left it.
 
 A folder has to be indexed once before it can be searched, which the application
 offers when it is needed. This creates a `.punks` folder there and does not change

@@ -35,7 +35,7 @@ rejected.
 | `open` | `path` | Open a directory. |
 | `up` | — | Navigate to the parent directory. |
 | `breadcrumb` | `index` | Navigate to a visible ancestor in the active tab's breadcrumb history. |
-| `select` | `id`, `index`, `listing_revision`, `audition` | Select an entry and optionally preview it. |
+| `select` | `id`, `index`, `listing_revision`, `audition`, optional `seconds` | Select an entry and optionally preview it, from `seconds` on. |
 | `enter` | `id`, `index`, `listing_revision`, `audition` | Enter a result row directory, or select a file. |
 | `enter_folder` | `id`, `index`, `listing_revision` | Enter a direct child folder from the navigation sidebar, including during search. |
 | `step` | `delta`, `audition` | Move selection by one or more rows. |
@@ -57,6 +57,8 @@ rejected.
 | `show_favorites` / `close_favorites` | — | List the favorites in place of the folder, or return to it. |
 | `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
 | `close_similar` | — | Return to the listing the search covered. |
+| `reveal` | `path` | Open the folder of a file with the file selected. |
+| `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `show_waveforms`, `show_size`. The state publishes them as `settings`. |
 | `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
 Every command may include `tab_id`. Commands targeting the active browsing view
@@ -115,7 +117,8 @@ listed sound whose shape is known, closest first, under the `listing_revision` i
 belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
-last finished one in `report`, including what it left out. `indexing.stale_files`
+last finished one in `report`, including what it left out. `indexed` is whether the
+current library has an index. `indexing.stale_files`
 counts the files of the current library that are new, changed or removed since it
 was indexed, and is 0 without an index. It is looked up in the background after
 `open`, a library scan and an indexing run, and after `find_similar` if the last
@@ -130,7 +133,7 @@ sounds also carry their `folder` within the library and `active_ms`, the length 
 the sounding part.
 
 Rows of the entry window that are files may carry `seconds`, the length of the
-whole file, and `thumbnail`, 96 hex digits: the peak amplitude of 48 equal
+whole file, and `thumbnail`, 320 hex digits: the peak amplitude of 160 equal
 stretches of the whole file, two digits each, `ff` being full scale. `thumbnail`
 is absent while it is being computed and empty when there is none to draw: the
 file is longer than 30 seconds (`seconds` still given) or cannot be read (no

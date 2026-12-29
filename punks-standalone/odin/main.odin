@@ -24,7 +24,7 @@ App :: struct {
 	worker: ^thread.Thread,
 	waker: ui.Application_Waker,
 	search: ui.Text_Buffer,
-	theme: alicorn.Style_Theme_ID,
+	theme, row_theme, list_theme: alicorn.Style_Theme_ID,
 	glyphs: [Glyph][Glyph_Ink]alicorn.Image_Handle,
 	title_bar_lit: bool,
 	viewport_width: int,
@@ -54,8 +54,25 @@ App :: struct {
 	search_due_ns: u64,
 	menu_path: string,
 	menu_favorite: bool,
-	bindings: [4]alicorn.Command_Binding,
+	bindings: [9]alicorn.Command_Binding,
+	// Where the library was when similar sounds covered it: its tab, how far it
+	// was scrolled, and the row that had the keyboard.
+	browse_tab: u64,
 	browse_offset: f32,
+	browse_row: string,
+	browse_return: bool, // give that row the keyboard once it is there again
+	list_restore: alicorn.Scroll_Restore_Request,
+	// What the last press of Find similar asked for, until the backend answers.
+	explore_wanted: bool,
+	explore_request: u64,
+	map_view: Map_View,
+	// The place on a row's waveform under the pointer, or pressed.
+	shape_hover, shape_press: Shape_Spot,
+	settings_open, settings_focus, motion_reduced: bool,
+	settings_left: f32,
+	settings_scrim: alicorn.Node_ID,
+	settings_sent: Settings,
+	settings_request: u64,
 	filters_open: bool,
 	window: Entry_Window,
 	folders: Folder_Window,
@@ -618,32 +635,47 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 }
 
 wake :: proc(app: ^App, window: ui.Application_Context) {
-	listing, listed := app.state.listing_revision, app.state.similar.listed
+	listing, listed, tab := app.state.listing_revision, app.state.similar.listed, app.state.active_tab
+	rt := ui.runtime_of(window)
+	// Its row is not there any more once the results have replaced it.
+	focused_row := ""
+	if !listed {
+		if row, found := row_entry(app, rt, alicorn.focused_node(rt)); found { focused_row = strings.clone(row.id, context.temp_allocator) }
+	}
 	if read_state(app) {
-		rt := ui.runtime_of(window)
 		candidate_follow(app)
+		same_tab := tab == app.state.active_tab
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
 			// Results start at the closest sound; closing them returns to here.
-			if !listed {
+			app.map_view = {}
+			if !listed && same_tab {
+				app.browse_tab = tab
 				app.browse_offset = alicorn.scroll_region_offset(rt, app.list_node)
-				// The control that asked may be gone; Space and the arrows should
-				// audition results, not press whatever took its focus.
-				_ = alicorn.focus(rt, app.list_node)
+				delete(app.browse_row)
+				app.browse_row = strings.clone(focused_row)
+				// Unless the key that asked is still there, to ask the other way,
+				// Space and the arrows should audition results.
+				deck_key, _ := alicorn.node_by_key(rt, alicorn.key_string("audition-find-similar"), .Button)
+				if alicorn.focused_node(rt) != deck_key || deck_key == 0 { _ = alicorn.focus(rt, app.list_node) }
 			}
-			_ = alicorn.scroll_region_set_offset(rt, app.list_node, 0)
-		} else if listed && !app.state.similar.listed {
-			_ = alicorn.scroll_region_set_offset(rt, app.list_node, app.browse_offset)
+			list_scroll_to(app, max(0, f32(app.state.selected_index-4)*row_height(app)))
+		} else if listed && !app.state.similar.listed && same_tab && app.browse_tab == tab {
+			// The list may be far longer than the matches were, so it is asked for
+			// this place when it is described, not now.
+			list_scroll_to(app, app.browse_offset)
+			app.browse_return = len(app.browse_row) > 0 && alicorn.focused_node(rt) == app.list_node
 		}
 		if app.keyboard_selection && app.state.selected_index >= 0 {
-			_ = alicorn.scroll_region_set_offset(
-				ui.runtime_of(window),
-				app.list_node,
-				max(0, f32(app.state.selected_index-4)*ROW_HEIGHT),
-			)
+			offset := max(0, f32(app.state.selected_index-4)*row_height(app))
+			if app.state.listing_revision != listing { list_scroll_to(app, offset) } else { _ = alicorn.scroll_region_set_offset(rt, app.list_node, offset) }
 			app.keyboard_selection = false
 		}
 		smoke_advance(app, window)
 	}
+}
+
+list_scroll_to :: proc(app: ^App, offset: f32) {
+	app.list_restore = {token=app.list_restore.token+1, offset_y=offset}
 }
 
 scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled_Wake_Class) {
@@ -681,7 +713,7 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 			return false
 		}
 		delta: i32 = -1 if key == .Up else 1
-		send(app, Command{op="step", delta=delta, audition=true})
+		send(app, Command{op="step", delta=delta, audition=settings_now(app).preview_on_keys})
 		app.keyboard_selection = true
 		return true
 	case .Return:
@@ -717,8 +749,13 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 		info, found := alicorn.node_info(rt, focused)
 		return found && open_row_menu(app, window, focused, {info.bounds.x+24, info.bounds.y+info.bounds.h})
 	case .Escape:
-		if similar_open(app) {
-			send(app, Command{op="close_similar"})
+		if app.settings_open {
+			settings_toggle(app, rt)
+			ui.invalidate(window, "the settings were closed")
+			return true
+		}
+		if exploring_wanted(app) {
+			close_similar(app)
 			return true
 		}
 		_ = ui.text_buffer_set(&app.search, "")
@@ -741,6 +778,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 	if app.tab_shown != app.state.active_tab { _ = ui.motion_cut(ctx) }
 	app.tab_shown = app.state.active_tab
 	render_workspace(app, rt, ctx)
+	render_settings(app, ctx)
 	bindings_update(app, rt)
 	alicorn.style_environment_pop(ctx, scope)
 	alicorn.container_end(ctx)
@@ -748,9 +786,26 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	if !app.title_bar_lit { app.title_bar_lit = dark_title_bar() }
+	settings_after_frame(app, ui.runtime_of(window))
+	browse_focus(app, ui.runtime_of(window))
 	// The headings are described before the list knows whether it scrolls.
 	if results_scrollbar_update(app, ui.runtime_of(window)) {
 		ui.invalidate(window, "results scrollbar changed")
+	}
+}
+
+// browse_focus gives the row that had the keyboard before a search by sound
+// the keyboard again, as soon as it is described.
+browse_focus :: proc(app: ^App, rt: ^alicorn.Runtime) {
+	if !app.browse_return { return }
+	if app.window.listing_revision != app.state.listing_revision { return }
+	for row in app.window.entries {
+		if row.id != app.browse_row { continue }
+		node, found := alicorn.node_by_key(rt, alicorn.key_string(row.id), .Button)
+		if !found { return }
+		if alicorn.focused_node(rt) == app.list_node { _ = alicorn.focus(rt, node) }
+		app.browse_return = false
+		return
 	}
 }
 
@@ -770,7 +825,7 @@ punks_program :: proc(app: ^App) -> ui.Program(App) {
 		on_file_drop=file_drop,
 		on_key=keys,
 		on_pointer=punks_pointer,
-		on_scroll=waveform_scroll,
+		on_scroll=punks_scroll,
 		on_drag=application_drag,
 		on_scheduled_wake=scheduled,
 	}
@@ -807,6 +862,7 @@ app_init :: proc(app: ^App) {
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
+	delete(app.browse_row)
 	candidate_destroy(&app.candidate)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])

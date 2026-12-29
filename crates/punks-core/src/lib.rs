@@ -27,7 +27,7 @@ pub use command::{
     AssignTagCommand, BatchCommand, Command, CommandContext, CommandError, OverrideAction,
     SetOverrideCommand, UnassignTagCommand, UndoStack, WriteMetadataCommand,
 };
-pub use config::PunksConfig;
+pub use config::{Density, PunksConfig, Settings};
 pub use filesystem::{DirListing, FileEntry, ScanError, SUPPORTED_EXTENSIONS};
 pub use filter::ListFilter;
 pub use health::{HealthIssue, HealthIssueKind};
@@ -770,6 +770,7 @@ pub struct SampleBrowser {
     audio_enabled: bool,
     audio_error: Option<String>,
     volume: std::sync::atomic::AtomicU32,
+    looping: bool,
     workers: Workers,
     last_error: Option<Failure>,
     /// What is auditioned when there is no device to play it on.
@@ -883,6 +884,7 @@ impl SampleBrowser {
             audio_enabled,
             audio_error,
             volume: std::sync::atomic::AtomicU32::new(cfg.volume.to_bits()),
+            looping: false,
             workers,
             last_error: None,
             audition,
@@ -905,6 +907,7 @@ impl SampleBrowser {
         };
 
         browser.set_volume(cfg.volume);
+        browser.set_looping(cfg.settings.loop_preview);
 
         let (valid_tabs, active_idx) = restore_tab_plan(&cfg.tabs, cfg.active_tab);
         if valid_tabs.is_empty() {
@@ -1714,6 +1717,10 @@ impl SampleBrowser {
         let mut next = self.sounds.find(root, reference.to_path_buf(), part);
         if let Some(mut old) = self.active_mut().similar.take() {
             old.mark_step();
+            // Another part of the same sound ranks the same choice anew.
+            if old.reference == reference {
+                next.keep_selected();
+            }
             next.keep_showing(old);
         }
         let here = next.trail.get(next.at).map(|s| s.reference.as_path());
@@ -1807,6 +1814,12 @@ impl SampleBrowser {
         root.map_or(0, |r| self.freshness.stale_files(&r))
     }
 
+    /// Whether the current library can be searched by sound.
+    pub fn is_indexed(&self) -> bool {
+        self.sound_root()
+            .is_some_and(|r| self.freshness.indexed(&r))
+    }
+
     fn check_index(&mut self) {
         if let Some(root) = self.sound_root() {
             self.freshness.check(root, &mut self.workers);
@@ -1867,7 +1880,7 @@ impl SampleBrowser {
                         let reference = old.reference.clone();
                         let mut next = self.sounds.find(root.clone(), reference, old.part);
                         next.keep_showing(old);
-                        next.refreshing();
+                        next.keep_selected();
                         tab.similar = Some(next);
                     }
                 }
@@ -1887,7 +1900,29 @@ impl SampleBrowser {
         }
     }
 
+    /// Open the folder a sound is in, with the sound selected there.
+    pub fn reveal(&mut self, path: &Path) -> Result<(), BrowserError> {
+        let folder = path.parent().ok_or(BrowserError::NoSelection)?;
+        self.open_directory(folder)?;
+        if let Some(index) = self.entries().iter().position(|e| e.path == path) {
+            self.select(index);
+        }
+        Ok(())
+    }
+
+    /// Play the selected sound from `seconds` into it.
+    pub fn play_selected_from(&mut self, seconds: f64) {
+        let path = playable_entry(self.rows(), self.selected_row()).map(|entry| entry.path.clone());
+        if let Some(path) = path {
+            self.play_from(&path, seconds);
+        }
+    }
+
     pub fn play_file(&mut self, path: &Path) {
+        self.play_from(path, 0.0);
+    }
+
+    fn play_from(&mut self, path: &Path, seconds: f64) {
         self.last_error = None;
         self.peaks_requested_for = None;
         self.prioritize_analysis(path);
@@ -1896,6 +1931,7 @@ impl SampleBrowser {
                 Ok(mut p) => {
                     p.set_waker(self.workers.wake.clone());
                     p.set_volume(self.volume());
+                    p.set_looping(self.looping);
                     self.playback = Some(p);
                     self.audio_error = None;
                 }
@@ -1905,7 +1941,7 @@ impl SampleBrowser {
         if let Some(p) = self.playback.as_mut() {
             // Until just now there may have been no device.
             self.audition.clear();
-            p.play(path);
+            p.play_from(path, Duration::from_secs_f64(seconds.clamp(0.0, 1e9)));
         } else {
             self.last_error = self.audio_error.clone().map(Failure::from);
             self.audition.load(path);
@@ -2350,6 +2386,14 @@ impl SampleBrowser {
     pub fn seek_to(&mut self, target: Duration) {
         if let Some(p) = self.playback.as_mut() {
             p.seek_to(target);
+        }
+    }
+
+    /// Whether a sound starts again when it ends.
+    pub fn set_looping(&mut self, looping: bool) {
+        self.looping = looping;
+        if let Some(p) = self.playback.as_ref() {
+            p.set_looping(looping);
         }
     }
 

@@ -81,7 +81,7 @@ what ships. See [`similarity-m0.md`](similarity-m0.md).
 
 ## Row thumbnails
 
-`punks-core::thumbs` draws nothing; it gives each listed file a length and 48
+`punks-core::thumbs` draws nothing; it gives each listed file a length and 160
 levels. Two threads decode the files of the entry window as a stream
 (`punks_audio::overview`), never on the control or UI thread, and stop at 30
 seconds. Results stay in a memory cache of 4096 files, checked against size and

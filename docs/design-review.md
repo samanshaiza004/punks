@@ -42,8 +42,12 @@ and a few stable keys; update the table when a redesign renames one.
 | `similar-opening`, `similar-closing` | Part of the way to the similar sounds, and back (differs between runs) |
 | `similar-reranking` | Rows on their way to their rank by attack (differs between runs) |
 | `similar-again` | A second search, from a match of the first |
+| `similar-unheard` | The closest match chosen but not played |
+| `map-zoomed` | The map zoomed in |
+| `settings` | The settings drawer over the workspace |
 | `favorites` | The list of favorites |
 | `filters` | A folder narrowed to one range of lengths |
+| `filter-chips` | The same with the bar closed |
 | `too-long` | Search by sound refused for a 6 s loop |
 | `long-names`, `unicode` | Very long and non-Latin file names |
 | `audio-unavailable` | `--no-audio` |
@@ -51,7 +55,7 @@ and a few stable keys; update the table when a redesign renames one.
 | `context-menu` | A row's menu |
 | `many-files` | 400 files in a virtual list |
 
-Not available yet, because the app has no such feature: compact dock and settings.
+Not available yet, because the app has no such feature: a compact dock.
 
 ## Sound and determinism
 

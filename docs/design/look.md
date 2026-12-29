@@ -1,8 +1,8 @@
 # The look of Punks
 
 A recorder at night: near-black surfaces, off-white ink, mint for recorded
-sound, and one orange for what is chosen or playing. One window holds two
-workspaces over one listening deck, which never moves.
+sound, and one orange for what is playing or comes next. One window holds two
+workspaces between one toolbar and one listening deck, which never move.
 
 ## Workspaces
 
@@ -15,14 +15,35 @@ Opening a search folds the sidebar, narrows the table, uncovers the map and
 slides the comparison in, over 200 ms. Every width follows from one number in
 `transition.odin`, so it can turn back from wherever it is. Contents keep their
 final width while a pane covers them, so nothing wraps on the way. Alicorn's
-reduced motion setting makes the change at once. Escape goes back to the folder
-with its search, selection and scroll position. Playback carries on throughout.
+reduced motion setting makes the change at once. Playback carries on throughout.
+
+Find similar is one key with two states. In the similar sounds it reads Back to
+library, in the same place and size, and a press before the change is over turns it
+round. S does the same, and Escape goes back. The folder returns with its search,
+filters, selection, scroll position and focused row.
+
+Rows that stay move first; a row that comes in appears once they have cleared the
+way, so names never cross.
 
 The Filters key opens a bar of lengths and kinds of file under the toolbar. It stays
-lit while a filter is set, with the bar open or closed.
+lit while a filter is set, with the bar open or closed. While the bar is closed, each
+filter in use has a chip that drops it.
 
-Find similar on B makes B the next A. Back and Forward walk through these
-searches, and through folders in the library.
+Use B as reference (R) makes B the next A. Back and Forward walk through these
+references, and through folders in the library. Back from the first reference leads
+to the library, as does the folder's name in the location.
+
+The closest match is chosen, not played, when a search opens. A and B play the two
+sides. The map fits all but the most extreme matches; those stand at its edge with an
+arrow. The wheel zooms at the pointer, dragging moves the map, and Fit undoes both. A
+row and its place on the map light up together.
+
+## Settings
+
+The gear at the right end of the tabs, or Ctrl+comma, slides a drawer over the
+workspace. The tabs and the deck stay in reach, and every change applies at once.
+Escape, the gear, or a press beside the drawer closes it. It holds only settings that
+do something.
 
 ## Palette
 
@@ -34,7 +55,8 @@ in `appearance.odin`.
 | Body, paper, key | 141517, 0C0D0E, 202224 | chassis, lists and waveforms, keys | |
 | Ink | ECEBE6 | text, reference A | 15.3 / 16.3 / 13.4 |
 | Ink 2 | A6A8AA | metadata, labels | 7.7 / 8.2 / 6.7 |
-| Orange | FF6A2B | selection, playing, playhead, B | 6.4 / 6.8 / 5.6 |
+| Orange | FF6A2B | playing, playhead, main keys, open tab, B | 6.4 / 6.8 / 5.6 |
+| Chosen row | 2E1E16 | under white, with an orange edge | |
 | On orange | 160803 | text on orange | 6.9 on orange |
 | Mint | 9FFFC0 | recorded sound | 15.3 / 16.2 / 13.3 |
 | Edge | 73777C | control boundaries | 4.1 / 4.3 / 3.5 |
@@ -45,7 +67,8 @@ A and B are always lettered as well as colored. Focus is a white ring.
 ## Sizes
 
 Identity 22, sample name 18, time 17, row 14.5, folders 13.5, control 13,
-metadata 12, labels 11. Rows are 30, title 40, status 22, sidebar 200. Figures use
+metadata 12, labels 11. Rows are 34 (28 compact, 44 spacious), title 40, status 22,
+sidebar 200, settings 380. Figures use
 the mono face.
 
 Below 720 wide the sidebar goes. Below 1000 the comparison moves under the map,

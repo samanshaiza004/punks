@@ -84,6 +84,7 @@ struct SharedState {
     /// `PlaybackEngine` retains the owning `Box` until that count is zero.
     published: AtomicPtr<PublishedAudio>,
     volume: AtomicU32,
+    looping: AtomicBool,
     callback_users: AtomicUsize,
     acknowledged_generation: AtomicU64,
     stream_failed: AtomicBool,
@@ -120,6 +121,7 @@ impl SharedState {
         Self {
             published: AtomicPtr::new(std::ptr::null_mut()),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            looping: AtomicBool::new(false),
             callback_users: AtomicUsize::new(0),
             acknowledged_generation: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
@@ -262,6 +264,8 @@ pub struct PlaybackEngine {
     /// The decode we're awaiting, if any.
     pending: Option<PendingReq>,
     paused: bool,
+    /// Where the sound asked for is to start, until it does.
+    start_at: Duration,
     next_request_id: u64,
     cache: LruCache<PathBuf, Arc<PreparedAudio>>,
     decode_request: Arc<RequestSlot<(u64, DecodeRequest)>>,
@@ -356,6 +360,7 @@ impl PlaybackEngine {
             next_buffer_generation: 0,
             pending: None,
             paused: false,
+            start_at: Duration::ZERO,
             next_request_id: 0,
             cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
             decode_request,
@@ -379,12 +384,24 @@ impl PlaybackEngine {
         id
     }
 
+    /// Where a new buffer starts: at the point asked for, if it holds that.
+    fn start_cursor(&mut self, audio: &PreparedAudio) -> usize {
+        let start = std::mem::take(&mut self.start_at).as_secs_f64();
+        let within = start - audio.window_start.as_secs_f64();
+        let frame = (within.max(0.0) * self.device_sample_rate as f64) as usize;
+        if frame < audio.total_frames {
+            frame * self.device_channels.max(1) as usize
+        } else {
+            0
+        }
+    }
+
     fn publish_now(&mut self, audio: Arc<PreparedAudio>) {
         self.next_buffer_generation = self.next_buffer_generation.wrapping_add(1);
         let published = Box::new(PublishedAudio {
             generation: self.next_buffer_generation,
             audio: Arc::clone(&audio),
-            cursor: AtomicUsize::new(0),
+            cursor: AtomicUsize::new(self.start_cursor(&audio)),
             playing: AtomicBool::new(!self.paused),
         });
         let old = self.active_buffer.replace(published);
@@ -544,6 +561,12 @@ impl PlaybackEngine {
     /// this returns immediately. Call [`poll`] each frame to check for
     /// completion and commit the audio buffer.
     pub fn play(&mut self, path: &Path) {
+        self.play_from(path, Duration::ZERO);
+    }
+
+    /// [`play`](Self::play), starting `start` into the file.
+    pub fn play_from(&mut self, path: &Path, start: Duration) {
+        self.start_at = start;
         self.paused = false;
         self.set_active_playing(false);
         self.pending_buffer = None;
@@ -795,6 +818,7 @@ impl PlaybackEngine {
         if total == 0 {
             return;
         }
+        self.start_at = Duration::ZERO;
         let rate = self.device_sample_rate as f64;
         let playing = !self.paused
             && (self.pending.is_some()
@@ -849,6 +873,11 @@ impl PlaybackEngine {
                 start: target,
             },
         ));
+    }
+
+    /// Whether a sound that is loaded whole starts again when it ends.
+    pub fn set_looping(&self, looping: bool) {
+        self.shared.looping.store(looping, Ordering::Relaxed);
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -960,12 +989,22 @@ fn audio_callback(data: &mut [f32], shared: &SharedState) {
         *dst = src * volume;
     }
 
+    let mut end = cursor + to_copy;
     if to_copy < data.len() {
-        data[to_copy..].fill(0.0);
-        published.playing.store(false, Ordering::Relaxed);
+        let audio = &published.audio;
+        let whole = audio.window_start.is_zero() && !audio.info.truncated && !samples.is_empty();
+        if whole && shared.looping.load(Ordering::Relaxed) {
+            for (dst, &src) in data[to_copy..].iter_mut().zip(samples.iter().cycle()) {
+                *dst = src * volume;
+            }
+            end = (data.len() - to_copy) % samples.len();
+        } else {
+            data[to_copy..].fill(0.0);
+            published.playing.store(false, Ordering::Relaxed);
+        }
     }
 
-    published.cursor.store(cursor + to_copy, Ordering::Relaxed);
+    published.cursor.store(end, Ordering::Relaxed);
     shared
         .acknowledged_generation
         .store(published.generation, Ordering::Release);
@@ -1106,6 +1145,7 @@ mod tests {
             next_buffer_generation: 0,
             pending: None,
             paused: false,
+            start_at: Duration::ZERO,
             next_request_id: 0,
             cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
             decode_request: Arc::new(RequestSlot::new()),
@@ -1387,6 +1427,40 @@ mod tests {
         assert_eq!(output, [1.0, 2.0, 0.0, 0.0]);
         assert_eq!(buffer.cursor.load(Ordering::Relaxed), 2);
         assert!(!buffer.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_loop_fills_the_buffer_from_the_start_again_and_goes_on() {
+        let shared = SharedState::new();
+        let buffer = published(&[1.0, 2.0, 3.0], 1);
+        publish_for_test(&shared, &buffer);
+        shared.looping.store(true, Ordering::Relaxed);
+        let mut output = [9.0; 8];
+        audio_callback(&mut output, &shared);
+        assert_eq!(output, [1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
+        assert!(buffer.playing.load(Ordering::Relaxed));
+        shared.looping.store(false, Ordering::Relaxed);
+        audio_callback(&mut output, &shared);
+        assert_eq!(output, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(!buffer.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_sound_starts_where_it_was_asked_to_once() {
+        let mut engine = handoff_test_engine(Arc::new(SharedState::new()));
+        engine.start_at = Duration::from_millis(500);
+        engine.commit(&prepared(&vec![0.0; 48_000], "a.wav"));
+        let cursor = |e: &PlaybackEngine| {
+            let active = e.active_buffer.as_ref().unwrap();
+            active.cursor.load(Ordering::SeqCst)
+        };
+        assert_eq!(cursor(&engine), 24_000);
+        engine.commit(&prepared(&vec![0.0; 48_000], "b.wav"));
+        assert_eq!(cursor(&engine), 0);
+        // Past its end, it starts at the beginning.
+        engine.start_at = Duration::from_secs(5);
+        engine.commit(&prepared(&vec![0.0; 48_000], "c.wav"));
+        assert_eq!(cursor(&engine), 0);
     }
 
     #[test]

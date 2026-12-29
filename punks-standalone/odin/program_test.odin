@@ -138,6 +138,9 @@ test_program_browses_and_searches_by_name :: proc(t: ^testing.T) {
 	testing.expect_value(t, testui.press_key(&f.h, .Tab, shift=true), testui.Status.Ok)
 	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
 	testing.expect_value(t, testui.last_turn(&f.h).binding_command, alicorn.Action_ID(0))
+	// Escape leaves the sounds like this one, then the search by name.
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	testing.expect(t, !exploring_wanted(&f.app), "the first Escape is for the search by sound")
 	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
 	until(t, &f, "the folder returns", browsing)
 }
@@ -161,7 +164,7 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.app.window.entries[2].name, "bright.wav")
 	testing.expect_value(t, f.app.window.entries[0].folder, "Kicks")
 	testing.expect(t, len(f.app.reference.peaks) > 0, "the reference has a waveform")
-	expect_shown(t, &f, "3 matches in library")
+	expect_shown(t, &f, "3 matches")
 	testing.expect_value(t, alicorn.focused_node(f.h.runtime), f.app.list_node)
 	// The status line itself is showing that this session has no audio.
 	testing.expect_value(t, index_summary(&f.app), "3 sounds indexed, 1 longer than 4 seconds left out")
@@ -169,9 +172,13 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	expect_click(t, &f, "Attack")
 	until(t, &f, "another part", proc(app: ^App) -> bool { return similar_listed(app) && app.state.similar.part == "attack" })
 
-	// The arrows audition results.
+	// The closest match is chosen and not played; the arrows go on from it.
+	testing.expect_value(t, f.app.state.selected_index, 0)
+	testing.expect_value(t, f.app.state.playback.status, "idle")
 	testing.expect_value(t, testui.press_key(&f.h, .Down), testui.Status.Ok)
-	until(t, &f, "a result selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 })
+	until(t, &f, "the next selects", proc(app: ^App) -> bool { return app.state.selected_index == 1 })
+	testing.expect_value(t, testui.press_key(&f.h, .Up), testui.Status.Ok)
+	until(t, &f, "the closest selects", proc(app: ^App) -> bool { return app.state.selected_index == 0 })
 
 	result := strings.clone(f.app.state.selected.name, context.temp_allocator)
 	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
@@ -216,6 +223,8 @@ test_program_finds_similar_from_a_row_and_by_key :: proc(t: ^testing.T) {
 	expect_click(t, &f, "long.wav")
 	until(t, &f, "the long file selects", proc(app: ^App) -> bool { return app.state.selected.name == "long.wav" })
 	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	until(t, &f, "S goes back too", browsing)
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
 	until(t, &f, "it is refused", proc(app: ^App) -> bool { return app.state.similar.status == "failed" })
 	expect_shown(t, &f, "Longer than 4 seconds. Punks can play this sound but not search by it yet.")
 	testing.expect_value(t, f.app.state.total, 3)
@@ -254,7 +263,7 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, node_text(&f, "audition-track-name"), "Select an audio file")
 	testing.expect_value(t, node_text(&f, "waveform-status"), "")
 	testing.expect_value(t, node_text(&f, "audio-notice"), "Audio output unavailable")
-	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	testing.expect_value(t, node_text(&f, "application-status"), "")
 
 	// The backend refuses to play; that is the same fact, not another error.
 	// The sound can still be seen.
@@ -264,7 +273,7 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.app.waveform.file, f.app.state.selected.path)
 	testing.expect_value(t, node_text(&f, "No waveform available"), "")
 	testing.expect_value(t, node_text(&f, "waveform-status"), "")
-	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	testing.expect_value(t, node_text(&f, "application-status"), "")
 
 	// A command error reaches the status line and goes with the next success.
 	send(&f.app, Command{op="nonsense"})
@@ -273,7 +282,7 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, node_text(&f, "application-status"), f.app.state.error)
 	f.app.error = "Folder dialog failed"
 	select_row_by_name(t, &f, "long.wav")
-	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	testing.expect_value(t, node_text(&f, "application-status"), "")
 
 	// A file that cannot be loaded says so in the deck, and only there.
 	broken, _ := filepath.join({f.root, "bright.wav"}, context.temp_allocator)
@@ -287,7 +296,7 @@ test_program_says_one_thing_about_each_state :: proc(t: ^testing.T) {
 	placeholder, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string(failure), .Text)
 	info, _ := alicorn.node_info(f.h.runtime, placeholder)
 	testing.expectf(t, info.bounds.w > 100, "placeholder width %v", info.bounds.w)
-	testing.expect_value(t, node_text(&f, "application-status"), "3 items")
+	testing.expect_value(t, node_text(&f, "application-status"), "")
 	select_row_by_name(t, &f, "long.wav")
 	testing.expect_value(t, f.app.state.error_file, "")
 }
@@ -322,21 +331,25 @@ test_program_offers_to_update_a_stale_index :: proc(t: ^testing.T) {
 	if !until(t, &f, "the folder lists", browsing) { return }
 	send(&f.app, Command{op="index_sounds"})
 	if !until(t, &f, "indexed", proc(app: ^App) -> bool { return len(app.state.indexing.report.library) > 0 }) { return }
-	expect_gone(t, &f, "Update index (1)")
+	expect_gone(t, &f, "Update index")
 
 	added, _ := filepath.join({f.root, "added.wav"}, context.temp_allocator)
 	write_tone(t, added, 70, 0.3)
 	send(&f.app, Command{op="open", path=f.root})
 	if !until(t, &f, "it is noticed", proc(app: ^App) -> bool { return app.state.indexing.stale_files == 1 }) { return }
 	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
-	expect_click(t, &f, "Update index (1)")
+	expect_click(t, &f, "Update index")
 	if !until(t, &f, "it catches up", proc(app: ^App) -> bool { return !app.state.indexing.active && app.state.indexing.stale_files == 0 && app.state.indexing.report.sounds == 4 }) { return }
 	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
-	expect_gone(t, &f, "Update index (1)")
+	expect_gone(t, &f, "Update index")
 }
 
 select_row_by_name :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
 	expect_click(t, f, name)
+	wait_selected(t, f, name)
+}
+
+wait_selected :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
 	start := time.tick_now()
 	for f.app.state.selected.name != name && time.tick_since(start) < 8*time.Second {
 		if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(2*time.Millisecond) }
@@ -462,10 +475,10 @@ test_program_rows_gain_thumbnails_and_go_quiet :: proc(t: ^testing.T) {
 	// Describing again redraws nothing.
 	expect_click(t, &f, "bright.wav")
 	until(t, &f, "a row selects", proc(app: ^App) -> bool { return app.state.selected.name == "bright.wav" })
-	// Only the row that turned orange draws again, in its new ink.
+	// A chosen row keeps the color of its waveform.
 	redrawn := 0
 	for _, revision in thumbnail_revisions(f.h.runtime) { redrawn += int(revision)-1 }
-	testing.expect_value(t, redrawn, 1)
+	testing.expect_value(t, redrawn, 0)
 }
 
 @(test)
@@ -671,7 +684,7 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	size := [2]f32{info.bounds.w, info.bounds.h}
 	range, _ := map_range(&f.app)
 	chosen := f.app.sound_map.points[1]
-	at := map_position(range, chosen.attack_ms, chosen.tail_ms, size)
+	at := map_place(f.app.map_view, range, chosen.attack_ms, chosen.tail_ms, size).at
 	expected, near := map_pick(&f.app, at, size)
 	testing.expect(t, near, "there is a sound there")
 	name := strings.clone(expected.name, context.temp_allocator)
@@ -679,12 +692,11 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.app.map_hover, expected.index)
 	testing.expect_value(t, pointer(&f, .Down, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
 	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
-	if !until(t, &f, "it is chosen", proc(app: ^App) -> bool { return app.state.selected_index >= 0 }) { return }
-	testing.expect_value(t, f.app.state.selected.name, name)
+	wait_selected(t, &f, name)
 
 	pane, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("chart-pane"), .Container)
 	select_row_by_name(t, &f, "low one.wav")
-	expect_click(t, &f, "Find similar")
+	testing.expect_value(t, testui.press_key(&f.h, .R), testui.Status.Ok)
 	if !until(t, &f, "it is the reference", proc(app: ^App) -> bool {
 		return similar_listed(app) && path_basename(app.state.similar.reference) == "low one.wav"
 	}) { return }
@@ -697,7 +709,7 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	}) { return }
 	testing.expect_value(t, f.app.state.similar.reference, first)
 	testing.expect_value(t, f.app.state.selected.name, "low one.wav")
-	expect_click(t, &f, "Next reference")
+	expect_click(t, &f, "Forward")
 	until(t, &f, "and the second again", proc(app: ^App) -> bool {
 		return similar_listed(app) && path_basename(app.state.similar.reference) == "low one.wav"
 	})
@@ -713,7 +725,7 @@ test_program_stars_a_sound_without_selecting_it :: proc(t: ^testing.T) {
 	defer testui.destroy_find_result(&row)
 	if !testing.expect_value(t, row.match, testui.Find_Match.Unique) { return }
 	b := row.element.bounds
-	x := b.x+ROW_PADDING+INDEX_WIDTH+ROW_GAP+STAR_WIDTH/2
+	x := b.x+ROW_PADDING+LAMP_WIDTH+ROW_GAP+STAR_WIDTH/2
 	testing.expect_value(t, testui.click_at(&f.h, x, b.y+b.h/2), testui.Status.Ok)
 	if !until(t, &f, "it is a favorite", proc(app: ^App) -> bool { return app.state.favorite_count == 1 }) { return }
 	testing.expect_value(t, f.app.state.selected_index, -1)
@@ -830,4 +842,151 @@ test_program_filters_by_length_and_kind :: proc(t: ^testing.T) {
 	expect_click(t, &f, "Clear")
 	until(t, &f, "it is cleared", proc(app: ^App) -> bool { return !filtering(app) && app.state.total == 2 })
 	expect_gone(t, &f, "Clear")
+}
+
+bounds_of :: proc(t: ^testing.T, f: ^Library_Fixture, key: string, kind: alicorn.Node_Kind, loc := #caller_location) -> alicorn.Rect {
+	node, found := alicorn.node_by_key(f.h.runtime, alicorn.key_string(key), kind)
+	testing.expect(t, found, key, loc=loc)
+	info, _ := alicorn.node_info(f.h.runtime, node)
+	return info.bounds
+}
+
+// One key goes both ways from one place, and a second press while the first is
+// still being answered turns it back.
+@(test)
+test_program_find_similar_is_one_key_both_ways :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	keys := [?]string{"audition-find-similar", "navigate-back", "navigate-forward", "navigate-up"}
+	open: [len(keys)]alicorn.Rect
+	for key, i in keys { open[i] = bounds_of(t, &f, key, .Button) }
+	expect_gone(t, &f, "Find similar")
+	expect_click(t, &f, "Back to library")
+	if !until(t, &f, "the folder returns", browsing) { return }
+	settle(t, &f)
+	for key, i in keys { testing.expectf(t, bounds_of(t, &f, key, .Button) == open[i], "%s moved", key) }
+	testing.expect_value(t, f.app.state.selected.name, "bright.wav")
+
+	// No backend answer is let in between these two.
+	expect_click(t, &f, "Find similar")
+	testing.expect(t, exploring_wanted(&f.app), "asked for")
+	expect_click(t, &f, "Back to library")
+	testing.expect(t, !exploring_wanted(&f.app), "and turned back")
+	until(t, &f, "both are answered", proc(app: ^App) -> bool { return app.state.last_request_id >= app.explore_request })
+	testing.expect(t, browsing(&f.app), "the library is there")
+
+	// The first arrow back leads out as well, and so does the folder's crumb.
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, &f, "results", similar_listed) { return }
+	expect_click(t, &f, "Back")
+	if !until(t, &f, "the folder returns", browsing) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, &f, "results", similar_listed) { return }
+	expect_shown(t, &f, "Similar sounds")
+	crumb, found := alicorn.node_by_key(f.h.runtime, alicorn.key_u64(0xB000), .Button)
+	testing.expect(t, found, "the folder's crumb")
+	info, _ := alicorn.node_info(f.h.runtime, crumb)
+	testing.expect_value(t, testui.click_at(&f.h, info.bounds.x+6, info.bounds.y+8), testui.Status.Ok)
+	until(t, &f, "the folder returns", browsing)
+}
+
+far_row_loaded :: proc(app: ^App) -> bool {
+	for row in app.window.entries { if row.name == "zz 260.wav" { return true } }
+	return false
+}
+
+@(test)
+test_program_returns_to_the_same_place_in_a_long_folder :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	for i in 0..<300 {
+		path, _ := filepath.join({f.root, "Kicks", fmt.tprintf("zz %03d.wav", i)}, context.temp_allocator)
+		write_tone(t, path, 100+f64(i), 0.05)
+	}
+	click_folder(t, &f, "Kicks")
+	if !until(t, &f, "the folder opens", proc(app: ^App) -> bool { return app.state.total == 302 }) { return }
+	far := f32(255)*ROW_HEIGHT
+	_ = alicorn.scroll_region_set_offset(f.h.runtime, f.app.list_node, far)
+	alicorn.invalidate_root(f.h.runtime, "the test scrolled")
+	testing.expect(t, testui.refresh(&f.h) == .Ok, testui.hard_error_text(&f.h))
+	if !until(t, &f, "the far rows load", far_row_loaded) { return }
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	if !explore(t, &f, "zz 260.wav") { return }
+	settle(t, &f)
+	testing.expect_value(t, alicorn.scroll_region_offset(f.h.runtime, f.app.list_node), 0)
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, &f, "the folder returns", proc(app: ^App) -> bool { return !similar_open(app) && app.state.total == 302 }) { return }
+	settle(t, &f)
+	testing.expect_value(t, alicorn.scroll_region_offset(f.h.runtime, f.app.list_node), far)
+	testing.expect_value(t, f.app.state.selected.name, "zz 260.wav")
+	testing.expect(t, far_row_loaded(&f.app), "its row is there")
+}
+
+@(test)
+test_program_settings_open_over_the_workspace_and_apply_at_once :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	deck := deck_bounds(&f)
+	expect_click(t, &f, "Settings")
+	settle(t, &f)
+	drawer := bounds_of(t, &f, "settings-drawer", .Container)
+	testing.expect(t, drawer.x+drawer.w == 1100 && drawer.w >= 360 && drawer.w <= 420, "it is at the right")
+	testing.expect(t, drawer.y+drawer.h <= deck.y && deck_bounds(&f) == deck, "the deck stays in reach")
+	expect_click(t, &f, "Loop sounds")
+	testing.expect(t, settings_now(&f.app).loop_preview, "it applies before the backend answers")
+	until(t, &f, "it is kept", proc(app: ^App) -> bool { return app.state.settings.loop_preview })
+
+	// Empty places of the drawer are its own; those beside it close it.
+	testing.expect_value(t, testui.click_at(&f.h, drawer.x+drawer.w/2, drawer.y+20), testui.Status.Ok)
+	testing.expect(t, f.app.settings_open, "a press on the drawer keeps it")
+	testing.expect_value(t, testui.click_at(&f.h, 500, drawer.y+drawer.h/2), testui.Status.Ok)
+	testing.expect(t, !f.app.settings_open, "a press beside it closes it")
+	testing.expect_value(t, f.app.state.selected_index, -1)
+
+	// The keyboard opens it, goes into it, and comes back out.
+	// The test driver has no comma key, so this is what its binding runs.
+	settings_toggle(&f.app, f.h.runtime, from_keyboard=true)
+	for _ in 0..<2 {
+		alicorn.invalidate_root(f.h.runtime, "the settings opened")
+		testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	}
+	close, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("settings-close"), .Button)
+	testing.expect(t, f.app.settings_open && close != 0 && alicorn.focused_node(f.h.runtime) == close, "the drawer has the keyboard")
+	expect_click(t, &f, "Compact")
+	until(t, &f, "rows shrink", proc(app: ^App) -> bool { return app.state.settings.density == "compact" })
+	testing.expect_value(t, row_height(&f.app), 28)
+	expect_click(t, &f, "Reduce motion")
+	until(t, &f, "motion is reduced", proc(app: ^App) -> bool { return app.state.settings.reduce_motion })
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	testing.expect(t, !f.app.settings_open && !moving(&f) && exits(&f) == 0, "it closes without moving")
+	gear, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("settings-gear"), .Button)
+	testing.expect_value(t, alicorn.focused_node(f.h.runtime), gear)
+}
+
+@(test)
+test_map_fits_most_sounds_and_zooms_about_the_pointer :: proc(t: ^testing.T) {
+	points: [40]Map_Point
+	for &p, i in points { p = {index=i, attack_ms=2+f64(i)*0.2, tail_ms=100+f64(i)*8} }
+	points[39].tail_ms = 60_000
+	app := App{sound_map={points=points[:]}}
+	range, ok := map_range(&app)
+	testing.expect(t, ok && range.tail[1] < 1000, "one long sound does not squeeze the rest")
+	size := [2]f32{600, 400}
+	far := map_place({}, range, points[39].attack_ms, points[39].tail_ms, size)
+	testing.expect(t, far.shown && far.beyond.y == -1 && far.at.y == MAP_MARGIN, "it stands at the edge, marked")
+	at := map_place({}, range, 5, 200, size).at
+	view: Map_View
+	map_zoom_to(&view, 3, (at-MAP_MARGIN)/map_inner(size))
+	moved := map_place(view, range, 5, 200, size).at
+	testing.expectf(t, abs(moved.x-at.x) < 0.5 && abs(moved.y-at.y) < 0.5, "%v moved to %v", at, moved)
+	along := (moved.x-MAP_MARGIN)/map_inner(size).x
+	testing.expect(t, abs(map_value(view, range.attack, along, 0)-5) < 0.05, "the axis says what is there")
 }

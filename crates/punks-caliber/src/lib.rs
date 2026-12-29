@@ -1,7 +1,7 @@
 use caliber_ffi::*;
 use punks_core::{
-    FileEntry, ListFilter, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus,
-    Thumbnail, SUPPORTED_EXTENSIONS,
+    FileEntry, ListFilter, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, Settings,
+    SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -304,6 +304,8 @@ struct Command {
     min_seconds: f64,
     #[serde(default)]
     max_seconds: f64,
+    #[serde(default)]
+    settings: Option<Settings>,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Resource {
@@ -460,6 +462,7 @@ pub struct State {
     pub similar: Similar,
     pub indexing: Indexing,
     pub filter: Filter,
+    pub settings: Settings,
 }
 
 /// What narrows the active tab's folder, favorites or search by name.
@@ -539,6 +542,8 @@ pub struct Indexing {
     /// Files of the current library that are new, changed or removed since it
     /// was indexed. `index_sounds` brings it up to date.
     pub stale_files: usize,
+    /// Whether the current library has an index at all.
+    pub indexed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -703,6 +708,12 @@ struct Publication {
     kinds: (u64, Vec<String>),
     thumbnail_version: u64,
     thumbnails_sent: Option<Instant>,
+    settings: Settings,
+    /// Whether similar sounds cover the active tab, and by tab, what they cover
+    /// and where its window was.
+    covered: bool,
+    beneath: HashMap<u64, (String, usize)>,
+    browsed: String,
 }
 impl Publication {
     fn active_tab(&self, b: &SampleBrowser) -> u64 {
@@ -738,15 +749,45 @@ impl Publication {
             b.filter_revision().unwrap_or(b.rows().len() as u64)
         )
     }
+    /// What a tab lists apart from any search by sound. Reading the same folder
+    /// again does not make it another.
+    fn browsed(b: &SampleBrowser) -> String {
+        format!(
+            "{:?}:{}:{}:{}",
+            b.current_directory(),
+            b.is_in_search_mode(),
+            b.search_query(),
+            b.favorites_listed()
+        )
+    }
     fn refresh(&mut self, b: &SampleBrowser) {
         self.sync_tabs(b);
         let active_tab = self.active_tab(b);
+        let covers = b.similar_rows().is_some();
+        let same_tab = active_tab == self.active_tab_id;
+        if covers && !(same_tab && self.covered) && !self.beneath.contains_key(&active_tab) {
+            self.beneath
+                .insert(active_tab, (Self::browsed(b), self.offset));
+        }
+        let browsed = Self::browsed(b);
+        let place = if covers {
+            None
+        } else {
+            let beneath = self.beneath.remove(&active_tab);
+            beneath
+                .or_else(|| {
+                    (!self.covered).then(|| (std::mem::take(&mut self.browsed), self.offset))
+                })
+                .filter(|(what, _)| *what == browsed)
+        };
+        self.covered = covers;
+        self.browsed = browsed;
         let key = self.key(b);
         if key != self.key {
             if active_tab != self.active_tab_id {
                 self.offset = self.tab_offsets.get(&active_tab).copied().unwrap_or(0);
             } else {
-                self.offset = 0;
+                self.offset = place.map_or(0, |(_, offset)| offset);
             }
             self.folder_offset = 0;
             self.active_tab_id = active_tab;
@@ -995,6 +1036,7 @@ impl Publication {
         let running = b.index_progress();
         let indexing = Indexing {
             stale_files: b.stale_files(),
+            indexed: b.is_indexed(),
             active: running.is_some(),
             library: running.map(|r| path_text(r.0)).unwrap_or_default(),
             done: running.map(|r| r.1).unwrap_or(0),
@@ -1067,6 +1109,7 @@ impl Publication {
             similar: similar.unwrap_or_default(),
             indexing,
             filter: filter_state(b, &self.kinds.1),
+            settings: self.settings.clone(),
         };
         let bytes = serde_json::to_vec(&state).map_err(|_| CaliberStatus::Internal)?;
         if bytes != self.last {
@@ -1160,6 +1203,16 @@ impl Publication {
                 b.open_directory(&path).map_err(|e| e.to_string())?;
             }
             "play_file" => b.play_file(&audio_file(&c.path)?),
+            "reveal" => {
+                b.reveal(&audio_file(&c.path)?).map_err(|e| e.to_string())?;
+                let offset = b.selected_row().unwrap_or(0).saturating_sub(WINDOW / 2);
+                self.beneath
+                    .insert(self.active_tab(b), (Self::browsed(b), offset));
+            }
+            "settings" => {
+                self.settings = c.settings.ok_or("No settings given")?;
+                b.set_looping(self.settings.loop_preview);
+            }
             "up" => {
                 b.navigate_up().map_err(|e| e.to_string())?;
             }
@@ -1220,9 +1273,12 @@ impl Publication {
                 } else if c.op == "enter" && is_dir {
                     b.open_directory(&path).map_err(|e| e.to_string())?;
                 } else {
+                    if !c.seconds.is_finite() || c.seconds < 0.0 {
+                        return Err("Invalid start position".into());
+                    }
                     b.select_row(c.index);
                     if c.audition && !is_dir {
-                        b.play_selected();
+                        b.play_selected_from(c.seconds);
                     }
                 }
             }
@@ -1394,6 +1450,10 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
     } else {
         punks_core::config::load()
     };
+    if !cfg.settings.restore_session {
+        cfg.tabs.clear();
+        cfg.last_directory = None;
+    }
     let s = signal.clone();
     let wake = Arc::new(move || s.notify());
     let mut browser = if flags & 1 != 0 {
@@ -1402,7 +1462,10 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
         SampleBrowser::with_waker(&cfg, wake)
     }
     .expect("core initialization");
-    let mut p = Publication::default();
+    let mut p = Publication {
+        settings: cfg.settings.clone(),
+        ..Publication::default()
+    };
     let _ = p.publish(t, &browser);
     let mut bytes = [0u8; MAX_COMMAND];
     let mut volume_save_deadline = None;
@@ -1446,6 +1509,8 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "tab_close"
                             | "tab_switch"
                             | "tab_reorder"
+                            | "settings"
+                            | "reveal"
                     );
                     let result = p.apply(&mut browser, c);
                     // The next command may be about the rows this one left.
@@ -1456,6 +1521,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                     if result.is_ok() && update_config && flags & 2 == 0 {
                         browser.update_config(&mut cfg);
                         cfg.volume = browser.volume();
+                        cfg.settings = p.settings.clone();
                         punks_core::config::save(&cfg);
                         volume_save_deadline = None;
                     }

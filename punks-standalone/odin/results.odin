@@ -2,36 +2,82 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
 PUNKS_ROW_SEMANTIC_NAMESPACE :: u64(0x50554E4B53524F57)
-THUMBNAIL_WIDTH :: 128
 THUMBNAIL_NARROW :: 56
+THUMBNAIL_LEAST :: 120
+THUMBNAIL_MOST :: 480
 ROW_PADDING :: 8
 ROW_GAP :: 12
-INDEX_WIDTH :: 26
+INDEX_WIDTH :: 26 // a rank, where the list is ranked
+LAMP_WIDTH :: 10  // only what plays, where it is not
 STAR_WIDTH :: 16
+// How long rows that stay take to clear the way for one that comes in.
+ROW_CLEARS :: 120*time.Millisecond
 
 // Result_Columns says what fits beside the name. Rows and headings share it.
 Result_Columns :: struct {
-	shape, folder, kind, length: bool,
-	index_width, shape_width, folder_width, format_width, size_width, length_width: f32,
+	ranked, shape, folder, kind, size, length: bool,
+	lead_width, shape_width, folder_width, format_width, size_width, length_width: f32,
 }
 
-result_columns :: proc(app: ^App, scale: f32) -> Result_Columns {
+// result_columns gives the name what the others leave, which is about a third
+// of a wide list: a waveform says more than a long name does.
+result_columns :: proc(app: ^App, scale: f32) -> (c: Result_Columns) {
 	width := app.workspace.list/scale
+	chosen := settings_now(app)
+	c.ranked = app.state.similar.listed
 	// Beside the map a match is its rank, name and length; the map has its shape.
-	ranked := app.state.similar.listed && app.workspace.map_fits
+	beside_map := c.ranked && app.workspace.map_fits
 	// Where a match lives matters more than its format.
-	found := app.state.similar.listed || len(app.state.query) > 0 || app.state.favorites_listed
-	return {
-		shape=!ranked && width >= 300, folder=!ranked && found && width >= 480, kind=!found && width >= 700, length=ranked || width >= 300,
-		index_width=INDEX_WIDTH*scale,
-		shape_width=THUMBNAIL_WIDTH if width >= 520 else THUMBNAIL_NARROW,
-		folder_width=(170 if width >= 760 else 112)*scale,
-		format_width=52*scale, size_width=72*scale, length_width=(64 if width >= 440 else 56)*scale,
-	}
+	found := c.ranked || len(app.state.query) > 0 || app.state.favorites_listed
+	c.shape = chosen.show_waveforms && !beside_map && width >= 300
+	c.folder = !beside_map && found && width >= 480
+	c.kind = !beside_map && !found && width >= 620
+	c.size = c.kind && chosen.show_size && width >= 700
+	c.length = beside_map || width >= 300
+	c.lead_width = INDEX_WIDTH*scale if c.ranked else LAMP_WIDTH
+	c.format_width, c.size_width = 44*scale, 72*scale
+	c.length_width = (72 if width >= 440 else 56)*scale
+	rest := app.workspace.list-2*ROW_PADDING-alicorn.SCROLLBAR_THICKNESS-c.lead_width-STAR_WIDTH-2*ROW_GAP
+	if c.kind { rest -= c.format_width+ROW_GAP }
+	if c.size { rest -= c.size_width+ROW_GAP }
+	if c.length { rest -= c.length_width+ROW_GAP }
+	if c.folder { c.folder_width = max(96*scale, rest*0.24) }
+	c.shape_width = THUMBNAIL_NARROW
+	if width >= 480 { c.shape_width = f32(int(clamp((rest-c.folder_width)*0.46, THUMBNAIL_LEAST, THUMBNAIL_MOST))) }
+	return
+}
+
+// after_shape is how far the waveform of a row ends before the row does.
+after_shape :: proc(c: Result_Columns) -> (width: f32) {
+	width = ROW_PADDING
+	if c.folder { width += c.folder_width+ROW_GAP }
+	if c.kind { width += c.format_width+ROW_GAP }
+	if c.size { width += c.size_width+ROW_GAP }
+	if c.length { width += c.length_width+ROW_GAP }
+	return
+}
+
+// Shape_Spot is a place on the waveform of one row.
+Shape_Spot :: struct {
+	row: alicorn.Semantic_ID,
+	fraction: f32,
+}
+
+// shape_at is the place on a row's waveform at x, if there is one.
+shape_at :: proc(app: ^App, rt: ^alicorn.Runtime, row: alicorn.Node_ID, x: f32) -> (spot: Shape_Spot, found: bool) {
+	if row == 0 { return }
+	entry := row_entry(app, rt, row) or_return
+	info := alicorn.node_info(rt, row) or_return
+	columns := result_columns(app, text_scale(rt))
+	if !columns.shape || entry.directory || entry.seconds <= 0 { return }
+	end := info.bounds.x+info.bounds.w-after_shape(columns)
+	if x < end-columns.shape_width || x > end { return }
+	return {punks_row_semantic_id(entry.id), (x-end+columns.shape_width)/columns.shape_width}, true
 }
 
 format_bytes :: proc(size: u64) -> string {
@@ -84,11 +130,12 @@ punks_entry_button :: proc(
 	list: alicorn.Semantic_Collection_Handle,
 	position: int,
 ) -> bool {
+	height := row_height(app)
 	id, activated := alicorn.button_begin(
 		ctx,
 		"",
 		key=alicorn.key_string(item.id),
-		style=ui.layout_style(.Row, width=-1, height=ROW_HEIGHT, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
+		style=ui.layout_style(.Row, width=-1, height=height, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
 		state=alicorn.Button_State{selected=selected},
 		content_style=alicorn.button_content_style(.Start, .Center, padding_x=ROW_PADDING, padding_y=0),
 		variant=.Toolbar,
@@ -96,7 +143,8 @@ punks_entry_button :: proc(
 	if id == 0 {
 		return false
 	}
-	_ = ui.motion_presence(ctx, id)
+	// The rows that stay move first, so that none passes over a name coming in.
+	_ = ui.motion_presence(ctx, id, delay=ROW_CLEARS)
 	states: alicorn.Semantic_States
 	if selected { states = alicorn.semantic_states_add(states, .Selected) }
 	_ = alicorn.semantic_collection_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
@@ -106,40 +154,46 @@ punks_entry_button :: proc(
 	})
 	_ = alicorn.tooltip(ctx, item.name)
 
-	ink := ui.rgb(ON_PLAY if selected else INK)
-	quiet := ui.rgb(ON_PLAY if selected else INK_2)
-	if ui.row(ctx, key="entry-lead", width=columns.index_width, height=16, align=.Center, justify=.End) {
-		status := app.state.playback.status
-		if (status == "playing" || status == "paused") && app.state.playback.file == item.path {
+	if selected || app.map_hover == position && app.state.similar.listed {
+		edge := ui.box(ctx, key="entry-edge", width=3, height=height, fill=ui.rgb(PLAY if selected else HOVER))
+		_ = alicorn.position_child(ctx, edge, alicorn.positioned(-ROW_PADDING, -ROW_PADDING))
+	}
+	ink := ui.rgb(FOCUS if selected else INK)
+	quiet := ui.rgb(INK_2)
+	status := app.state.playback.status
+	heard := (status == "playing" || status == "paused") && app.state.playback.file == item.path
+	if ui.row(ctx, key="entry-lead", width=columns.lead_width, height=16, align=.Center, justify=.End) {
+		if heard {
 			// Solid while it plays, hollow while paused.
-			lamp := ui.rgb(ON_PLAY if selected else PLAY)
+			lamp := ui.rgb(PLAY)
 			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else CLEAR, stroke=ui.border(2, lamp))
-		} else if item.directory {
-			_ = ui.icon(ctx, .Folder_Closed, key=alicorn.key_string("entry-icon"), size=14,
-				color_role=.Accent_Text if selected else .Muted_Text)
-		} else {
+		} else if columns.ranked {
 			_ = ui.text(ctx, fmt.tprintf("%d", position+1), key="entry-index", size=SIZE_LABEL, font=.Monospace, color=quiet)
 		}
 	}
 	if item.directory {
-		_ = ui.text(ctx, "", key="entry-star", style=ui.layout_style(width=STAR_WIDTH))
+		_ = ui.icon(ctx, .Folder_Closed, key=alicorn.key_string("entry-icon"), size=STAR_WIDTH)
 	} else {
 		// punks_pointer takes the press: a button here would add a stop for the
 		// Tab key to every row. F does the same from the keyboard.
 		glyph := Glyph.Star if item.favorite else .Star_Outline
-		star := Glyph_Ink.Off
-		if item.favorite { star = .Play }
-		if selected { star = .On_Play }
-		_ = alicorn.image(ctx, app.glyphs[glyph][star], key=alicorn.key_string("entry-star"),
+		_ = alicorn.image(ctx, app.glyphs[glyph][.Play if item.favorite else .Off], key=alicorn.key_string("entry-star"),
 			style=ui.layout_style(width=STAR_WIDTH, height=STAR_WIDTH))
 	}
 	_ = ui.text(ctx, item.name, key="entry-name", size=SIZE_ROW,
 		style=ui.layout_style(width=-1, grow=1),
 		text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=600 if selected else 400}, color=ink)
-	if columns.shape { render_thumbnail(ctx, item, columns.shape_width, ROW_HEIGHT-10, ui.rgb(ON_PLAY if selected else WAVE)) }
+	if columns.shape {
+		played, pointed := f32(-1), f32(-1)
+		if heard && item.seconds > 0 { played = clamp(f32(app.state.playback.position/item.seconds), 0, 1) }
+		if app.shape_hover.row == punks_row_semantic_id(item.id) { pointed = app.shape_hover.fraction }
+		render_thumbnail(ctx, item, columns.shape_width, height-8, played, pointed)
+	}
 	if columns.folder { result_cell(ctx, folder_column(app, item), "entry-folder", columns.folder_width, quiet) }
 	if columns.kind {
 		result_cell(ctx, "folder" if item.directory else item.format, "entry-format", columns.format_width, quiet, .Monospace)
+	}
+	if columns.size {
 		result_cell(ctx, "" if item.directory else format_bytes(item.size), "entry-size", columns.size_width, quiet, .Monospace)
 	}
 	if columns.length {
@@ -188,18 +242,22 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 		empty := app.state.total == 0 && !app.state.searching
 		if !empty {
 			render_result_headings(app, ctx, columns)
-			rule(ctx, "results-heading-rule", RULE)
+			focused := app.list_node != 0 && ctx.runtime.focus_visible && alicorn.focused_node(ctx.runtime) == app.list_node
+			rule(ctx, "results-heading-rule", FOCUS if focused else RULE)
 		}
+		ring := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme if empty else app.list_theme})
+		defer alicorn.style_environment_pop(ctx, ring)
 		if empty {
 			render_empty_results(app, ctx)
 		} else if list, opened := ui.virtual_list(
 			ctx,
 			app.state.total,
-			ROW_HEIGHT,
+			row_height(app),
 			key=alicorn.key_string("audio-results"),
 			grow=1,
 			label="Audio results",
 			focusable=true,
+			restore=app.list_restore,
 		); opened {
 			app.list_node = list.scroll.id
 			first, last := list.first, list.last
@@ -208,6 +266,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = ui.motion_continuity(ctx, list.content, .Slide)
 			if app.similar_shown != app.state.similar.listed { _ = ui.motion_cut(ctx, list.content) }
 			app.similar_shown = app.state.similar.listed
+			colors := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.row_theme})
 			for position := first; position < last; position += 1 {
 				local := position-app.window.offset
 				if local >= 0 && local < len(app.window.entries) &&
@@ -218,18 +277,24 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 						if row.directory {
 							op = "enter"
 						}
+						// A press on the waveform starts from there.
+						pressed := app.shape_press.row == punks_row_semantic_id(row.id)
+						seconds := f64(app.shape_press.fraction)*row.seconds if pressed else 0
+						app.shape_press = {}
 						send(app, Command{
 							op=op,
 							id=row.id,
 							index=row.index,
 							listing_revision=app.state.listing_revision,
-							audition=!row.directory,
+							audition=!row.directory && (pressed || settings_now(app).preview_on_click),
+							seconds=seconds,
 						})
 					}
 				} else {
-					_ = ui.text(ctx, "Loading…", style=ui.layout_style(height=ROW_HEIGHT), color=ui.rgb(INK_2))
+					_ = ui.text(ctx, "Loading…", key=alicorn.key_u64(u64(position)), style=ui.layout_style(height=row_height(app)), color=ui.rgb(INK_2))
 				}
 			}
+			alicorn.style_environment_pop(ctx, colors)
 			outside_window := first < app.window.offset || last > app.window.offset+len(app.window.entries)
 			if app.state.ready && last > first && outside_window {
 				offset := max(0, first-8)
@@ -283,17 +348,17 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 		heading :: proc(ctx: ^ui.UI, value, key: string, width: f32) {
 			_ = panel_label(ctx, value, key, ui.layout_style(width=width))
 		}
-		if ui.row(ctx, key="results-heading-lead", width=columns.index_width, height=16*text_scale(ctx.runtime), align=.Center, justify=.End) {
-			_ = panel_label(ctx, "#", "results-heading-index")
+		if ui.row(ctx, key="results-heading-lead", width=columns.lead_width, height=16*text_scale(ctx.runtime), align=.Center, justify=.End) {
+			if columns.ranked { _ = panel_label(ctx, "#", "results-heading-index") }
 		}
 		_ = ui.text(ctx, "", key="results-heading-star", style=ui.layout_style(width=STAR_WIDTH))
 		_ = panel_label(ctx, "NAME", "results-heading-name", ui.layout_style(grow=1))
-		if columns.shape { heading(ctx, "WAVEFORM" if columns.shape_width == THUMBNAIL_WIDTH else "WAVE", "results-heading-shape", columns.shape_width) }
+		if columns.shape { heading(ctx, "WAVEFORM" if columns.shape_width >= 80 else "WAVE", "results-heading-shape", columns.shape_width) }
 		if columns.folder { heading(ctx, "FOLDER", "results-heading-folder", columns.folder_width) }
 		if columns.kind {
 			heading(ctx, "TYPE", "results-heading-format", columns.format_width)
-			heading(ctx, "SIZE", "results-heading-size", columns.size_width)
 		}
+		if columns.size { heading(ctx, "SIZE", "results-heading-size", columns.size_width) }
 		if columns.length { heading(ctx, " LENGTH", "results-heading-length", columns.length_width) }
 		// The rows give up this much to the scrollbar; the row gap is part of it.
 		if app.list_scrollbar {
@@ -318,7 +383,7 @@ star_at :: proc(app: ^App, rt: ^alicorn.Runtime, row: alicorn.Node_ID, x: f32) -
 	if row == 0 { return }
 	entry = row_entry(app, rt, row) or_return
 	info := alicorn.node_info(rt, row) or_return
-	from := info.bounds.x+ROW_PADDING+INDEX_WIDTH*text_scale(rt)+ROW_GAP/2
+	from := info.bounds.x+ROW_PADDING+result_columns(app, text_scale(rt)).lead_width+ROW_GAP/2
 	return entry, !entry.directory && x >= from && x < from+STAR_WIDTH+ROW_GAP
 }
 
@@ -328,7 +393,17 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 	if event.kind == .Down && event.button == alicorn.POINTER_BUTTON_SECONDARY {
 		_ = open_row_menu(app, window, target, {event.x, event.y})
 	}
+	settings_pointer(app, window, event, target)
+	if event.kind == .Move {
+		spot, _ := shape_at(app, rt, target, event.x)
+		if spot != app.shape_hover {
+			app.shape_hover = spot
+			ui.invalidate(window, "another place on a waveform is under the pointer")
+		}
+	}
 	if event.kind == .Down {
+		app.shape_press = {}
+		if primary { app.shape_press, _ = shape_at(app, rt, target, event.x) }
 		app.file_drag_candidate = false
 		app.file_drag_candidate_node = 0
 		app.file_drag_candidate_path = ""

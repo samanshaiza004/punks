@@ -438,12 +438,61 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     // Another part of the same reference needs no path.
     c.send(json!({"v":1,"op":"find_similar","part":"attack"}));
     let s = c
-        .wait(|s| s.similar.status == "ready" && s.selected_index == -1)
+        .wait(|s| s.similar.status == "ready" && s.similar.part == punks_core::MatchPart::Attack)
         .1;
-    assert_eq!(s.similar.part, punks_core::MatchPart::Attack);
+    assert_eq!(s.selected_index, 0, "the closest match is chosen, unheard");
+    assert_eq!(s.playback.status, "idle");
     c.send(json!({"v":1,"op":"close_similar"}));
     let s = c.wait(|s| s.similar.status.is_empty()).1;
     assert_eq!(s.total, 1);
+}
+
+#[test]
+fn closing_similar_sounds_returns_to_the_place_in_a_long_folder() {
+    let f = Fixture::new(0);
+    for i in 0..300 {
+        std::fs::write(f.0.join(format!("{i:03}.wav")), tone(60.0 + i as f32)).unwrap();
+    }
+    let c = Client::new();
+    let s = c.open(&f);
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    c.wait(|s| s.indexing.indexed && !s.indexing.active);
+    c.send(json!({"v":1,"op":"window","offset":250,"listing_revision":s.listing_revision}));
+    let s = c.wait(|s| s.offset == 250).1;
+    let row = &c.window(s.entries).entries[5];
+    c.send(
+        json!({"v":1,"op":"select","id":row.id,"index":255,"listing_revision":s.listing_revision}),
+    );
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("255.wav")}));
+    let s = c.wait(|s| s.similar.listed).1;
+    assert_eq!(s.offset, 0);
+    c.send(json!({"v":1,"op":"close_similar"}));
+    let s = c.wait(|s| s.similar.status.is_empty()).1;
+    assert_eq!((s.offset, s.selected_index, s.total), (250, 255, 300));
+
+    // Another folder is not a return.
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("255.wav")}));
+    c.wait(|s| s.similar.listed);
+    c.send(json!({"v":1,"op":"reveal","path":f.0.join("007.wav")}));
+    let s = c.wait(|s| s.similar.status.is_empty()).1;
+    assert_eq!((s.offset, s.selected.name.as_str()), (0, "007.wav"));
+    c.send(json!({"v":1,"op":"reveal","path":f.0.join("290.wav")}));
+    let s = c.wait(|s| s.selected.name == "290.wav").1;
+    let window = c.window(s.entries);
+    assert!(window.entries.iter().any(|e| e.name == "290.wav"));
+}
+
+#[test]
+fn settings_are_published_and_refused_when_unknown() {
+    let c = Client::new();
+    let s = c.wait(|s| s.ready).1;
+    assert!(s.settings.preview_on_click && !s.settings.loop_preview);
+    c.send(json!({"v":1,"op":"settings","settings":{"density":"compact","loop_preview":true}}));
+    let s = c.wait(|s| s.settings.loop_preview).1;
+    assert_eq!(s.settings.density, punks_core::Density::Compact);
+    c.send(json!({"v":1,"op":"settings","settings":{"density":"huge"}}));
+    let s = c.wait(|s| !s.error.is_empty()).1;
+    assert!(s.settings.loop_preview, "a refused change changes nothing");
 }
 
 #[test]
@@ -498,7 +547,7 @@ fn thumbnails_follow_the_listing_without_changing_it_and_then_stop() {
     assert_eq!(broken.thumbnail.as_deref(), Some(""));
     assert_eq!(broken.seconds, None);
     let sound = &window.entries[1];
-    assert_eq!(sound.thumbnail.as_ref().unwrap().len(), 96);
+    assert_eq!(sound.thumbnail.as_ref().unwrap().len(), 2 * 160);
     assert_eq!(sound.seconds, Some(0.25));
     assert!(state.selected.thumbnail.is_none());
 
