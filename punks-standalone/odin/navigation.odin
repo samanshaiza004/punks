@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:unicode/utf8"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 import tree_view "alikit:tree_view"
@@ -38,6 +39,14 @@ punks_folder_tree_icon :: proc(_data: rawptr, _item: tree_view.Item) -> alicorn.
 
 punks_folder_tree_row_hook :: proc(_data: rawptr, ctx: ^ui.UI, item: tree_view.Item, _semantic: alicorn.Semantic_ID) {
 	_ = alicorn.tooltip(ctx, item.label)
+	// Tree rows paint nothing of their own, so a keyboard user needs a ring.
+	row := alicorn.current_node_parent(ctx)
+	ring := alicorn.surface_begin(ctx, .Focus, key=alicorn.key_string("folder-focus"),
+		style=ui.layout_style(.Row, width=-1, height=FOLDER_ROW_HEIGHT), fill=CLEAR,
+		stroke=alicorn.Paint_Stroke{color=ui.rgb(FOCUS), width=2}, stroke_placement=.Inside, label="folder focus ring")
+	_ = alicorn.visual_part_attach(ctx, ring, row, alicorn.visual_part_core(.Focus_Indicator), .Owner_Focus_Visible)
+	alicorn.surface_end(ctx)
+	_ = alicorn.position_child(ctx, ring, alicorn.positioned(0, 0, width_mode=.Fill_Available))
 }
 
 punks_folder_tree_apply_event :: proc(app: ^App, event: tree_view.Event) {
@@ -79,8 +88,8 @@ render_folder_tree :: proc(app: ^App, ctx: ^ui.UI) {
 			empty_label="No folders here",
 			loading_label="Loading folders…",
 			row_height=FOLDER_ROW_HEIGHT,
-			row_padding=6,
-			row_gap=10,
+			row_padding=7,
+			row_gap=8,
 			hide_disclosure=true,
 			icon_proc=punks_folder_tree_icon,
 			row_hook_proc=punks_folder_tree_row_hook,
@@ -90,112 +99,203 @@ render_folder_tree :: proc(app: ^App, ctx: ^ui.UI) {
 	punks_folder_tree_apply_event(app, event)
 }
 
-render_breadcrumbs :: proc(app: ^App, ctx: ^ui.UI) {
+crumb_width :: proc(name: string, scale: f32) -> f32 {
+	// Sized to its name, within limits, so that short names sit together.
+	return clamp(f32(utf8.rune_count_in_string(name))*7.6+12, 28, 148)*scale
+}
+
+// What the breadcrumbs take, so that the search field can have the rest.
+breadcrumbs_width :: proc(app: ^App, shown: int, scale: f32) -> f32 {
 	count := len(app.state.breadcrumbs)
+	if count == 0 { return 230*scale }
+	first := max(0, count-shown)
+	width := f32(0)
+	for index in first..<count {
+		width += crumb_width(app.state.breadcrumbs[index], scale)+2
+		if index > 0 { width += 10*scale }
+	}
+	if first > 0 && (count > shown+1 || shown > 1) { width += 30 }
+	return width
+}
+
+render_breadcrumbs :: proc(app: ^App, ctx: ^ui.UI, shown: int) {
+	count := len(app.state.breadcrumbs)
+	if app.state.favorites_listed {
+		_ = ui.text(ctx, "Favorites", key="location-favorites", size=SIZE_CONTROL,
+			style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		return
+	}
 	if count == 0 {
-		_ = ui.text(ctx, "Choose a folder to start browsing", color=alicorn.style_color(ctx, .Muted_Text))
+		_ = ui.text(ctx, "Choose a folder to start browsing", size=SIZE_CONTROL, color=ui.rgb(INK_2),
+			style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
 		return
 	}
-	if count > 4 {
-		if ui.button(
-			ctx,
-			app.state.breadcrumbs[0],
-			key=alicorn.key_string("breadcrumb-root"),
-			width=96,
-			height=32,
-			variant=.Quiet,
-			content_style=alicorn.button_content_style(.Start, .Center, padding_x=4, padding_y=0),
-		) {
-			send(app, Command{op="breadcrumb", index=0})
-		}
-		_ = ui.text(ctx, "›", color=alicorn.style_color(ctx, .Muted_Text))
-		if ui.button(
-			ctx,
-			"…",
-			key=alicorn.key_string("breadcrumb-overflow"),
-			width=32,
-			height=32,
-			variant=.Quiet,
-		) {
-			send(app, Command{op="breadcrumb", index=count-4})
-		}
-		_ = ui.text(ctx, "›", color=alicorn.style_color(ctx, .Muted_Text))
-		for index := count-3; index < count; index += 1 {
-			if index > count-3 {
-				_ = ui.text(ctx, "›", color=alicorn.style_color(ctx, .Muted_Text))
-			}
-			if ui.button(
-				ctx,
-				app.state.breadcrumbs[index],
-				key=alicorn.key_u64(u64(index)+0xB000),
-				width=128,
-				height=32,
-				variant=.Quiet,
-				content_style=alicorn.button_content_style(.Start, .Center, padding_x=4, padding_y=0),
-			) {
-				send(app, Command{op="breadcrumb", index=index})
-			}
-		}
-		return
-	}
-	for name, index in app.state.breadcrumbs {
+	scale := text_scale(ctx.runtime)
+	crumb :: proc(app: ^App, ctx: ^ui.UI, index: int, scale: f32) {
+		name := app.state.breadcrumbs[index]
+		current := index == len(app.state.breadcrumbs)-1
 		if index > 0 {
-			_ = ui.text(ctx, "›", color=alicorn.style_color(ctx, .Muted_Text))
+			_ = ui.text(ctx, "/", key=alicorn.key_u64(u64(index)+0xA000), color=ui.rgb(INK_2), font=.Monospace)
 		}
-		if ui.button(
-			ctx,
-			name,
-			key=alicorn.key_u64(u64(index)+0xB000),
-			width=128,
-			height=32,
-			variant=.Quiet,
-			content_style=alicorn.button_content_style(.Start, .Center, padding_x=4, padding_y=0),
-		) {
+		width := crumb_width(name, scale)
+		if ui.button(ctx, name, key=alicorn.key_u64(u64(index)+0xB000), width=width, height=30, variant=.Quiet,
+			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_size=SIZE_CONTROL, font_weight=700 if current else 400},
+			content_style=alicorn.button_content_style(.Start, .Center, padding_x=4, padding_y=0)) {
 			send(app, Command{op="breadcrumb", index=index})
+		}
+	}
+	// The root, an ellipsis for what is left out, and the last few.
+	first := max(0, count-shown)
+	if first > 0 {
+		if count > shown+1 || shown > 1 {
+			if ui.button(ctx, "…", key=alicorn.key_string("breadcrumb-overflow"), width=28, height=30, variant=.Quiet) {
+				send(app, Command{op="breadcrumb", index=first-1})
+			}
+		}
+	}
+	for index in first..<count { crumb(app, ctx, index, scale) }
+}
+
+// toolbar_stacked is whether the toolbar needs two rows. It depends on the
+// window, not on the sidebar, so that nothing jumps while that folds away.
+toolbar_stacked :: proc(app: ^App, scale: f32) -> bool {
+	width := f32(app.viewport_width)
+	if app.viewport_width >= SIDEBAR_MIN_WINDOW { width -= SIDEBAR_WIDTH }
+	return width < 560*scale
+}
+
+toolbar_height :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 {
+	scale := text_scale(rt)
+	height := max(32, 30*scale)
+	return 2*height+14 if toolbar_stacked(app, scale) else height+16
+}
+
+render_location_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
+	scale := text_scale(ctx.runtime)
+	height := max(32, 30*scale)
+	// One row where it fits, or the location above the search.
+	if !toolbar_stacked(app, scale) {
+		if ui.row(ctx, key="toolbar", height=height+16, gap=8, align=.Center, clip=true, label="toolbar") {
+			toolbar_inset(ctx, "toolbar-start")
+			toolbar_up(app, ctx, height)
+			shown := 3 if main_width(app) >= 720 else 1
+			if ui.row(ctx, key="location-breadcrumbs", width=breadcrumbs_width(app, shown, scale), height=height, gap=2, align=.Center, clip=true, label="location-breadcrumbs") {
+				render_breadcrumbs(app, ctx, shown)
+			}
+			if ui.row(ctx, key="search-toolbar", grow=1, height=height, gap=8, align=.Center, label="search-toolbar") {
+				toolbar_search(app, ctx, height)
+			}
+			toolbar_open(app, ctx, height)
+			toolbar_inset(ctx, "toolbar-end")
+		}
+		return
+	}
+	if ui.column(ctx, key="toolbar", height=2*height+14, gap=2, justify=.Center, clip=true, label="toolbar") {
+		if ui.row(ctx, key="location-toolbar", height=height, gap=8, align=.Center, clip=true, label="location-toolbar") {
+			toolbar_inset(ctx, "toolbar-start")
+			toolbar_up(app, ctx, height)
+			if ui.row(ctx, key="location-breadcrumbs", grow=1, height=height, gap=2, align=.Center, clip=true, label="location-breadcrumbs") {
+				render_breadcrumbs(app, ctx, 3 if main_width(app) >= 640 else 1)
+			}
+			toolbar_open(app, ctx, height)
+			toolbar_inset(ctx, "toolbar-end")
+		}
+		if ui.row(ctx, key="search-toolbar", height=height+4, gap=8, align=.Center, label="search-toolbar") {
+			toolbar_inset(ctx, "search-start")
+			toolbar_search(app, ctx, height)
+			toolbar_inset(ctx, "search-end")
 		}
 	}
 }
 
-render_location_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
-	if ui.row(ctx, height=36, gap=8, align=.Center, label="location-toolbar") {
-		if ui.button(
-			ctx,
-			"Up",
-			key=alicorn.key_string("navigate-up"),
-			width=48,
-			height=32,
-			state=ui.Button_State{disabled=!app.state.can_navigate_up},
-			variant=.Quiet,
-		) {
-			send(app, Command{op="up"})
-		}
-		if ui.row(ctx, grow=1, height=32, gap=4, align=.Center, clip=true, label="location-breadcrumbs") {
-			render_breadcrumbs(app, ctx)
-		}
-		if ui.button(ctx, "Open folder", key=alicorn.key_string("open-folder"), width=104, height=32, variant=.Toolbar) {
-			open_folder(app, ui.window_of(ctx))
-		}
+toolbar_inset :: proc(ctx: ^ui.UI, key: string) {
+	_ = ui.text(ctx, "", key=key, style=ui.layout_style(width=2))
+}
+
+toolbar_up :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
+	if key_button(app, ctx, "Back", "navigate-back", 30, height,
+		{glyph=.Back, quiet=true, disabled=!app.state.can_go_back, tip="Back (Alt+Left)"}) {
+		send(app, Command{op="back"})
 	}
-	if ui.row(ctx, height=38, gap=10, align=.Center, label="search-toolbar") {
-		field := ui.text_field(
+	if key_button(app, ctx, "Forward", "navigate-forward", 30, height,
+		{glyph=.Forward, quiet=true, disabled=!app.state.can_go_forward, tip="Forward (Alt+Right)"}) {
+		send(app, Command{op="forward"})
+	}
+	if key_button(app, ctx, "Up", "navigate-up", 32, height,
+		{glyph=.Up, quiet=true, disabled=!app.state.can_navigate_up, tip="Up one folder"}) {
+		send(app, Command{op="up"})
+	}
+}
+
+toolbar_open :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
+	// With no folder yet, the results area offers it instead.
+	if len(app.state.breadcrumbs) == 0 { return }
+	if key_button(app, ctx, "Open folder", "open-folder", 100*text_scale(ctx.runtime), height, {label="Open folder", quiet=true}) {
+		open_folder(app, ui.window_of(ctx))
+	}
+}
+
+toolbar_search :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
+	// The field and, while it is empty, what it is for, in the same cell.
+	field: ui.Text_Field_Response
+	columns := [1]alicorn.Grid_Track{alicorn.grid_fraction(1)}
+	rows := [1]alicorn.Grid_Track{alicorn.grid_fixed(height)}
+	if alicorn.grid_begin(ctx, alicorn.key_string("search-field"), columns[:], rows[:],
+		style=ui.layout_style(height=height, grow=1, clip=true)) != 0 {
+		field = ui.text_field(
 			ctx,
 			"Search",
 			&app.search,
 			key=alicorn.key_string("search"),
-			style=ui.layout_style(.Row, grow=1, height=36),
+			style=ui.layout_style(.Row, height=height),
+			label_visible=false,
 		)
-		app.search_node = field.node
-		if field.changed {
-			app.pending_search = true
-			_ = ui.schedule_after(ctx, .Frequent, 150_000_000)
+		_ = alicorn.grid_cell(ctx, field.node, 0, 0)
+		if len(app.search.text) == 0 {
+			hint := alicorn.container_begin(ctx, .Container, key="search-hint",
+				style=ui.layout_style(.Row, height=height, padding=8, align=.Center, clip=true))
+			_ = ui.text(ctx, "Search names", key="search-hint-text", size=SIZE_CONTROL, color=ui.rgb(INK_2),
+				decorative=true, style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+			alicorn.container_end(ctx)
+			_ = alicorn.grid_cell(ctx, hint, 0, 0)
 		}
-		if field.submitted {
-			app.pending_search = false
-			_ = ui.cancel_scheduled_wake(ui.window_of(ctx), .Frequent)
-			send(app, Command{op="search", query=app.search.text})
+		alicorn.grid_end(ctx)
+	}
+	app.search_node = field.node
+	if field.changed {
+		app.pending_search = true
+		app.search_due_ns = ui.monotonic_now_ns(ctx)+150_000_000
+		frequent_schedule(app, ui.window_of(ctx))
+	}
+	if field.submitted {
+		app.pending_search = false
+		frequent_schedule(app, ui.window_of(ctx))
+		send(app, Command{op="search", query=app.search.text})
+	}
+	_ = ui.text(ctx, counted(app.state.total, "result"), key="result-count", size=SIZE_META, font=.Monospace,
+		color=ui.rgb(INK_2))
+}
+
+clear_search :: proc(app: ^App, ctx: ^ui.UI) {
+	_ = ui.text_buffer_set(&app.search, "")
+	app.pending_search = false
+	frequent_schedule(app, ui.window_of(ctx))
+	send(app, Command{op="search", query=""})
+}
+
+render_favorites_item :: proc(app: ^App, ctx: ^ui.UI) {
+	scale := text_scale(ctx.runtime)
+	listed := app.state.favorites_listed
+	if ui.row(ctx, key="sidebar-favorites", height=30*scale, gap=8, align=.Center, clip=true) {
+		_ = alicorn.image(ctx, app.glyphs[.Star][.Play], key=alicorn.key_string("sidebar-star"), style=ui.layout_style(width=14, height=14))
+		if ui.button(ctx, "Favorites", key=alicorn.key_string("show-favorites"), height=28*scale, grow=1, variant=.Quiet,
+			state=ui.Button_State{selected=listed},
+			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_size=SIZE_FOLDER+0.5, font_weight=600},
+			content_style=alicorn.button_content_style(.Start, .Center, padding_x=6, padding_y=0)) {
+			send(app, Command{op="close_favorites" if listed else "show_favorites"})
 		}
-		count_label := fmt.tprintf("%d results", app.state.total)
-		_ = ui.text(ctx, count_label, color=alicorn.style_color(ctx, .Muted_Text))
+		_ = ui.text(ctx, fmt.tprintf("%d", app.state.favorite_count), key="sidebar-favorite-count", size=SIZE_META,
+			font=.Monospace, color=ui.rgb(INK_2))
 	}
 }
 
@@ -206,25 +306,32 @@ render_sidebar :: proc(app: ^App, ctx: ^ui.UI) {
 		height=-1,
 		grow=1,
 		padding=12,
-		gap=10,
+		gap=6,
 		clip=true,
-		radius=5,
+		fill=ui.rgb(BODY),
 		label="Library",
-		material=app.materials.recessed,
-		physical_height=-1.75,
 	) {
-		_ = ui.text(ctx, "LIBRARY", size=12, color=alicorn.style_color(ctx, .Muted_Text))
+		render_favorites_item(app, ctx)
+		rule(ctx, "sidebar-favorites-rule")
+		_ = panel_label(ctx, "LIBRARY", "sidebar-library-label")
 		location := "No folder selected"
 		if len(app.state.breadcrumbs) > 0 {
 			location = app.state.breadcrumbs[len(app.state.breadcrumbs)-1]
 		}
-		_ = ui.text(ctx, location, size=17)
-		_ = ui.text(ctx, "FOLDERS", size=12, color=alicorn.style_color(ctx, .Muted_Text))
+		_ = ui.text(ctx, location, key="sidebar-location", size=SIZE_FOLDER+0.5, style=ui.layout_style(width=-1),
+			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		rule(ctx, "sidebar-rule", RULE)
+		_ = panel_label(ctx, "FOLDERS", "sidebar-folders-label")
 		if len(app.state.breadcrumbs) == 0 {
 			app.folder_node = 0
-			_ = ui.text(ctx, "Open a sample folder to browse its subfolders.", color=alicorn.style_color(ctx, .Muted_Text))
+			_ = ui.text(ctx, "Open a sample folder to browse its subfolders.", size=SIZE_CONTROL, color=ui.rgb(INK_2))
 		} else {
+			// Folder names are navigation: smaller than the results they lead to.
+			scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{
+				text_scale=text_scale(ctx.runtime)*SIZE_FOLDER/alicorn.DEFAULT_TEXT_SIZE,
+			})
 			render_folder_tree(app, ctx)
+			alicorn.style_environment_pop(ctx, scope)
 		}
 	}
 }

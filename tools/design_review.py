@@ -59,7 +59,7 @@ def searched(text, result):
 
 
 # Keeps the pointer's tooltip and hover state out of the frame.
-AWAY = ["--hover", "Search"]
+AWAY = ["--hover", "key:application-status"]
 
 PICK = "808 Kick - Long.wav"
 
@@ -76,7 +76,11 @@ INDEX = arrowed(2) + press("s") + wait("Index sounds")
 # the reference afterwards gives the search and the status line time to arrive; the
 # second time leaves focus in the same place however early the results came.
 REPLAY = click("Play reference") + wait("Pause") + wait("Start")
-SIMILAR = INDEX + click("Index sounds") + wait("Overall") + REPLAY * 2
+# The advance finishes the change to the workspace of similar sounds. Down then
+# chooses the closest match, which the comparison shows as B.
+OPEN = ["--advance", "300"]
+FIRST = press("Down") + wait("Pause") + wait("Start")
+SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
 
 # name, folder in the fixture (None: no folder), steps, and what differs.
 SCENES = {
@@ -94,7 +98,12 @@ SCENES = {
                    + searched("zzqx", "Pause") + click("Stop") + wait("Start") + AWAY, {}),
     "similar-ask": ("Drum kits", INDEX + AWAY, {}),
     "similar": ("Drum kits", SIMILAR + AWAY, {}),
-    "similar-attack": ("Drum kits", SIMILAR + click("Attack") + REPLAY * 2 + AWAY, {}),
+    "similar-attack": ("Drum kits", SIMILAR + click("Attack") + REPLAY + FIRST + AWAY, {}),
+    # Half way between the two workspaces.
+    "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "100"], {"varies": True}),
+    # From match to match: the second reference, with the first behind it.
+    "similar-again": ("Drum kits", SIMILAR + click("Find similar") + REPLAY + FIRST + AWAY, {}),
+    "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + FIRST + AWAY, {}),
     # The refusal brings no new control, so the loop is played through while it arrives.
     "too-long": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause")
                  + click("Stop") + wait("Start") + press("s") + wait("Play reference")
@@ -352,8 +361,12 @@ def run(exe, out, jobs, label, renderer):
     try:
         fixture = os.path.join(work, "fixture")
         generate(fixture)
-        with concurrent.futures.ThreadPoolExecutor(3) as pool:
-            results = list(pool.map(lambda job: capture(exe, fixture, work, out, job, renderer), jobs))
+        # Indexing keeps the disk busy: several at once are slower than one after
+        # another, and slow enough for a step to give up waiting.
+        with concurrent.futures.ThreadPoolExecutor(2) as quick, concurrent.futures.ThreadPoolExecutor(1) as indexing:
+            started_jobs = [(indexing if "Overall" in SCENES[job[0]][1] else quick)
+                            .submit(capture, exe, fixture, work, out, job, renderer) for job in jobs]
+            results = [f.result() for f in started_jobs]
     finally:
         shutil.rmtree(work, ignore_errors=True)
     seconds = round(time.monotonic() - started, 1)

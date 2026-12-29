@@ -37,6 +37,11 @@ layout_test_bounds :: proc(t: ^testing.T, rt: ^alicorn.Runtime, key: string, kin
 	return info.bounds
 }
 
+layout_test_name :: proc(rt: ^alicorn.Runtime, id: alicorn.Node_ID) -> string {
+	semantic, _ := alicorn.semantic_node_lookup(rt, alicorn.semantic_visual_id(id))
+	return semantic.label
+}
+
 // build describes one frame on a bare Runtime, as a host would, for the tests
 // that measure retained geometry. program_test.odin runs the whole program.
 build :: proc(app: ^App, rt: ^alicorn.Runtime, _width, _height: int, dpi: f32) -> alicorn.Node_ID {
@@ -61,20 +66,6 @@ canvas_node :: proc(rt: ^alicorn.Runtime, key: string) -> alicorn.Node_ID {
 	return node
 }
 
-audition_circle_test_describe :: proc(rt: ^alicorn.Runtime, app: ^App, activated: ^bool = nil) -> alicorn.Node_ID {
-	ctx, needed := alicorn.begin_frame(rt)
-	if !needed { return 0 }
-	_ = alicorn.container_begin(&ctx, .Root,
-		style=ui.layout_style(.Column, width=120, height=100, align=.Center, justify=.Center))
-	scope := alicorn.style_environment_push(&ctx, alicorn.Style_Environment{theme=app.theme})
-	id, clicked := audition_play_pause_button(&ctx, "Start", false, false, 0.25, 40)
-	if activated != nil { activated^ = clicked }
-	alicorn.style_environment_pop(&ctx, scope)
-	alicorn.container_end(&ctx)
-	alicorn.end_frame(&ctx)
-	return id
-}
-
 @(test)
 test_workspace_geometry_survives_resize :: proc(t: ^testing.T) {
 	app := layout_test_app()
@@ -91,10 +82,7 @@ test_workspace_geometry_survives_resize :: proc(t: ^testing.T) {
 		deck := layout_test_bounds(t, &rt, "audition-deck", .Container)
 		workspace := layout_test_bounds(t, &rt, "punks-workspace", .Container)
 		list := layout_test_bounds(t, &rt, "audio-results", .Scroll_Region)
-		workspace_inset, has_workspace_inset := alicorn.style_extension_length(&rt, app.theme, app.style_roles.workspace_inset)
-		expected_header_y := f32(10)
-		if has_workspace_inset { expected_header_y = workspace_inset.logical_units }
-		testing.expect(t, abs(header.y-expected_header_y) <= 0.02 && abs(header.h-42) <= 0.02,
+		testing.expect(t, abs(header.y) <= 0.02 && abs(header.h-TITLE_HEIGHT) <= 0.02,
 			"the header must stay at the top, without an empty expanding sibling")
 		testing.expect(t, workspace.x == 0 && workspace.y == 0 &&
 			workspace.w == f32(size[0]) && workspace.h == f32(size[1]),
@@ -103,7 +91,7 @@ test_workspace_geometry_survives_resize :: proc(t: ^testing.T) {
 			fmt.tprintf("results/list must retain usable space at %dx%d: %.2f / %.2f", size[0], size[1], results.h, list.h))
 		testing.expect(t, results.y > header.y+header.h && deck.y >= results.y+results.h,
 			"header, results and deck must remain in their own vertical bands")
-		testing.expect(t, deck.h > 0 && deck.y+deck.h <= f32(size[1])-26,
+		testing.expect(t, deck.h > 0 && deck.y+deck.h <= f32(size[1])-STATUS_HEIGHT,
 			"the listening deck must remain above the status line")
 		testing.expect(t, rt.diagnostic == "",
 			fmt.tprintf("the layout must have no identity or scope diagnostics: %s", rt.diagnostic))
@@ -114,78 +102,19 @@ layout_test_same_bounds :: proc(a, b: alicorn.Rect) -> bool {
 	return abs(a.x-b.x) <= 0.02 && abs(a.y-b.y) <= 0.02 && abs(a.w-b.w) <= 0.02 && abs(a.h-b.h) <= 0.02
 }
 
+// Text must read on every surface it is drawn on, and the edges of controls and
+// the signal colors must show against them.
 @(test)
-test_audition_play_button_uses_circle_hit_and_keeps_button_semantics :: proc(t: ^testing.T) {
-	app := App{}
-	rt := alicorn.new_runtime({0, 0, 120, 100})
-	defer alicorn.destroy_runtime(&rt)
-	punks_styles_ensure(&app, &rt)
-	id := audition_circle_test_describe(&rt, &app)
-	info, has_info := alicorn.node_info(&rt, id)
-	semantic, has_semantic := alicorn.semantic_node_lookup(&rt, alicorn.semantic_visual_id(id))
-	testing.expect(t, has_info && info.bounds.w == 40 && info.bounds.h == 40,
-		"the custom transport should retain a square layout allocation for focus and accessibility")
-	testing.expect(t, has_semantic && semantic.role == .Button && semantic.label == "Start" &&
-		semantic.has_bounds && semantic.bounds == info.bounds &&
-		alicorn.semantic_actions_has(semantic.actions, .Press),
-		"the circle should keep the ordinary Button name, Press action, and rectangular accessibility bounds")
-	if !has_info { return }
-	corners := [4][2]f32{
-		{info.bounds.x+1, info.bounds.y+1},
-		{info.bounds.x+info.bounds.w-1, info.bounds.y+1},
-		{info.bounds.x+1, info.bounds.y+info.bounds.h-1},
-		{info.bounds.x+info.bounds.w-1, info.bounds.y+info.bounds.h-1},
+test_palette_contrast :: proc(t: ^testing.T) {
+	expect :: proc(t: ^testing.T, ink, ground: u32, least: f32, what: string, loc := #caller_location) {
+		ratio := alicorn.color_contrast_ratio(ui.rgb(ink), ui.rgb(ground))
+		testing.expectf(t, ratio >= least, "%s: %.2f, needs %.1f", what, ratio, least, loc=loc)
 	}
-	for point in corners {
-		target := alicorn.hit_test(&rt, point.x, point.y)
-		testing.expect(t, target != id, "a point in each rectangular allocation corner must fall outside the circular hit target")
-		_ = alicorn.process_pointer(&rt, alicorn.Pointer_Event{
-			kind=.Down, x=point.x, y=point.y, button=alicorn.POINTER_BUTTON_PRIMARY,
-		})
-		_ = alicorn.process_pointer(&rt, alicorn.Pointer_Event{
-			kind=.Up, x=point.x, y=point.y, button=alicorn.POINTER_BUTTON_PRIMARY,
-		})
-		activated := false
-		_ = audition_circle_test_describe(&rt, &app, &activated)
-		testing.expect(t, !activated, "a corner click must not activate playback")
+	for ground in ([?]u32{BODY, PAPER, KEY}) {
+		for ink in ([?]u32{INK, INK_2, PLAY, WAVE, DANGER}) { expect(t, ink, ground, 4.5, fmt.tprintf("%06x on %06x", ink, ground)) }
+		for edge in ([?]u32{EDGE, THUMB, FOCUS}) { expect(t, edge, ground, 3, fmt.tprintf("edge %06x on %06x", edge, ground)) }
 	}
-	center := [2]f32{info.bounds.x+info.bounds.w/2, info.bounds.y+info.bounds.h/2}
-	_ = alicorn.process_pointer(&rt, alicorn.Pointer_Event{
-		kind=.Down, x=center.x, y=center.y, button=alicorn.POINTER_BUTTON_PRIMARY,
-	})
-	_ = alicorn.process_pointer(&rt, alicorn.Pointer_Event{
-		kind=.Up, x=center.x, y=center.y, button=alicorn.POINTER_BUTTON_PRIMARY,
-	})
-	activated := false
-	_ = audition_circle_test_describe(&rt, &app, &activated)
-	testing.expect(t, activated, "a click inside the circle must activate playback")
-	testing.expect(t, alicorn.focus(&rt, id) && alicorn.activate_focused(&rt, .Space),
-		"the custom presentation should remain keyboard focusable and Space-activatable")
-	activated = false
-	_ = audition_circle_test_describe(&rt, &app, &activated)
-	testing.expect(t, activated, "Space should dispatch through the same Button activation contract")
-}
-
-@(test)
-test_audition_progress_uses_only_valid_backend_playback_values :: proc(t: ^testing.T) {
-	fraction, available := audition_playback_progress(Playback{
-		status="playing", position=25, duration=100,
-	})
-	testing.expect(t, available && abs(fraction-0.25) < 0.001,
-		"playing progress should reflect the latest backend position and duration")
-	fraction, available = audition_playback_progress(Playback{
-		status="paused", position=125, duration=100,
-	})
-	testing.expect(t, available && fraction == 1,
-		"paused progress should remain visible and clamp to the end of the track")
-	_, available = audition_playback_progress(Playback{
-		status="idle", position=25, duration=100,
-	})
-	testing.expect(t, !available, "idle playback should not show a stale progress arc")
-	_, available = audition_playback_progress(Playback{
-		status="playing", position=25, duration=0,
-	})
-	testing.expect(t, !available, "a missing or invalid duration must not produce an arc")
+	for ground in ([?]u32{PLAY, REF, CAND}) { expect(t, ON_PLAY, ground, 4.5, fmt.tprintf("ink on %06x", ground)) }
 }
 
 // The compact case composes the same deck beneath a growing results surface
@@ -216,10 +145,9 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 	}
 	regions := [?]struct {key: string, kind: alicorn.Node_Kind}{
 		{"results-surface", .Container}, {"audition-deck", .Container},
-		{"audition-deck-highlight", .Container},
 		{"audition-track-info", .Container}, {"waveform-timeline", .Grid},
 		{"audition-status-indicator", .Container},
-		{"waveform-footer", .Grid}, {"audition-transport", .Container},
+		{"audition-transport", .Container}, {"audition-time-window", .Container},
 		{"audition-volume-row", .Container}, {"audition-start-pause", .Button},
 		{"waveform-current-time", .Text}, {"waveform-status", .Text},
 	}
@@ -263,6 +191,11 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 			audition_stability_describe(&app, &rt, scenario.width, scenario.height, scenario.compact_fixture)
 			for region, index in regions {
 				bounds := layout_test_bounds(t, &rt, region.key, region.kind)
+				// The time window is as wide as its figures; what follows it moves over.
+				if region.key == "audition-transport" || region.key == "audition-time-window" || region.key == "waveform-current-time" ||
+						region.key == "audition-volume-row" || region.key == "waveform-status" {
+					bounds.x, bounds.w = 0, 0
+				}
 				id, _ := alicorn.node_by_key(&rt, alicorn.key_string(region.key), region.kind)
 				if phase == 0 { original[index] = bounds; identities[index] = id }
 				else {
@@ -271,24 +204,11 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 							scenario.width, scenario.height, scenario.scale, original[index], bounds))
 				}
 			}
-			deck := layout_test_bounds(t, &rt, "audition-deck", .Container)
-			deck_highlight := layout_test_bounds(t, &rt, "audition-deck-highlight", .Container)
-			deck_inset, has_deck_inset := alicorn.style_extension_length(&rt, app.theme, app.style_roles.deck_inset)
-			expected_deck_inset := f32(12)
-			if has_deck_inset { expected_deck_inset = deck_inset.logical_units }
-			testing.expect(t, layout_test_same_bounds(deck_highlight,
-				alicorn.Rect{deck.x+expected_deck_inset, deck.y+1, deck.w-2*expected_deck_inset, 2}),
-				"the positioned deck highlight should stay inside top padding without changing the deck layout")
-			footer, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-footer"), .Grid)
-			for child, index in rt.nodes[footer].children {
-				node := rt.nodes[child]
+			for key in ([?]string{"waveform-current-time", "waveform-status"}) {
+				id, _ := alicorn.node_by_key(&rt, alicorn.key_string(key), .Text)
+				node := rt.nodes[id]
 				testing.expect(t, node.text_style.overflow == .Ellipsis && len(node.text_run.lines) <= 1 &&
-					node.text_run.height <= node.bounds.h+0.02, "footer text must remain on one line inside its assigned band")
-				if index > 0 {
-					previous := rt.nodes[rt.nodes[footer].children[index-1]].bounds
-					testing.expect(t, previous.x+previous.w <= node.bounds.x+0.02,
-						"numeric time and status slots must not overlap")
-				}
+					node.text_run.height <= node.bounds.h+0.02, "time and status must remain on one line inside their bands")
 			}
 			for band_key in ([?]string{"audition-track-info", "audition-transport", "audition-volume-row"}) {
 				band, _ := alicorn.node_by_key(&rt, alicorn.key_string(band_key), .Container)
@@ -364,9 +284,9 @@ test_audition_controls_fit_narrow_large_text_and_retain_focus :: proc(t: ^testin
 		start_pause.x+start_pause.w <= stop.x && stop.x+stop.w <= next.x
 	controls_inside := previous.x >= deck.x && next.x+next.w <= deck.x+deck.w &&
 		previous.y >= deck.y && next.y+next.h <= deck.y+deck.h
-	testing.expect(t, start_found && rt.nodes[start_id].label == "Pause",
+	testing.expect(t, start_found && layout_test_name(&rt, start_id) == "Pause",
 		"playing state should expose the Pause action")
-	testing.expect(t, stop_found && rt.nodes[stop_id].label == "Stop",
+	testing.expect(t, stop_found && layout_test_name(&rt, stop_id) == "Stop",
 		"Stop should remain a separate action")
 	testing.expect(t, has_seek && has_volume,
 		"loaded playback should expose waveform seek semantics and the volume slider")
@@ -381,7 +301,7 @@ test_audition_controls_fit_narrow_large_text_and_retain_focus :: proc(t: ^testin
 	_ = layout_test_build(&app, &rt, 620, 720, 1)
 	updated_start_id, updated_start_found := alicorn.node_by_key(&rt, alicorn.key_string("audition-start-pause"), .Button)
 	updated_volume_id, updated_volume_found := alicorn.node_by_key(&rt, alicorn.key_string("audition-volume"), .Slider)
-	testing.expect(t, updated_start_found && rt.nodes[updated_start_id].label == "Start",
+	testing.expect(t, updated_start_found && layout_test_name(&rt, updated_start_id) == "Start",
 		"paused playback should offer Start to resume")
 	testing.expect(t, updated_volume_found && updated_volume_id == volume_id &&
 		alicorn.focused_node(&rt) == volume_id,
@@ -620,5 +540,80 @@ test_audition_view_gives_each_state_one_message :: proc(t: ^testing.T) {
 	for c in cases {
 		view := audition_view(c.facts)
 		testing.expect(t, view == c.view, fmt.tprintf("%s: %v", c.name, view))
+	}
+}
+
+play_key :: proc(t: ^testing.T, rt: ^alicorn.Runtime) -> (node: alicorn.Semantic_Node, id: alicorn.Node_ID) {
+	found: bool
+	id, found = alicorn.node_by_key(rt, alicorn.key_string("audition-start-pause"), .Button)
+	testing.expect(t, found, "the play key")
+	node, found = alicorn.semantic_node_lookup(rt, alicorn.semantic_visual_id(id))
+	testing.expect(t, found, "the play key has semantics")
+	return
+}
+
+@(test)
+test_play_key_says_what_it_does_and_when_it_cannot :: proc(t: ^testing.T) {
+	app := layout_test_app()
+	app.search, _ = ui.text_buffer("", context.allocator)
+	defer ui.text_buffer_destroy(&app.search)
+	selected := app.state.selected
+	app.state.selected = {}
+	rt := alicorn.new_runtime({0, 0, 1100, 760})
+	defer alicorn.destroy_runtime(&rt)
+	expect :: proc(t: ^testing.T, app: ^App, rt: ^alicorn.Runtime, name: string, enabled: bool) {
+		alicorn.invalidate_root(rt, "play key state")
+		_ = layout_test_build(app, rt, 1100, 760, 1)
+		key, _ := play_key(t, rt)
+		testing.expectf(t, key.role == .Button && key.label == name, "expected the %s button, got %v %q", name, key.role, key.label)
+		testing.expectf(t, alicorn.semantic_actions_has(key.actions, .Press) == enabled &&
+			(.Disabled in key.states) == !enabled, "%s should be enabled=%v: %v %v", name, enabled, key.states, key.actions)
+	}
+	expect(t, &app, &rt, "Start", false)
+	testing.expect_value(t, playback_command(&app).op, "play")
+
+	// A file in the deck with no selected row, as after a sound search starts.
+	app.state.waveform_file = "library/reference.wav"
+	expect(t, &app, &rt, "Start", true)
+	replay := playback_command(&app)
+	testing.expect(t, replay.op == "play_file" && replay.path == app.state.waveform_file, "Play replays the file in the deck")
+
+	app.state.selected = selected
+	expect(t, &app, &rt, "Start", true)
+	testing.expect_value(t, playback_command(&app).op, "play")
+	app.state.playback.status = "playing"
+	expect(t, &app, &rt, "Pause", true)
+	testing.expect_value(t, playback_command(&app).op, "pause")
+	app.state.playback.status = "paused"
+	expect(t, &app, &rt, "Start", true)
+	testing.expect_value(t, playback_command(&app).op, "resume")
+}
+
+@(test)
+test_playing_leaves_the_app_idle_with_and_without_reduced_motion :: proc(t: ^testing.T) {
+	for reduced in ([?]bool{false, true}) {
+		app := layout_test_app()
+		app.search, _ = ui.text_buffer("", context.allocator)
+		defer ui.text_buffer_destroy(&app.search)
+		rt := alicorn.new_runtime({0, 0, 1100, 760})
+		defer alicorn.destroy_runtime(&rt)
+		_ = alicorn.style_root_accessibility_set(&rt, alicorn.Accessibility_Appearance_Preferences{reduce_motion=reduced})
+		_ = layout_test_build(&app, &rt, 1100, 760, 1)
+		now := i64(0)
+		for status in ([?]string{"playing", "idle"}) {
+			app.state.playback.status = status
+			alicorn.invalidate_root(&rt, "playback changed")
+			_ = layout_test_build(&app, &rt, 1100, 760, 1)
+			if reduced {
+				testing.expectf(t, alicorn.motion_activity(&rt).active_owners == 0, "reduced motion animates nothing when %s", status)
+			}
+			builds := app.builds
+			now += 2_000_000_000
+			_ = alicorn.motion_tick(&rt, alicorn.Motion_Time(now))
+			now += 100_000_000
+			_ = alicorn.motion_tick(&rt, alicorn.Motion_Time(now))
+			testing.expectf(t, alicorn.motion_activity(&rt).active_owners == 0 && app.builds == builds,
+				"the app must be at rest after %s (reduced=%v)", status, reduced)
+		}
 	}
 }

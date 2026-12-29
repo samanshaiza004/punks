@@ -38,7 +38,10 @@ and a few stable keys; update the table when a redesign renames one.
 | `search` | Filename search with duplicate names |
 | `no-results` | A search that matches nothing |
 | `similar-ask` | Search by sound in a folder not indexed yet |
-| `similar`, `similar-attack` | Ranked results, overall and by attack |
+| `similar`, `similar-attack` | Ranked results, overall and by attack, with the map and A beside B |
+| `similar-opening` | Half way from the library to the similar sounds (differs between runs) |
+| `similar-again` | A second search, from a match of the first |
+| `favorites` | The list of favorites |
 | `too-long` | Search by sound refused for a 6 s loop |
 | `long-names`, `unicode` | Very long and non-Latin file names |
 | `audio-unavailable` | `--no-audio` |
@@ -46,8 +49,7 @@ and a few stable keys; update the table when a redesign renames one.
 | `context-menu` | A row's menu |
 | `many-files` | 400 files in a virtual list |
 
-Not available yet, because the app has no such feature: comparison, favorites,
-compact dock and settings.
+Not available yet, because the app has no such feature: compact dock and settings.
 
 ## Sound and determinism
 

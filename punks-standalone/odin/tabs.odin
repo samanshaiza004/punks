@@ -3,7 +3,13 @@ package main
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
-TAB_BAR_HEIGHT :: 36
+TAB_MAX_WIDTH :: 180
+
+tab_strip_width :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 {
+	identity := 104*text_scale(rt)+8 if app.viewport_width >= 520 else 0
+	// The New tab key, the end inset and the gaps between them.
+	return min(f32(len(app.state.tabs))*TAB_MAX_WIDTH, f32(app.viewport_width)-identity-32-2-16)
+}
 
 render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	items := make([]alicorn.Tab_Bar_Item, len(app.state.tabs), allocator=context.temp_allocator)
@@ -19,7 +25,7 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	}
 	options := alicorn.DEFAULT_TAB_BAR_OPTIONS
 	options.min_tab_width = 136
-	options.max_tab_width = 180
+	options.max_tab_width = TAB_MAX_WIDTH
 	options.height = TAB_BAR_HEIGHT
 	options.close_policy = .Selected_Or_Hover
 	options.drag_preview_mode = .Source_Subtree
@@ -28,8 +34,8 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	options.gap = 0
 	options.appearance = .Connected
 	options.animate_drag_reorder = true
-	options.selected_fill = alicorn.style_color(ctx, .Subtle_Surface)
-	options.selected_text = alicorn.style_color(ctx, .Text)
+	options.selected_fill = ui.rgb(PLAY)
+	options.selected_text = ui.rgb(ON_PLAY)
 	options.selected_fill_set = true
 	options.drag_type = PUNKS_TAB_DRAG_TYPE
 	result := alicorn.tab_bar(
@@ -37,7 +43,8 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		alicorn.key_string("punks-library-tabs"),
 		items[:],
 		options,
-		ui.layout_style(.Row, height=TAB_BAR_HEIGHT, grow=1, clip=true),
+		// As wide as its tabs, so that New tab follows the last one.
+		ui.layout_style(.Row, height=TAB_BAR_HEIGHT, width=tab_strip_width(app, rt), clip=true),
 	)
 	punks_tab_reorder_motion(app, ctx, rt, result.item_nodes)
 	if result.action == .Select && result.item_index >= 0 && result.item_index < len(app.state.tabs) {
@@ -45,11 +52,9 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	} else if result.action == .Close && result.item_index >= 0 && result.item_index < len(app.state.tabs) {
 		send(app, Command{op="tab_close", tab_id=app.state.tabs[result.item_index].id})
 	}
-	if ui.button(ctx, "+", key="punks-new-tab", width=32, height=32, variant=.Toolbar) {
+	if key_button(app, ctx, "New tab", "punks-new-tab", 32, 30, {label="+", quiet=true, tip="New tab"}) {
 		send(app, Command{op="tab_new"})
 	}
-	_ = alicorn.semantic_description(ctx, .Button, "New tab", actions=alicorn.semantic_actions_add({}, .Press))
-	_ = alicorn.tooltip(ctx, "New tab")
 }
 
 punks_tab_reorder_motion :: proc(
@@ -128,10 +133,21 @@ punks_tab_reorder_motion :: proc(
 }
 
 render_title_row :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
-	if ui.row(ctx, key="application-tabs", height=42, gap=12, align=.Center, label="application-tabs") {
-		_ = ui.text(ctx, "punks.", size=24, style=ui.layout_style(width=92),
-			text_style=alicorn.Text_Style{font_weight=600})
+	height := title_height(rt)
+	if ui.row(ctx, key="application-tabs", height=height, gap=8, align=.End, label="application-tabs") {
+		// A narrow window keeps the room for its tabs.
+		if app.viewport_width >= 520 {
+			if ui.row(ctx, key="identity", width=104*text_scale(rt), height=height, gap=2, align=.Center, clip=true) {
+				_ = ui.text(ctx, "", key="identity-inset", style=ui.layout_style(width=8))
+				_ = ui.text(ctx, "punks", key="identity-name", size=SIZE_IDENTITY,
+					text_style=alicorn.Text_Style{font_weight=800, slant=.Italic})
+				if ui.column(ctx, key="identity-dot", width=8, height=20, justify=.End) {
+					_ = ui.box(ctx, key="identity-lamp", size=7, radius=3.5, fill=ui.rgb(PLAY))
+				}
+			}
+		}
 		render_tab_strip(app, rt, ctx)
+		_ = ui.text(ctx, "", key="title-end", style=ui.layout_style(grow=1))
 	}
 }
 

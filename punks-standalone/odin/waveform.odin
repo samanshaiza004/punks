@@ -72,12 +72,24 @@ waveform_pan_by :: proc(app: ^App, view_widths: f32) {
 	v.center_fraction = new_start+span/2
 }
 
-toggle_playback :: proc(app: ^App) {
-	op := "play"
-	if app.state.playback.status == "playing" { op = "pause" }
-	if app.state.playback.status == "paused" { op = "resume" }
-	send(app, Command{op=op})
+row_playable :: proc(app: ^App) -> bool {
+	return len(app.state.selected.id) > 0 && !app.state.selected.directory
 }
+
+// Play acts on the selected row. With none, as after a sound search starts, it
+// replays the file whose waveform is in the deck.
+playback_command :: proc(app: ^App) -> Command {
+	switch app.state.playback.status {
+	case "playing": return {op="pause"}
+	case "paused": return {op="resume"}
+	}
+	if !row_playable(app) && len(app.state.waveform_file) > 0 {
+		return {op="play_file", path=app.state.waveform_file}
+	}
+	return {op="play"}
+}
+
+toggle_playback :: proc(app: ^App) { send(app, playback_command(app)) }
 
 waveform_seek :: proc(app: ^App, requested: f32, final := false) {
 	if !waveform_ready(app) { return }
@@ -107,155 +119,103 @@ format_audio_time :: proc(seconds: f64) -> string {
 	return fmt.tprintf("%d:%02d.%02d", centiseconds/6000, (centiseconds/100)%60, centiseconds%100)
 }
 
-waveform_zoom_button_semantics :: proc(ctx: ^ui.UI, label: string, disabled: bool) {
-	states: alicorn.Semantic_States
-	actions: alicorn.Semantic_Actions
-	if disabled {
-		states = alicorn.semantic_states_add(states, .Disabled)
-	} else {
-		actions = alicorn.semantic_actions_add(actions, .Press)
+// A zoom key beside the waveform.
+waveform_zoom_key :: proc(app: ^App, ctx: ^ui.UI, name, key, label, help: string, disabled: bool, zoom: f32, height: f32) {
+	if key_button(app, ctx, name, key, ZOOM_KEY_WIDTH, height, {label=label, disabled=disabled, quiet=true, tip=help}) {
+		waveform_zoom_to(app, zoom)
 	}
-	_ = alicorn.semantic_description(ctx, .Button, label, states=states, actions=actions)
 }
+
+ZOOM_KEY_WIDTH :: 30
+WAVEFORM_ZOOM_WIDTH :: 3*ZOOM_KEY_WIDTH+2*GROUP_PADDING
 
 render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	v := &app.waveform_view
 	ready := waveform_ready(app)
-	if ui.column(ctx, key="waveform-layout", height=layout.waveform, gap=2, clip=true) {
-		zoom := waveform_zoom_level(v)
-		if ui.row(ctx, key="waveform-zoom-controls", height=layout.waveform_controls,
-			gap=4, align=.Center, justify=.End, clip=true) {
-			zoom_out_disabled := !ready || zoom <= 1.001
-			if ui.button(ctx, "-", key=alicorn.key_string("waveform-zoom-out"), width=32,
-				height=layout.waveform_controls, state=ui.Button_State{disabled=zoom_out_disabled}, variant=.Quiet) {
-				waveform_zoom_to(app, zoom/1.25)
+	zoom := waveform_zoom_level(v)
+	graph_height := layout.waveform
+	if ui.row(ctx, key="waveform-layout", height=graph_height, gap=8, align=.Center, clip=true) {
+		columns := [1]alicorn.Grid_Track{alicorn.grid_fraction(1)}
+		rows := [1]alicorn.Grid_Track{alicorn.grid_fixed(graph_height)}
+		if alicorn.grid_begin(ctx, alicorn.key_string("waveform-timeline"), columns[:], rows[:],
+			style=ui.layout_style(height=graph_height, grow=1, clip=true)) != 0 {
+			owner := alicorn.container_begin(ctx, .Container, key="waveform-seek-owner", style=ui.layout_style(height=graph_height))
+			fraction := waveform_fraction(app) if ready else 0
+			result := alicorn.slider_f32(ctx, "Waveform position", fraction, 0, 1,
+				key=alicorn.key_string("audition-seek"), style=ui.layout_style(height=graph_height), disabled=!ready)
+			view_start, view_duration := waveform_visible_interval(app)
+			_ = alicorn.semantic_range_value_text(ctx, fmt.tprintf("%.2f of %.2f seconds",
+				view_start+f64(fraction)*view_duration, app.state.playback.duration))
+			_ = alicorn.tooltip(ctx, "Click or drag to seek; Ctrl+wheel zooms at the pointer; wheel pans; Fit shows the whole recording; arrows, Home and End seek; Space plays or pauses")
+			if result.activated { waveform_seek(app, result.value) }
+			alicorn.container_end(ctx)
+			_ = alicorn.grid_cell(ctx, owner, 0, 0)
+			peaks := waveform_peaks(app, ctx, graph_height, ready)
+			_ = alicorn.grid_cell(ctx, peaks, 0, 0)
+			head := waveform_playhead(app, ctx, graph_height, ready)
+			_ = alicorn.grid_cell(ctx, head, 0, 0)
+			placeholder := ""
+			view := app_audition_view(app)
+			#partial switch view.deck {
+			case .Load_Failed: placeholder = fmt.tprintf("Could not load this file: %s", view.failure)
+			case .Loading: if !ready { placeholder = "Loading waveform…" }
+			case .Nothing_Selected: placeholder = "Up and Down audition; drag a row out to use it"
+			case: if !ready { placeholder = "No waveform available" }
 			}
-			waveform_zoom_button_semantics(ctx, "Zoom out", zoom_out_disabled)
-			_ = alicorn.tooltip(ctx, "Zoom out")
-			fit_disabled := !ready || zoom <= 1.001
-			if ui.button(ctx, "Fit", key=alicorn.key_string("waveform-zoom-fit"), width=40,
-				height=layout.waveform_controls, state=ui.Button_State{disabled=fit_disabled}, variant=.Quiet) {
-				waveform_zoom_to(app, 1)
+			if len(placeholder) > 0 {
+				// Keyed by its words: a centred grid cell keeps the width it first
+				// measured, so changed text in the same node is clipped or invisible.
+				placeholder_id := ui.text(ctx, placeholder, key=alicorn.key_string(placeholder), size=SIZE_CONTROL,
+					style=ui.layout_style(height=24*layout.text_scale), text_style=alicorn.Text_Style{overflow=.Ellipsis},
+					color=ui.rgb(DANGER if view.deck == .Load_Failed else INK_2))
+				if view.deck == .Load_Failed { _ = alicorn.tooltip(ctx, placeholder) }
+				_ = alicorn.grid_cell(ctx, placeholder_id, 0, 0, align_x=.Center, align_y=.Center)
 			}
-			waveform_zoom_button_semantics(ctx, "Fit waveform", fit_disabled)
-			_ = alicorn.tooltip(ctx, "Fit the entire recording")
-			zoom_in_disabled := !ready || zoom >= 127.999
-			if ui.button(ctx, "+", key=alicorn.key_string("waveform-zoom-in"), width=32,
-				height=layout.waveform_controls, state=ui.Button_State{disabled=zoom_in_disabled}, variant=.Quiet) {
-				waveform_zoom_to(app, zoom*1.25)
-			}
-			waveform_zoom_button_semantics(ctx, "Zoom in", zoom_in_disabled)
-			_ = alicorn.tooltip(ctx, "Zoom in")
-			_ = ui.text(ctx, fmt.tprintf("%.1fx", f64(zoom)), key="waveform-zoom-level",
-				style=ui.layout_style(width=56*layout.text_scale), font=.Monospace,
-				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=alicorn.style_color(ctx, .Muted_Text))
+			alicorn.grid_end(ctx)
 		}
-		graph_height := max(1, layout.waveform-layout.waveform_controls-2)
-	columns := [1]alicorn.Grid_Track{alicorn.grid_fraction(1)}
-	rows := [1]alicorn.Grid_Track{alicorn.grid_fixed(graph_height)}
-	if alicorn.grid_begin(ctx, alicorn.key_string("waveform-timeline"), columns[:], rows[:],
-		style=ui.layout_style(height=graph_height, clip=true)) != 0 {
-		owner := alicorn.container_begin(ctx, .Container, key="waveform-seek-owner", style=ui.layout_style(height=graph_height))
-		fraction := waveform_fraction(app) if ready else 0
-		result := alicorn.slider_f32(ctx, "Waveform position", fraction, 0, 1,
-			key=alicorn.key_string("audition-seek"), style=ui.layout_style(height=graph_height), disabled=!ready)
-		view_start, view_duration := waveform_visible_interval(app)
-		_ = alicorn.semantic_range_value_text(ctx, fmt.tprintf("%.2f of %.2f seconds",
-			view_start+f64(fraction)*view_duration, app.state.playback.duration))
-		_ = alicorn.tooltip(ctx, "Click or drag to seek; Ctrl+wheel zooms at the pointer; wheel pans; Fit shows the whole recording; arrows, Home and End seek; Space plays or pauses")
-		if result.activated { waveform_seek(app, result.value) }
-		alicorn.container_end(ctx)
-		_ = alicorn.grid_cell(ctx, owner, 0, 0)
-		peaks := waveform_peaks(app, ctx, graph_height, ready)
-		_ = alicorn.grid_cell(ctx, peaks, 0, 0)
-		head := waveform_playhead(app, ctx, graph_height, ready)
-		_ = alicorn.grid_cell(ctx, head, 0, 0)
-		placeholder := ""
-		view := app_audition_view(app)
-		#partial switch view.deck {
-		case .Load_Failed: placeholder = fmt.tprintf("Could not load this file: %s", view.failure)
-		case .Loading: if !ready { placeholder = "Loading waveform…" }
-		case .Nothing_Selected:
-		case: if !ready { placeholder = "No waveform available" }
+		zoom_height := GROUP_KEY_HEIGHT*layout.text_scale
+		if ui.panel(ctx, key="waveform-zoom-group", width=WAVEFORM_ZOOM_WIDTH, height=zoom_height+2*GROUP_PADDING,
+			padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
+		if ui.row(ctx, key="waveform-zoom-controls", height=zoom_height, align=.Center, clip=true) {
+			fitted := !ready || zoom <= 1.001
+			waveform_zoom_key(app, ctx, "Zoom out", "waveform-zoom-out", "−", "Zoom out", fitted, zoom/1.25, zoom_height)
+			waveform_zoom_key(app, ctx, "Fit waveform", "waveform-zoom-fit", "Fit", "Fit the entire recording", fitted, 1, zoom_height)
+			waveform_zoom_key(app, ctx, "Zoom in", "waveform-zoom-in", "+", "Zoom in", !ready || zoom >= 127.999, zoom*1.25, zoom_height)
 		}
-		if len(placeholder) > 0 {
-			// Keyed by its words: a centred grid cell keeps the width it first
-			// measured, so changed text in the same node is clipped or invisible.
-			placeholder_id := ui.text(ctx, placeholder, key=alicorn.key_string(placeholder), size=14,
-				style=ui.layout_style(height=24*layout.text_scale), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-				color=alicorn.style_color(ctx, .Muted_Text))
-			if view.deck == .Load_Failed { _ = alicorn.tooltip(ctx, placeholder) }
-			_ = alicorn.grid_cell(ctx, placeholder_id, 0, 0, align_x=.Center, align_y=.Center)
 		}
-		alicorn.grid_end(ctx)
 	}
-	}
-	render_time_footer(app, ctx, layout)
+	render_time_axis(app, ctx, layout)
 }
 
-render_time_footer :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
-	columns: [4]alicorn.Grid_Track
-	count := 2
-	columns[0], columns[1] = alicorn.grid_fraction(1), alicorn.grid_fixed(72*layout.text_scale)
-	if !layout.compact {
-		count = 4
-		columns = {alicorn.grid_fraction(1), alicorn.grid_fraction(3),
-			alicorn.grid_fixed(72*layout.text_scale), alicorn.grid_fraction(1)}
+// The times at the waveform's ends and middle, under it.
+render_time_axis :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
+	start, duration := waveform_visible_interval(app)
+	if !waveform_ready(app) { start, duration = 0, 0 }
+	mark :: proc(ctx: ^ui.UI, key, value: string, width: f32) {
+		_ = ui.text(ctx, value, key=key, size=SIZE_LABEL, font=.Monospace, style=ui.layout_style(width=width),
+			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
 	}
-	rows := [1]alicorn.Grid_Track{alicorn.grid_fixed(layout.footer)}
-	if alicorn.grid_begin(ctx, alicorn.key_string("waveform-footer"), columns[:count], rows[:], gap_x=8,
-		style=ui.layout_style(height=layout.footer, clip=true)) == 0 { return }
-	position, duration := f64(0), f64(0)
-	view_start, view_duration := waveform_visible_interval(app)
-	if waveform_ready(app) {
-		position = waveform_position(app)
-		duration = app.state.playback.duration
+	width := 52*layout.text_scale
+	if ui.row(ctx, key="waveform-axis", height=layout.axis, gap=8, align=.Center, clip=true) {
+		mark(ctx, "waveform-start-time", format_audio_time(start), width)
+		if ui.row(ctx, key="waveform-axis-middle", grow=1, height=layout.axis, justify=.Center, clip=true) {
+			middle := format_audio_time(start+duration/2)
+			if zoom := waveform_zoom_level(&app.waveform_view); zoom > 1.001 {
+				middle = fmt.tprintf("%s  %.1fx", middle, f64(zoom))
+			}
+			mark(ctx, "waveform-middle-time", middle, 100*layout.text_scale)
+		}
+		mark(ctx, "waveform-end-time", format_audio_time(start+duration), width)
+		if ui.panel(ctx, key="waveform-axis-inset", width=WAVEFORM_ZOOM_WIDTH, height=1, fill=CLEAR) {}
 	}
-	numeric := fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration))
-	column := 0
-	if !layout.compact {
-		start := ui.text(ctx, format_audio_time(view_start) if waveform_ready(app) else "0:00.00",
-			key="waveform-start-time", size=12, font=.Monospace,
-			style=ui.layout_style(height=layout.footer), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-			color=alicorn.style_color(ctx, .Muted_Text))
-		_ = alicorn.grid_cell(ctx, start, 0, column)
-		column += 1
-	}
-	current := ui.text(ctx, numeric, key="waveform-current-time", size=12, font=.Monospace,
-		style=ui.layout_style(height=layout.footer), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-		color=alicorn.style_color(ctx, .Muted_Text))
-	_ = alicorn.tooltip(ctx, numeric)
-	_ = alicorn.grid_cell(ctx, current, 0, column)
-	column += 1
-	status_id := ui.text(ctx, audition_deck_label(app_audition_view(app).deck), key="waveform-status", size=12,
-		style=ui.layout_style(height=layout.footer), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-		color=alicorn.style_color(ctx, .Muted_Text))
-	_ = alicorn.grid_cell(ctx, status_id, 0, column)
-	column += 1
-	if !layout.compact {
-		end := ui.text(ctx, format_audio_time(view_start+view_duration) if waveform_ready(app) else "0:00.00",
-			key="waveform-end-time", size=12, font=.Monospace,
-			style=ui.layout_style(height=layout.footer), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-			color=alicorn.style_color(ctx, .Muted_Text))
-		_ = alicorn.grid_cell(ctx, end, 0, column, align_x=.End)
-	}
-	alicorn.grid_end(ctx)
-}
-
-waveform_accent :: proc(app: ^App, ctx: ^ui.UI) -> alicorn.Color {
-	return punks_style_color(ctx, app.style_roles.waveform_peak, alicorn.style_color(ctx, .Accent))
-}
-
-waveform_background :: proc(app: ^App, ctx: ^ui.UI) -> alicorn.Color {
-	return punks_style_color(ctx, app.style_roles.waveform_quiet, alicorn.style_color(ctx, .Editor_Background))
 }
 
 waveform_peaks :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alicorn.Node_ID {
 	c := ui.canvas(ctx, "waveform-peaks", height=height)
-	accent := waveform_accent(app, ctx)
+	accent := ui.rgb(WAVE)
 	// Leave the stock slider focus outline visible at the outer edge.
 	ui.canvas_inset_push(&c, 2, 2)
-	ui.rectangle(&c, {0, 0, 1, 1}, waveform_background(app, ctx))
+	ui.rectangle(&c, {0, 0, 1, 1}, ui.rgb(PAPER))
 	ui.canvas_inset_pop(&c)
 	ui.canvas_inset_push(&c, 8, 8)
 	ui.line(&c, {0, 0.5}, {1, 0.5}, {accent.r, accent.g, accent.b, 0.2})
@@ -270,24 +230,23 @@ waveform_peaks :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alic
 waveform_playhead :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alicorn.Node_ID {
 	c := ui.canvas(ctx, "waveform-playhead", height=height)
 	if !ready { return c.node }
-	accent := waveform_accent(app, ctx)
+	accent := ui.rgb(PLAY)
 	start, duration := waveform_visible_interval(app)
 	x := f32((waveform_position(app)-start)/duration)
 	if x >= 0 && x <= 1 {
-		gold := ui.rgb(0xFFD293)
 		ui.canvas_inset_push(&c, 8, 4)
 		ui.rectangle(&c, {0, 0, x, 1}, {accent.r, accent.g, accent.b, 0.12})
-		ui.line(&c, {x, 0}, {x, 1}, gold, 2)
+		ui.line(&c, {x, 0}, {x, 1}, accent, 2)
 		ui.canvas_inset_pop(&c)
 		ui.canvas_inset_push(&c, 8, 5)
-		ui.circle(&c, {x, 0}, 3, gold)
+		ui.circle(&c, {x, 0}, 3, accent)
 		ui.canvas_inset_pop(&c)
 	}
 	rt := ui.runtime_of(ctx)
 	if seek := waveform_seek_node(rt); seek != 0 && alicorn.focused_node(rt) == seek {
 		ui.canvas_inset_push(&c, 1, 1)
 		corners := [?]ui.Canvas_Point{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}
-		ui.polyline(&c, corners[:], accent)
+		ui.polyline(&c, corners[:], ui.rgb(FOCUS), 2)
 		ui.canvas_inset_pop(&c)
 	}
 	return c.node

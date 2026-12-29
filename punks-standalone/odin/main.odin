@@ -14,8 +14,6 @@ import "alicorn:testui/capture"
 import capture_webgpu "alicorn:testui/capture/webgpu"
 import tree_view "alikit:tree_view"
 
-ROW_HEIGHT :: 32
-FOLDER_ROW_HEIGHT :: 30
 PUNKS_TAB_SEMANTIC_NAMESPACE :: u64(0x50554E4B53544142)
 PUNKS_TAB_DRAG_TYPE :: alicorn.Drag_Type(0x50554E4B)
 
@@ -27,8 +25,8 @@ App :: struct {
 	waker: ui.Application_Waker,
 	search: ui.Text_Buffer,
 	theme: alicorn.Style_Theme_ID,
-	materials: Punks_Relief_Materials,
-	style_roles: Punks_Style_Roles,
+	glyphs: [Glyph][Glyph_Ink]alicorn.Image_Handle,
+	title_bar_lit: bool,
 	viewport_width: int,
 	search_node: alicorn.Node_ID,
 	list_node: alicorn.Node_ID,
@@ -43,8 +41,17 @@ App :: struct {
 	reference: Waveform_Window,
 	reference_memory: [2]arena.Arena,
 	reference_slot: int,
+	sound_map: Sound_Map,
+	map_memory: [2]arena.Arena,
+	map_slot: int,
+	map_hover: int, // the match under the pointer, or -1
+	candidate: Candidate,
+	workspace: Workspace,
+	shift: Shift,
+	search_due_ns: u64,
 	menu_path: string,
-	bindings: [1]alicorn.Command_Binding,
+	menu_favorite: bool,
+	bindings: [4]alicorn.Command_Binding,
 	browse_offset: f32,
 	window: Entry_Window,
 	folders: Folder_Window,
@@ -228,6 +235,32 @@ read_state :: proc(app: ^App) -> bool {
 				}
 			}
 		}
+		next_map := app.sound_map
+		map_slot := app.map_slot
+		if next_state.similar.map_ != app.state.similar.map_ {
+			next_map = {}
+			if next_state.similar.map_.id != 0 {
+				view: Resource_View
+				if app.api.map_resource(app.transport, next_state.similar.map_.id, next_state.similar.map_.generation, &view) != OK {
+					app.api.release_state(&publication)
+					continue
+				}
+				map_slot = 1-app.map_slot
+				arena.arena_free_all(&app.map_memory[map_slot])
+				valid := view.len <= 1024*1024
+				if valid {
+					err = json.unmarshal(view.data[:int(view.len)], &next_map,
+						allocator=arena.arena_allocator(&app.map_memory[map_slot]))
+					valid = err == nil && next_map.v == 1
+				}
+				app.api.release_resource_view(&view)
+				if !valid {
+					app.api.release_state(&publication)
+					app.read_error = "Sound map failed validation"
+					return false
+				}
+			}
+		}
 		next_folders := app.folders
 		entry_slot := app.entry_slot
 		if changed_resource {
@@ -336,6 +369,8 @@ read_state :: proc(app: ^App) -> bool {
 		app.waveform_slot = waveform_slot
 		app.reference = next_reference
 		app.reference_slot = reference_slot
+		app.sound_map = next_map
+		app.map_slot = map_slot
 		app.window = next_window
 		app.folders = next_folders
 		app.state_slot = state_slot
@@ -579,9 +614,11 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 }
 
 wake :: proc(app: ^App, window: ui.Application_Context) {
-	listing, listed := app.state.listing_revision, app.state.similar.listed
+	listing, listed, tab := app.state.listing_revision, app.state.similar.listed, app.state.active_tab
 	if read_state(app) {
 		rt := ui.runtime_of(window)
+		candidate_follow(app)
+		shift_follow(app, window, snap=tab != app.state.active_tab)
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
 			// Results start at the closest sound; closing them returns to here.
 			if !listed {
@@ -607,10 +644,7 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 }
 
 scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled_Wake_Class) {
-	if class == .Frequent && app.pending_search {
-		app.pending_search = false
-		send(app, Command{op="search", query=app.search.text})
-	}
+	if class == .Frequent { frequent_due(app, window) }
 	if class == .Opportunistic && app.smoke_stage == 5 {
 		// The host describes once for this timer. After that, a second quiet
 		// interval must pass without any description or publication.
@@ -698,7 +732,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 	app.viewport_width = int(ui.viewport_bounds(ctx).w)
 	punks_styles_ensure(app, rt)
 
-	root := alicorn.container_begin(ctx, .Root, label="punks", style=ui.layout_style(grow=1), color=ui.rgb(0x181B1D))
+	root := alicorn.container_begin(ctx, .Root, label="punks", style=ui.layout_style(grow=1), color=ui.rgb(BODY))
 	if root == 0 { return }
 	scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme})
 	render_workspace(app, rt, ctx)
@@ -708,6 +742,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 }
 
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
+	if !app.title_bar_lit { app.title_bar_lit = dark_title_bar() }
 	// The headings are described before the list knows whether it scrolls.
 	if results_scrollbar_update(app, ui.runtime_of(window)) {
 		ui.invalidate(window, "results scrollbar changed")
@@ -752,6 +787,7 @@ capture_start :: proc(app: ^App, window: ui.Application_Context) {
 // releases it after the host has returned.
 app_init :: proc(app: ^App) {
 	app.requested_offset = -1
+	app.map_hover = -1
 	bindings_init(app)
 	app.search, _ = ui.text_buffer("", context.allocator)
 	for index in 0..<2 {
@@ -759,17 +795,20 @@ app_init :: proc(app: ^App) {
 		_ = arena.arena_init_growing(&app.entry_memory[index])
 		_ = arena.arena_init_growing(&app.waveform_memory[index])
 		_ = arena.arena_init_growing(&app.reference_memory[index])
+		_ = arena.arena_init_growing(&app.map_memory[index])
 	}
 }
 
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
+	candidate_destroy(&app.candidate)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
 		arena.arena_destroy(&app.entry_memory[index])
 		arena.arena_destroy(&app.waveform_memory[index])
 		arena.arena_destroy(&app.reference_memory[index])
+		arena.arena_destroy(&app.map_memory[index])
 	}
 }
 

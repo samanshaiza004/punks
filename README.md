@@ -86,15 +86,19 @@ previous renderer, kept for comparison. `--trace` prints folder-opening events. 
 opens a folder at launch; the Open Folder button uses the native folder picker.
 Use the search field for filename search, Up/Down to change selection, Return
 to enter a selected folder, and Space to toggle preview playback. Search is
-debounced while typing. Escape clears it, after closing a search by sound.
+debounced while typing. Escape clears it, after closing a search by sound. F marks
+the selected sound as a favorite, as does the star in its row. Alt+Left and
+Alt+Right go back and forward.
 
 ## Search by sound (experimental)
 
 In the application, select a sound and press S, choose Find similar in the deck or
 in the sound's right-click menu, or drop a file from outside onto the window. The
-closest sounds in the library are listed with their folders; Up and Down audition
-them. Overall, Attack and Tail choose what has to match. Escape returns to the
-previous list.
+closest sounds in the library are listed beside a map of how sharply they start
+and how long they fade; Up and Down, or a click on the map, audition them. The
+sound you searched with (A) stays beside the chosen match (B). Find similar on a
+match searches again from there, and Back returns. Overall, Attack and Tail choose
+what has to match. Escape returns to the previous list as you left it.
 
 A folder has to be indexed once before it can be searched, which the application
 offers when it is needed. This creates a `.punks` folder there and does not change

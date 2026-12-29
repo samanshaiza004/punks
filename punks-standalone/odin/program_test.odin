@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -160,7 +161,7 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.app.window.entries[2].name, "bright.wav")
 	testing.expect_value(t, f.app.window.entries[0].folder, "Kicks")
 	testing.expect(t, len(f.app.reference.peaks) > 0, "the reference has a waveform")
-	expect_shown(t, &f, "Closest first, from library")
+	expect_shown(t, &f, "3 matches in library")
 	testing.expect_value(t, alicorn.focused_node(f.h.runtime), f.app.list_node)
 	// The status line itself is showing that this session has no audio.
 	testing.expect_value(t, index_summary(&f.app), "3 sounds indexed, 1 longer than 4 seconds left out")
@@ -178,7 +179,7 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	// The first result is the closest kick, which the folder does not list.
 	testing.expect(t, result != "bright.wav", result)
 	expect_gone(t, &f, result)
-	for name in ([]string{"Overall", "Attack", "Close similar sounds"}) {
+	for name in ([]string{"Overall", "Attack", "Back to library"}) {
 		gone := testui.find(&f.h, {name=name, match_name=true})
 		testing.expect_value(t, gone.match, testui.Find_Match.None)
 		testui.destroy_find_result(&gone)
@@ -457,11 +458,33 @@ test_program_rows_gain_thumbnails_and_go_quiet :: proc(t: ^testing.T) {
 	drawn := thumbnail_revisions(f.h.runtime)
 	testing.expect_value(t, len(drawn), 2)
 	for _, revision in drawn { testing.expect(t, revision == 1, "the row drew its thumbnail once") }
-	expect_shown(t, &f, "5.00 s")
+	expect_shown(t, &f, " 5.00 s")
 	// Describing again redraws nothing.
 	expect_click(t, &f, "bright.wav")
 	until(t, &f, "a row selects", proc(app: ^App) -> bool { return app.state.selected.name == "bright.wav" })
-	for _, revision in thumbnail_revisions(f.h.runtime) { testing.expect_value(t, revision, 1) }
+	// Only the row that turned orange draws again, in its new ink.
+	redrawn := 0
+	for _, revision in thumbnail_revisions(f.h.runtime) { redrawn += int(revision)-1 }
+	testing.expect_value(t, redrawn, 1)
+}
+
+@(test)
+test_program_play_key_answers_the_keyboard_once :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_click(t, &f, "bright.wav")
+	if !until(t, &f, "a row selects", proc(app: ^App) -> bool { return app.state.selected.name == "bright.wav" }) { return }
+	for key in ([?]testui.Key{.Return, .Space}) {
+		// The key is disabled while the selected sound loads.
+		if !until(t, &f, "the sound is loaded", proc(app: ^App) -> bool { return waveform_ready(app) && app.state.playback.status != "loading" }) { return }
+		id, found := alicorn.node_by_key(f.h.runtime, alicorn.key_string("audition-start-pause"), .Button)
+		testing.expect(t, found && alicorn.focus(f.h.runtime, id), "the play key takes keyboard focus")
+		sent := f.app.next_diagnostic_request_id
+		testing.expect_value(t, testui.press_key(&f.h, key), testui.Status.Ok)
+		testing.expectf(t, f.app.next_diagnostic_request_id == sent+1, "%v sent %d commands", key, f.app.next_diagnostic_request_id-sent)
+	}
 }
 
 pointer :: proc(f: ^Library_Fixture, kind: alicorn.Pointer_Kind, x, y: f32) -> testui.Status {
@@ -493,4 +516,216 @@ test_program_drag_moves_the_playhead_and_not_the_peaks :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, revision(rt, "waveform-peaks"), peaks)
 	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+0.7*info.bounds.w, y), testui.Status.Ok)
+}
+
+// settle lets the workspace finish its change.
+settle :: proc(t: ^testing.T, f: ^Library_Fixture, loc := #caller_location) {
+	for _ in 0..<60 {
+		if !shifting(&f.app) { return }
+		testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok, loc=loc)
+	}
+	testing.expect(t, false, "the workspace never settled", loc=loc)
+}
+
+// explore lists the sounds like that row's.
+explore :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) -> bool {
+	select_row_by_name(t, f, name)
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, f, "indexing is offered", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" }) { return false }
+	expect_click(t, f, "Index sounds")
+	return until(t, f, "results", similar_listed)
+}
+
+deck_bounds :: proc(f: ^Library_Fixture) -> alicorn.Rect {
+	node, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("audition-deck"), .Container)
+	info, _ := alicorn.node_info(f.h.runtime, node)
+	return info.bounds
+}
+
+@(test)
+test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	deck := deck_bounds(&f)
+	if !explore(t, &f, "bright.wav") { return }
+
+	// Every frame of the change keeps the deck where it was.
+	testing.expect(t, shifting(&f.app), "the change takes time")
+	last := f.app.workspace.list
+	for f.app.shift.at < 0.6 {
+		if !testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok) { return }
+		testing.expect_value(t, deck_bounds(&f), deck)
+		testing.expectf(t, f.app.workspace.list <= last, "the results only narrow: %v after %v", f.app.workspace.list, last)
+		last = f.app.workspace.list
+	}
+	// Turned back half way, it returns from where it is.
+	halfway := f.app.shift.at
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	if !until(t, &f, "the folder returns", browsing) { return }
+	testing.expectf(t, f.app.shift.at <= halfway && f.app.shift.at > 0 && f.app.shift.target == 0, "at %v after %v", f.app.shift.at, halfway)
+	settle(t, &f)
+	testing.expect_value(t, deck_bounds(&f), deck)
+	testing.expect_value(t, f.app.state.selected.name, "bright.wav")
+	testing.expect(t, map_node(f.h.runtime) == 0, "nothing of the map is left")
+
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, &f, "results again", similar_listed) { return }
+	settle(t, &f)
+	testing.expect(t, map_node(f.h.runtime) != 0, "the map is there")
+	testing.expect(t, f.app.folder_node == 0, "the folders are folded away")
+	testing.expect_value(t, len(f.app.sound_map.points), f.app.state.total)
+	testing.expect_value(t, deck_bounds(&f), deck)
+	// At rest it asks for no more frames.
+	builds := f.app.builds
+	testing.expect_value(t, testui.advance_time(&f.h, 500*time.Millisecond), testui.Status.Ok)
+	testing.expect(t, f.app.builds <= builds+1, "the settled workspace is quiet")
+}
+
+@(test)
+test_program_similar_workspace_snaps_for_reduced_motion :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	_ = alicorn.style_root_accessibility_set(f.h.runtime, alicorn.Accessibility_Appearance_Preferences{reduce_motion=true})
+	if !explore(t, &f, "bright.wav") { return }
+	testing.expect(t, !shifting(&f.app) && f.app.shift.at == 1, "no frames in between")
+}
+
+@(test)
+test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	first := strings.clone(f.app.state.similar.reference, context.temp_allocator)
+
+	// A press on the map chooses the sound drawn there.
+	rt := f.h.runtime
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	size := [2]f32{info.bounds.w, info.bounds.h}
+	range, _ := map_range(&f.app)
+	chosen := f.app.sound_map.points[1]
+	at := map_position(range, chosen.attack_ms, chosen.tail_ms, size)
+	expected, near := map_pick(&f.app, at, size)
+	testing.expect(t, near, "there is a sound there")
+	name := strings.clone(expected.name, context.temp_allocator)
+	testing.expect_value(t, pointer(&f, .Move, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
+	testing.expect_value(t, f.app.map_hover, expected.index)
+	testing.expect_value(t, pointer(&f, .Down, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
+	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
+	if !until(t, &f, "it is chosen", proc(app: ^App) -> bool { return app.state.selected_index >= 0 }) { return }
+	testing.expect_value(t, f.app.state.selected.name, name)
+
+	select_row_by_name(t, &f, "low one.wav")
+	expect_click(t, &f, "Find similar")
+	if !until(t, &f, "it is the reference", proc(app: ^App) -> bool {
+		return similar_listed(app) && path_basename(app.state.similar.reference) == "low one.wav"
+	}) { return }
+	testing.expect(t, f.app.state.similar.can_go_back && !shifting(&f.app), "the workspace stays open")
+	testing.expect_value(t, testui.press_key(&f.h, .Left, alt=true), testui.Status.Ok)
+	if !until(t, &f, "the first reference returns", proc(app: ^App) -> bool {
+		return similar_listed(app) && path_basename(app.state.similar.reference) == "bright.wav"
+	}) { return }
+	testing.expect_value(t, f.app.state.similar.reference, first)
+	testing.expect_value(t, f.app.state.selected.name, "low one.wav")
+	expect_click(t, &f, "Next reference")
+	until(t, &f, "and the second again", proc(app: ^App) -> bool {
+		return similar_listed(app) && path_basename(app.state.similar.reference) == "low one.wav"
+	})
+}
+
+@(test)
+test_program_stars_a_sound_without_selecting_it :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	row := testui.find(&f.h, {name="bright.wav", match_name=true})
+	defer testui.destroy_find_result(&row)
+	if !testing.expect_value(t, row.match, testui.Find_Match.Unique) { return }
+	b := row.element.bounds
+	x := b.x+ROW_PADDING+INDEX_WIDTH+ROW_GAP+STAR_WIDTH/2
+	testing.expect_value(t, testui.click_at(&f.h, x, b.y+b.h/2), testui.Status.Ok)
+	if !until(t, &f, "it is a favorite", proc(app: ^App) -> bool { return app.state.favorite_count == 1 }) { return }
+	testing.expect_value(t, f.app.state.selected_index, -1)
+	expect_click(t, &f, "Favorites")
+	if !until(t, &f, "favorites list", proc(app: ^App) -> bool { return app.state.favorites_listed && app.state.total == 1 && len(app.window.entries) == 1 }) { return }
+	testing.expect_value(t, f.app.window.entries[0].name, "bright.wav")
+
+	select_row_by_name(t, &f, "bright.wav")
+	testing.expect_value(t, testui.press_key(&f.h, .F), testui.Status.Ok)
+	if !until(t, &f, "it is one no longer", proc(app: ^App) -> bool { return app.state.favorite_count == 0 }) { return }
+	expect_click(t, &f, "Favorites")
+	until(t, &f, "the folder returns", browsing)
+}
+
+// Every size on the way, in both workspaces and between them, keeps the deck
+// whole above the status line and reports nothing.
+@(test)
+test_program_survives_continuous_resizing_and_appearance_changes :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	sweep :: proc(t: ^testing.T, f: ^Library_Fixture, turn_at: int) -> bool {
+		for step in 0..<90 {
+			width := 360+abs(step*37%1300)
+			height := 480+abs(step*23%560)
+			if !testing.expect_value(t, testui.resize(&f.h, width, height), testui.Status.Ok) { return false }
+			deck := deck_bounds(f)
+			testing.expectf(t, deck.w == f32(width) && deck.y > 0 && deck.y+deck.h <= f32(height)-STATUS_HEIGHT,
+				"%dx%d puts the deck at %v", width, height, deck)
+			if step == turn_at { testing.expect_value(t, testui.advance_time(&f.h, 60*time.Millisecond), testui.Status.Ok) }
+		}
+		return true
+	}
+	if !sweep(t, &f, -1) || !explore(t, &f, "bright.wav") { return }
+	if !sweep(t, &f, 40) { return }
+	settle(t, &f)
+	for change in 0..<12 {
+		observation := alicorn.Accessibility_Appearance_Observation{
+			text_scale=1+f32(change%4)*0.25, text_scale_known=true,
+			preferences={increased_contrast=change%2 == 1, reduce_motion=change%3 == 0},
+			color_scheme=.Light if change%2 == 0 else .Dark,
+		}
+		testing.expect_value(t, testui.set_appearance(&f.h, observation), testui.Status.Ok)
+	}
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	until(t, &f, "the folder returns", browsing)
+}
+
+// Set PUNKS_SOAK to a number of selections for a long session; it then prints
+// the memory in use on the way.
+@(test)
+test_program_long_auditioning_keeps_its_size :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	rounds := 120
+	soak := os.get_env("PUNKS_SOAK", context.temp_allocator)
+	if wanted, ok := strconv.parse_int(soak); ok { rounds = wanted }
+	nodes := 0
+	for round in 0..<rounds {
+		row := f.app.window.entries[round%len(f.app.window.entries)]
+		send(&f.app, Command{op="select", id=row.id, index=row.index, listing_revision=f.app.state.listing_revision, audition=true})
+		sent := f.app.next_diagnostic_request_id
+		start := time.tick_now()
+		for f.app.state.last_request_id < sent && time.tick_since(start) < 8*time.Second {
+			if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(200*time.Microsecond) }
+		}
+		if round%100 == 60 {
+			if nodes == 0 { nodes = len(f.h.runtime.nodes) }
+			testing.expectf(t, len(f.h.runtime.nodes) <= nodes+40, "%d nodes after %d rounds, from %d", len(f.h.runtime.nodes), round, nodes)
+		}
+		if len(soak) > 0 && round%(max(1, rounds/8)) == 0 { fmt.eprintfln("soak %d: %d MB, %d nodes", round, private_megabytes(), len(f.h.runtime.nodes)) }
+		free_all(context.temp_allocator)
+	}
 }

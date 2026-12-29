@@ -1,14 +1,38 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
 PUNKS_ROW_SEMANTIC_NAMESPACE :: u64(0x50554E4B53524F57)
-SIMILAR_FOLDER_WIDTH :: 180
-SIMILAR_LENGTH_WIDTH :: 72
-THUMBNAIL_WIDTH :: 96
-DURATION_WIDTH :: 56
+THUMBNAIL_WIDTH :: 128
+THUMBNAIL_NARROW :: 56
+ROW_PADDING :: 8
+ROW_GAP :: 12
+INDEX_WIDTH :: 26
+STAR_WIDTH :: 16
+
+// Result_Columns says what fits beside the name. Rows and headings share it.
+Result_Columns :: struct {
+	shape, folder, kind, length: bool,
+	index_width, shape_width, folder_width, format_width, size_width, length_width: f32,
+}
+
+result_columns :: proc(app: ^App, scale: f32) -> Result_Columns {
+	width := app.workspace.list/scale
+	// Beside the map a match is its rank, name and length; the map has its shape.
+	ranked := app.state.similar.listed && app.workspace.map_fits
+	// Where a match lives matters more than its format.
+	found := app.state.similar.listed || len(app.state.query) > 0 || app.state.favorites_listed
+	return {
+		shape=!ranked && width >= 300, folder=!ranked && found && width >= 480, kind=!found && width >= 700, length=ranked || width >= 300,
+		index_width=INDEX_WIDTH*scale,
+		shape_width=THUMBNAIL_WIDTH if width >= 520 else THUMBNAIL_NARROW,
+		folder_width=(170 if width >= 760 else 112)*scale,
+		format_width=52*scale, size_width=72*scale, length_width=(64 if width >= 440 else 56)*scale,
+	}
+}
 
 format_bytes :: proc(size: u64) -> string {
 	if size >= 1024*1024*1024 {
@@ -31,26 +55,42 @@ format_length :: proc(seconds: f64) -> string {
 	return fmt.tprintf("%d:%02d", whole/60, whole%60)
 }
 
+// entry_folder is where a found sound lives, below the folder searched.
+entry_folder :: proc(app: ^App, item: Entry) -> string {
+	if app.state.similar.listed { return item.folder }
+	parent := item.path[:max(0, len(item.path)-len(path_basename(item.path))-1)]
+	return strings.trim_left(strings.trim_prefix(parent, app.state.directory), `/\`)
+}
+
+// folder_column names where a match lives, the folder searched included.
+folder_column :: proc(app: ^App, item: Entry) -> string {
+	if folder := entry_folder(app, item); len(folder) > 0 { return folder }
+	return folder_label(app.state.similar.library if app.state.similar.listed else app.state.directory)
+}
+
+// cell is one column of a row or of the headings. Numbers are in the mono face,
+// padded so that they align on the right.
+result_cell :: proc(ctx: ^ui.UI, value, key: string, width: f32, color: alicorn.Color, font := alicorn.Font_Role.UI) {
+	_ = ui.text(ctx, value, key=key, size=SIZE_META, font=font, style=ui.layout_style(width=width),
+		text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=color)
+}
+
 punks_entry_button :: proc(
 	ctx: ^ui.UI,
 	item: Entry,
 	selected: bool,
-	columns: bool,
-	similar: bool,
-	row_height: f32,
-	roles: Punks_Style_Roles,
+	columns: Result_Columns,
 	app: ^App,
 	list: alicorn.Semantic_Collection_Handle,
 	position: int,
 ) -> bool {
-	style := ui.layout_style(.Row, width=-1, height=row_height, padding=6, gap=9, align=.Center, clip=true)
 	id, activated := alicorn.button_begin(
 		ctx,
 		"",
 		key=alicorn.key_string(item.id),
-		style=style,
+		style=ui.layout_style(.Row, width=-1, height=ROW_HEIGHT, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
 		state=alicorn.Button_State{selected=selected},
-		content_style=alicorn.button_content_style(.Start, .Center, padding_x=8, padding_y=0),
+		content_style=alicorn.button_content_style(.Start, .Center, padding_x=ROW_PADDING, padding_y=0),
 		variant=.Quiet,
 	)
 	if id == 0 {
@@ -60,63 +100,51 @@ punks_entry_button :: proc(
 	if selected { states = alicorn.semantic_states_add(states, .Selected) }
 	_ = alicorn.semantic_collection_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
 		id=punks_row_semantic_id(item.id), role=.List_Box_Option, label=item.name,
+		description="Favorite" if item.favorite else "",
 		states=states, actions=alicorn.semantic_actions_add({}, .Press),
 	})
 	_ = alicorn.tooltip(ctx, item.name)
-	icon_id := alicorn.Icon_ID.File
+
+	ink := ui.rgb(ON_PLAY if selected else INK)
+	quiet := ui.rgb(ON_PLAY if selected else INK_2)
+	if ui.row(ctx, key="entry-lead", width=columns.index_width, height=16, align=.Center, justify=.End) {
+		status := app.state.playback.status
+		if (status == "playing" || status == "paused") && app.state.playback.file == item.path {
+			// Solid while it plays, hollow while paused.
+			lamp := ui.rgb(ON_PLAY if selected else PLAY)
+			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else CLEAR, stroke=ui.border(2, lamp))
+		} else if item.directory {
+			_ = ui.icon(ctx, .Folder_Closed, key=alicorn.key_string("entry-icon"), size=14,
+				color_role=.Accent_Text if selected else .Muted_Text)
+		} else {
+			_ = ui.text(ctx, fmt.tprintf("%d", position+1), key="entry-index", size=SIZE_LABEL, font=.Monospace, color=quiet)
+		}
+	}
 	if item.directory {
-		icon_id = .Folder_Closed
+		_ = ui.text(ctx, "", key="entry-star", style=ui.layout_style(width=STAR_WIDTH))
+	} else {
+		// punks_pointer takes the press: a button here would add a stop for the
+		// Tab key to every row. F does the same from the keyboard.
+		glyph := Glyph.Star if item.favorite else .Star_Outline
+		star := Glyph_Ink.Off
+		if item.favorite { star = .Play }
+		if selected { star = .On_Play }
+		_ = alicorn.image(ctx, app.glyphs[glyph][star], key=alicorn.key_string("entry-star"),
+			style=ui.layout_style(width=STAR_WIDTH, height=STAR_WIDTH))
 	}
-	rail := ui.box(ctx, key="entry-selection-rail", width=3, height=max(10, row_height-12),
-		fill=alicorn.style_color(ctx, .Accent), radius=1.5)
-	_ = alicorn.visual_part_attach(ctx, rail, id, roles.selection_rail, .Owner_Selected_Or_Hovered)
-	icon := ui.icon(ctx, icon_id, size=16)
-	_ = alicorn.visual_part_attach(ctx, icon, id, alicorn.visual_part_core(.Icon))
-	name := ui.text(ctx, item.name, key="entry-name", size=14,
+	_ = ui.text(ctx, item.name, key="entry-name", size=SIZE_ROW,
 		style=ui.layout_style(width=-1, grow=1),
-		text_style=alicorn.Text_Style{overflow=.Ellipsis})
-	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
-	if columns {
-		render_thumbnail(ctx, item, THUMBNAIL_WIDTH, row_height-12, alicorn.style_color(ctx, .Accent))
-		// Similar sounds have their own length column.
-		if !similar {
-			length := ui.text(ctx, format_length(item.seconds), key="entry-duration", size=12,
-				style=ui.layout_style(width=DURATION_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
-			_ = alicorn.visual_part_attach(ctx, length, id, alicorn.visual_part_core(.Content))
-		}
+		text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=600 if selected else 400}, color=ink)
+	if columns.shape { render_thumbnail(ctx, item, columns.shape_width, ROW_HEIGHT-10, ui.rgb(ON_PLAY if selected else WAVE)) }
+	if columns.folder { result_cell(ctx, folder_column(app, item), "entry-folder", columns.folder_width, quiet) }
+	if columns.kind {
+		result_cell(ctx, "folder" if item.directory else item.format, "entry-format", columns.format_width, quiet, .Monospace)
+		result_cell(ctx, "" if item.directory else format_bytes(item.size), "entry-size", columns.size_width, quiet, .Monospace)
 	}
-	if similar {
-		// Where a match lives matters more than its format.
-		muted := alicorn.style_color(ctx, .Muted_Text)
-		folder := ui.text(ctx, item.folder, key="entry-folder", style=ui.layout_style(width=SIMILAR_FOLDER_WIDTH),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=muted)
-		_ = alicorn.visual_part_attach(ctx, folder, id, alicorn.visual_part_core(.Content))
-		if columns {
-			length := ui.text(ctx, fmt.tprintf("%.2f s", item.active_ms/1000), key="entry-length",
-				style=ui.layout_style(width=SIMILAR_LENGTH_WIDTH), color=muted)
-			_ = alicorn.visual_part_attach(ctx, length, id, alicorn.visual_part_core(.Content))
-		}
-	} else if columns && !item.directory {
-		format := ui.text(
-			ctx,
-			item.format,
-			key="entry-format",
-			style=ui.layout_style(width=76),
-			color=alicorn.style_color(ctx, .Muted_Text),
-	)
-		_ = alicorn.visual_part_attach(ctx, format, id, alicorn.visual_part_core(.Content))
-		size := ui.text(
-			ctx,
-			format_bytes(item.size),
-			key="entry-size",
-			style=ui.layout_style(width=88),
-			color=alicorn.style_color(ctx, .Muted_Text),
-		)
-		_ = alicorn.visual_part_attach(ctx, size, id, alicorn.visual_part_core(.Content))
-		} else if columns {
-		folder_label := ui.text(ctx, "Folder", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
-		_ = alicorn.visual_part_attach(ctx, folder_label, id, alicorn.visual_part_core(.Content))
-		_ = ui.text(ctx, "", style=ui.layout_style(width=88))
+	if columns.length {
+		// A similar sound's length is that of its sounding part.
+		seconds := item.active_ms/1000 if app.state.similar.listed else item.seconds
+		result_cell(ctx, fmt.tprintf("%7s", format_length(seconds)), "entry-duration", columns.length_width, ink, .Monospace)
 	}
 	alicorn.button_end(ctx)
 	return activated
@@ -153,54 +181,16 @@ results_scrollbar_update :: proc(app: ^App, rt: ^alicorn.Runtime) -> (changed: b
 }
 
 render_results :: proc(app: ^App, ctx: ^ui.UI) {
-	columns := app.viewport_width >= 900
-	if ui.panel(
-		ctx,
-		key=alicorn.key_string("results-surface"),
-		height=-1,
-		grow=1,
-		padding=punks_style_length(ctx, app.style_roles.workspace_inset, 10),
-		gap=punks_style_length(ctx, app.style_roles.pane_gap, 4)*0.4,
-		clip=true,
-		fill=alicorn.style_color(ctx, .Editor_Background),
-		radius=5,
-		stroke=ui.border(1, alicorn.style_color(ctx, .Border)),
-		label="Audio files",
-		material=app.materials.recessed,
-		physical_height=-1.75,
-	) {
-		if ui.row(ctx, height=30, padding=6, gap=10, align=.Center, label="results-column-headings") {
-			// Line up with the rows, whose selection rail comes first.
-			_ = ui.text(ctx, "", key="results-heading-rail", style=ui.layout_style(width=2))
-			_ = ui.icon(ctx, .File, size=16)
-			_ = ui.text(ctx, "Name", key="results-heading-name", style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
-			if columns {
-				_ = ui.text(ctx, "Shape", style=ui.layout_style(width=THUMBNAIL_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
-				if !app.state.similar.listed {
-					_ = ui.text(ctx, "Time", style=ui.layout_style(width=DURATION_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
-				}
-			}
-			if app.state.similar.listed {
-				_ = ui.text(ctx, "Folder", style=ui.layout_style(width=SIMILAR_FOLDER_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
-				if columns {
-					_ = ui.text(ctx, "Length", style=ui.layout_style(width=SIMILAR_LENGTH_WIDTH), color=alicorn.style_color(ctx, .Muted_Text))
-				}
-			} else if columns {
-				_ = ui.text(ctx, "Format", key="results-heading-format", style=ui.layout_style(width=76), color=alicorn.style_color(ctx, .Muted_Text))
-				_ = ui.text(ctx, "Size", key="results-heading-size", style=ui.layout_style(width=88), color=alicorn.style_color(ctx, .Muted_Text))
-			}
-			// The rows give up this much to the scrollbar; the row gap is part of it.
-			if app.list_scrollbar {
-				_ = ui.text(ctx, "", key="results-heading-scrollbar", style=ui.layout_style(width=alicorn.SCROLLBAR_THICKNESS-10))
-			}
+	columns := result_columns(app, text_scale(ctx.runtime))
+	if ui.panel(ctx, key=alicorn.key_string("results-surface"), height=-1, grow=1, clip=true,
+		fill=ui.rgb(PAPER), label="Audio files") {
+		empty := app.state.total == 0 && !app.state.searching
+		if !empty {
+			render_result_headings(app, ctx, columns)
+			rule(ctx, "results-heading-rule", RULE)
 		}
-		if app.state.total == 0 && !app.state.searching {
-			message := "Open a folder to browse audio"
-			if len(app.state.breadcrumbs) > 0 {
-				message = "No matching audio files"
-			}
-			if app.state.similar.listed { message = "No similar sounds here" }
-			_ = ui.text(ctx, message, style=ui.layout_style(grow=1), color=alicorn.style_color(ctx, .Muted_Text))
+		if empty {
+			render_empty_results(app, ctx)
 		} else if list, opened := ui.virtual_list(
 			ctx,
 			app.state.total,
@@ -218,7 +208,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 				if local >= 0 && local < len(app.window.entries) &&
 					app.window.listing_revision == app.state.listing_revision {
 					row := app.window.entries[local]
-					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app.state.similar.listed, ROW_HEIGHT, app.style_roles, app, rows, position) {
+					if punks_entry_button(ctx, row, i64(position) == app.state.selected_index, columns, app, rows, position) {
 						op := "select"
 						if row.directory {
 							op = "enter"
@@ -232,7 +222,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 						})
 					}
 				} else {
-					_ = ui.text(ctx, "Loading…", style=ui.layout_style(height=ROW_HEIGHT))
+					_ = ui.text(ctx, "Loading…", style=ui.layout_style(height=ROW_HEIGHT), color=ui.rgb(INK_2))
 				}
 			}
 			outside_window := first < app.window.offset || last > app.window.offset+len(app.window.entries)
@@ -252,6 +242,52 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 	}
 }
 
+render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
+	first := len(app.state.breadcrumbs) == 0
+	searched := len(app.state.query) > 0 && !app.state.similar.listed && !app.state.favorites_listed
+	message := "Open a folder of samples to hear and search them."
+	if !first { message = "No audio files here" }
+	if searched { message = fmt.tprintf("No names match \"%s\"", app.state.query) }
+	if app.state.favorites_listed { message = "No favorites yet. Press F, or the star in a row, to keep a sound here." }
+	if app.state.similar.listed { message = "No similar sounds here" }
+	scale := text_scale(ctx.runtime)
+	if ui.column(ctx, key="results-empty", height=-1, grow=1, padding=16, gap=12, align=.Center, justify=.Center, clip=true) {
+		_ = ui.text(ctx, message, key="results-empty-message", size=SIZE_ROW, color=ui.rgb(INK_2),
+			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		if first && key_button(app, ctx, "Open folder", "open-folder", 132*scale, 36*scale, {label="Open folder", held=true}) {
+			open_folder(app, ui.window_of(ctx))
+		}
+		if searched && key_button(app, ctx, "Clear search", "clear-search", 132*scale, 32*scale, {label="Clear search"}) {
+			clear_search(app, ctx)
+		}
+	}
+}
+
+render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) {
+	if ui.row(ctx, key="results-column-headings", height=24*text_scale(ctx.runtime), padding=ROW_PADDING, gap=ROW_GAP,
+		align=.Center, clip=true, label="results-column-headings") {
+		heading :: proc(ctx: ^ui.UI, value, key: string, width: f32) {
+			_ = panel_label(ctx, value, key, ui.layout_style(width=width))
+		}
+		if ui.row(ctx, key="results-heading-lead", width=columns.index_width, height=16*text_scale(ctx.runtime), align=.Center, justify=.End) {
+			_ = panel_label(ctx, "#", "results-heading-index")
+		}
+		_ = ui.text(ctx, "", key="results-heading-star", style=ui.layout_style(width=STAR_WIDTH))
+		_ = panel_label(ctx, "NAME", "results-heading-name", ui.layout_style(grow=1))
+		if columns.shape { heading(ctx, "WAVEFORM" if columns.shape_width == THUMBNAIL_WIDTH else "WAVE", "results-heading-shape", columns.shape_width) }
+		if columns.folder { heading(ctx, "FOLDER", "results-heading-folder", columns.folder_width) }
+		if columns.kind {
+			heading(ctx, "TYPE", "results-heading-format", columns.format_width)
+			heading(ctx, "SIZE", "results-heading-size", columns.size_width)
+		}
+		if columns.length { heading(ctx, " LENGTH", "results-heading-length", columns.length_width) }
+		// The rows give up this much to the scrollbar; the row gap is part of it.
+		if app.list_scrollbar {
+			_ = ui.text(ctx, "", key="results-heading-scrollbar", style=ui.layout_style(width=max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP)))
+		}
+	}
+}
+
 row_entry :: proc(app: ^App, rt: ^alicorn.Runtime, node: alicorn.Node_ID) -> (entry: Entry, found: bool) {
 	key, key_ok := alicorn.node_identity_key(rt, node)
 	if !key_ok { return }
@@ -261,6 +297,15 @@ row_entry :: proc(app: ^App, rt: ^alicorn.Runtime, node: alicorn.Node_ID) -> (en
 		if row.id == id { return row, true }
 	}
 	return
+}
+
+// star_at is the sound whose star is at x in the row pressed.
+star_at :: proc(app: ^App, rt: ^alicorn.Runtime, row: alicorn.Node_ID, x: f32) -> (entry: Entry, found: bool) {
+	if row == 0 { return }
+	entry = row_entry(app, rt, row) or_return
+	info := alicorn.node_info(rt, row) or_return
+	from := info.bounds.x+ROW_PADDING+INDEX_WIDTH*text_scale(rt)+ROW_GAP/2
+	return entry, !entry.directory && x >= from && x < from+STAR_WIDTH+ROW_GAP
 }
 
 punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
@@ -273,6 +318,14 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 		app.file_drag_candidate = false
 		app.file_drag_candidate_node = 0
 		app.file_drag_candidate_path = ""
+		if primary {
+			if entry, starred := star_at(app, rt, target, event.x); starred {
+				send(app, Command{op="favorite", path=entry.path, after=!entry.favorite})
+				// The press was the star's, not the row's.
+				_ = alicorn.cancel_pointer_capture(rt)
+				return
+			}
+		}
 		if primary && target != 0 {
 			key, key_ok := alicorn.node_identity_key(rt, target)
 			if key_ok {
@@ -315,4 +368,5 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 		app.file_drag_candidate_path = ""
 	}
 	waveform_pointer(app, rt, event, target)
+	map_pointer(app, window, event, target)
 }

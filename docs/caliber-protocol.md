@@ -51,6 +51,10 @@ rejected.
 | `tab_reorder` | `tab_id`, `tab_target_id`, `after` | Move a tab before or after another tab without changing its identity. |
 | `create_library` | — | Initialize the library at the current location. |
 | `find_similar` | `path`, `part` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. |
+| `similar_back` / `similar_forward` | — | Search again with the sound searched with before, or after, this one. |
+| `back` / `forward` | — | Return to the folder shown before, or after, this one. |
+| `show_favorites` / `close_favorites` | — | List the favorites in place of the folder, or return to it. |
+| `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
 | `close_similar` | — | Return to the listing the search covered. |
 | `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
@@ -67,7 +71,7 @@ requests become visible state errors and do not select a different file.
 
 The state publication has `v: 1`, `ready`, `directory`, `can_navigate_up`, `query`, `searching`,
 `listing_revision`, `total`, `offset`, `count`, `selected_index`, and `selected`
-entry fields. `entries` contains a Caliber `{id, generation}` resource handle.
+entry fields, and `favorites_listed` and `favorite_count`. `entries` contains a Caliber `{id, generation}` resource handle.
 `folders` is a second bounded resource containing only the active directory's
 direct child folders. Its entries retain their index in the current listing so
 navigation is checked against the same revision and asset identity. `tabs`,
@@ -97,6 +101,11 @@ adoption; the source interval can describe a prepared window or the full file.
 entry window, `total` and `selected` are its results, closest first, and `select`,
 `step` and `window` act on them. It stays true on the previous results while another
 search runs. Similarity scores are not published, because they are not calibrated.
+`reference_shape` and the `map` resource say how sounds start and fade: `attack_ms`,
+`tail_ms` and a few `levels` for a small drawing. The map has one point for every
+listed sound whose shape is known, closest first, under the `listing_revision` it
+belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
+the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
 last finished one in `report`, including what it left out. `indexing.stale_files`
 counts the files of the current library that are new, changed or removed since it
@@ -127,7 +136,7 @@ The
 frontend verifies the resource's version, revision, offset, and row count
 against the state before using it.
 
-The adapter retains the current entry, folder, waveform, and reference resources and up to
+The adapter retains the current entry, folder, waveform, reference, and map resources and up to
 four prior resources while
 publishing replacements. It retires older resources through Caliber. A mapped
 view lease remains valid until released even after retirement or context

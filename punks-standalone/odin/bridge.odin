@@ -88,6 +88,7 @@ Entry :: struct {
 	// Entry window rows only: empty while pending or when there is none.
 	thumbnail: string,
 	seconds: f64,
+	favorite: bool,
 }
 
 Entry_Window :: struct {
@@ -111,6 +112,7 @@ Playback :: struct {
 	file: string,
 	position: f64,
 	duration: f64,
+	sample_rate: u32,
 }
 
 State :: struct {
@@ -118,6 +120,9 @@ State :: struct {
 	ready: bool,
 	directory: string,
 	can_navigate_up: bool,
+	can_go_back, can_go_forward: bool,
+	favorites_listed: bool,
+	favorite_count: int,
 	query: string,
 	searching: bool,
 	listing_revision: u64,
@@ -162,6 +167,9 @@ Similar :: struct {
 	message: string,
 	library: string,
 	waveform: Resource,
+	map_: Resource `json:"map"`,
+	reference_shape: Map_Shape,
+	can_go_back, can_go_forward: bool,
 }
 
 Indexing :: struct {

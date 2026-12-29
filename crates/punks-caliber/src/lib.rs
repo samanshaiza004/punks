@@ -623,6 +623,9 @@ fn audio_file(path: &str) -> Result<PathBuf, String> {
 }
 #[derive(Default)]
 struct Publication {
+    /// The last published playback was playing or loading. Asking the engine
+    /// instead would miss a sound that ended since, and leave it "playing".
+    moving: bool,
     window_key: String,
     epoch: u64,
     key: String,
@@ -798,6 +801,7 @@ impl Publication {
                 playback.duration = duration.as_secs_f64();
             }
         }
+        self.moving = matches!(playback.status.as_str(), "playing" | "loading");
         if playback.duration == 0.0 {
             playback.duration = b
                 .current_track_info()
@@ -873,7 +877,7 @@ impl Publication {
                     channel_policy: "combined_envelope".into(),
                     file: path_text(&s.reference),
                     start: 0.0,
-                    duration: 0.0,
+                    duration: s.reference_seconds,
                     peak_resolution: peaks.peaks.len() as u32,
                     peaks: quantize(&peaks.peaks),
                 })
@@ -1330,6 +1334,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
     loop {
         let active = volume_save_deadline.is_some()
             || browser.thumbnails_pending()
+            || p.moving
             || matches!(
                 browser.playback_status(),
                 PlaybackStatus::Playing { .. } | PlaybackStatus::Loading { .. }

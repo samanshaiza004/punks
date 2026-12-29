@@ -1,48 +1,84 @@
 package main
 
+import "core:fmt"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
+
+DECK_PADDING :: 10
+DECK_GAP :: 4
+
+// main_width is what is left of the window beside the sidebar.
+main_width :: proc(app: ^App) -> f32 { return app.workspace.main }
 
 // These bands depend on presentation inputs, never on the current recording,
 // transport state, duration, or status message. Results take the space left over.
 Audition_Layout :: struct {
-	compact: bool,
+	// Stacked puts the volume below the transport, for a narrow deck.
+	stacked: bool,
 	text_scale: f32,
-	header, waveform, waveform_controls, footer, transport, play_control, volume, gap, height: f32,
+	header, waveform, axis, transport, transport_width, key_width, time_width, time_size, volume, volume_width, height: f32,
+	// The time window's words, and whether the duration fitted.
+	time: string,
 }
 
 audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
-	observation := alicorn.style_root_accessibility_observation_get(ctx.runtime)
-	scale := f32(1)
-	if observation.text_scale_known { scale = max(1, observation.text_scale) }
-	metrics := alicorn.style_theme_control_metrics(ctx.runtime, app.theme)
+	scale := text_scale(ctx.runtime)
+	width := f32(app.viewport_width)-2*DECK_PADDING
 	layout := Audition_Layout{
-		compact=app.viewport_width < 900,
+		stacked=width < 560*scale,
 		text_scale=scale,
-		header=max(28, 25.5*scale),
-		waveform=WAVEFORM_HEIGHT,
-		waveform_controls=max(32, max(metrics.button.minimum_hit_height, 20*scale+2*metrics.button.content_padding_y)),
-		footer=max(22, 18*scale+4),
-		play_control=max(40*scale, metrics.button.minimum_hit_height),
-		transport=max(max(40*scale, metrics.button.minimum_hit_height), max(metrics.button.preferred_height,
-			max(metrics.button.minimum_hit_height, 24*scale+2*metrics.button.content_padding_y))),
-		volume=max(44, max(metrics.slider.preferred_height,
-			max(metrics.slider.minimum_hit_height, 20*scale+2*metrics.slider.content_padding_y))),
-		gap=6,
+		header=max(28, 26*scale),
+		waveform=56,
+		axis=max(14, 16*scale),
+		transport=max(36, 26*scale),
+		key_width=36*min(scale, 1.2),
+		volume=max(28, 20*scale+2),
+		volume_width=100,
 	}
-	spacing_reserve := f32(24)
-	if layout.compact {
-		layout.waveform = 64
-		layout.gap = 4
-		spacing_reserve = 16
+	position, duration := f64(0), f64(0)
+	if waveform_ready(app) { position, duration = waveform_position(app), app.state.playback.duration }
+	layout.time = fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration))
+	layout.time_size = SIZE_TIME
+	keys :: proc(key_width: f32) -> f32 { return 4.4*key_width+4*4 }
+	// The keys are sized for the ordinary time, so that they stay put when a
+	// longer recording is loaded.
+	usual :: "0:00.00 / 0:00.00"
+	if keys(layout.key_width)+time_window_width(ctx.runtime, usual, layout.time_size*scale) > width {
+		layout.key_width, layout.time_size = 32, 15
 	}
-	layout.height = layout.header+layout.waveform+layout.footer+layout.transport+layout.volume+spacing_reserve+4*layout.gap
+	// The duration goes only when large text or a very long file leaves no
+	// other way.
+	layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
+	if keys(layout.key_width)+layout.time_width > width {
+		layout.time = format_audio_time(position)
+		layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
+	}
+	layout.transport_width = keys(layout.key_width)+layout.time_width
+	// The status word, label, percentage and gaps come before the slider.
+	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-150*scale, 48, 100) }
+	if layout.stacked { layout.volume_width = max(80, min(220, width-150*scale)) }
+	layout.height = 2*DECK_PADDING+layout.header+layout.waveform+layout.axis+layout.transport+3*DECK_GAP
+	if layout.stacked { layout.height += layout.volume+DECK_GAP }
 	return layout
 }
 
 waveform_ready :: proc(app: ^App) -> bool {
 	return len(app.waveform.peaks) > 0 && app.waveform.duration > 0 && len(app.state.error_file) == 0 &&
 		(app.state.playback.status != "loading" || app.state.playback.file == app.waveform.file)
+}
+
+TIME_PADDING :: 10
+
+// The time window is as wide as its figures.
+time_window_width :: proc(rt: ^alicorn.Runtime, text: string, size: f32) -> f32 {
+	return text_width(rt, text, size, 400, .Monospace)+2*TIME_PADDING
+}
+
+text_width :: proc(rt: ^alicorn.Runtime, text: string, size, weight: f32, font := alicorn.Font_Role.UI) -> f32 {
+	run, ok := alicorn.runtime_text_run_build(rt, text, size=size, font=font, font_weight=weight, overflow=.Ellipsis)
+	if !ok { return f32(len(text))*size*0.62 }
+	defer alicorn.text_run_destroy(&run)
+	return f32(int(run.width)+2)
 }
 
 // Audition_Deck is the one thing the deck is saying.

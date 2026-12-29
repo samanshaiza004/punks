@@ -662,6 +662,13 @@ impl PlaybackEngine {
                 file: p.file.clone(),
             };
         }
+        // Decoded, and waiting for the callback to let go of the last sound.
+        // `poll` publishes it, so this must not look like nothing to do.
+        if let Some(audio) = &self.pending_buffer {
+            return PlaybackStatus::Loading {
+                file: audio.file.clone(),
+            };
+        }
 
         match &self.current_file {
             Some(file) => {
@@ -1182,6 +1189,21 @@ mod tests {
             0
         );
         assert!(matches!(engine.status(), PlaybackStatus::Idle));
+    }
+
+    #[test]
+    fn a_sound_waiting_for_the_callback_is_loading_not_idle() {
+        let shared = Arc::new(SharedState::new());
+        let mut engine = handoff_test_engine(Arc::clone(&shared));
+        // A callback still holds the sound before the last one.
+        shared.callback_users.store(1, Ordering::SeqCst);
+        engine.retired_buffer = Some(published(&[0.0; 8], 1));
+        let next = Arc::clone(&published(&[0.0; 8], 2).audio);
+        engine.commit(&next);
+        assert!(matches!(engine.status(), PlaybackStatus::Loading { .. }));
+        shared.callback_users.store(0, Ordering::SeqCst);
+        assert!(engine.poll().is_none());
+        assert!(matches!(engine.status(), PlaybackStatus::Playing { .. }));
     }
 
     #[test]

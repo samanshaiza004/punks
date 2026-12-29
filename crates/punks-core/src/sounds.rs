@@ -62,6 +62,8 @@ pub struct SimilarSearch {
     pub root: PathBuf,
     pub status: SimilarStatus,
     pub reference_peaks: Option<WaveformPeaks>,
+    /// How long the reference is.
+    pub reference_seconds: f64,
     pub reference_shape: Option<Shape>,
     pub(crate) sounds: Vec<SimilarSound>,
     pub(crate) entries: Vec<FileEntry>,
@@ -130,13 +132,15 @@ impl SimilarSearch {
         self.at = old.at;
         if old.reference == self.reference {
             self.reference_peaks = old.reference_peaks.take();
+            self.reference_seconds = old.reference_seconds;
             self.reference_shape = old.reference_shape.take();
         }
     }
 
     pub(crate) fn apply(&mut self, found: Found) {
-        if found.peaks.is_some() {
-            self.reference_peaks = found.peaks;
+        if let Some((peaks, seconds)) = found.peaks {
+            self.reference_peaks = Some(peaks);
+            self.reference_seconds = seconds;
             self.reference_shape = found.shape;
         }
         let selected = self.selected.take().filter(|_| self.refreshing);
@@ -183,7 +187,8 @@ enum Message {
 
 pub(crate) struct Found {
     pub ticket: u64,
-    peaks: Option<WaveformPeaks>,
+    /// The reference drawn, and how long it is in seconds.
+    peaks: Option<(WaveformPeaks, f64)>,
     shape: Option<Shape>,
     result: Result<Vec<SimilarSound>, SimilarStatus>,
 }
@@ -379,6 +384,7 @@ impl SoundWorker {
             root,
             status: SimilarStatus::Searching,
             reference_peaks: None,
+            reference_seconds: 0.0,
             reference_shape: None,
             sounds: Vec::new(),
             entries: Vec::new(),
@@ -411,7 +417,7 @@ struct Searcher {
     linda: Option<Analyzer>,
     indexes: HashMap<PathBuf, SoundIndex>,
     /// The last reference, so that matching another part of it is immediate.
-    query: Option<(PathBuf, PreparedQuery, WaveformPeaks, Option<Shape>)>,
+    query: Option<(PathBuf, PreparedQuery, (WaveformPeaks, f64), Option<Shape>)>,
 }
 
 impl Searcher {
@@ -467,8 +473,10 @@ impl Searcher {
                 audio.channels as usize,
                 REFERENCE_BUCKETS,
             );
+            let samples = audio.interleaved.len() / audio.channels.max(1) as usize;
+            let seconds = samples as f64 / audio.sample_rate.max(1) as f64;
             let shape = shape::measure(&audio);
-            self.query = Some((find.reference.clone(), prepared, peaks, shape));
+            self.query = Some((find.reference.clone(), prepared, (peaks, seconds), shape));
         }
         if !self.indexes.contains_key(&find.root) {
             let index = SoundIndex::open(&find.root)?;
