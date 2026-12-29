@@ -412,12 +412,16 @@ impl SoundWorker {
     }
 }
 
+/// The sound searched with: its file, what it is compared by, its waveform and
+/// length in seconds, and its shape.
+type Reference = (PathBuf, PreparedQuery, (WaveformPeaks, f64), Option<Shape>);
+
 #[derive(Default)]
 struct Searcher {
     linda: Option<Analyzer>,
     indexes: HashMap<PathBuf, SoundIndex>,
     /// The last reference, so that matching another part of it is immediate.
-    query: Option<(PathBuf, PreparedQuery, (WaveformPeaks, f64), Option<Shape>)>,
+    query: Option<Reference>,
 }
 
 impl Searcher {
