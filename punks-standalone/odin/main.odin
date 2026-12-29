@@ -9,9 +9,8 @@ import "core:time"
 import arena "core:mem/virtual"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
-import ui_webgpu "alicorn:ui/webgpu"
 import "alicorn:testui/capture"
-import capture_webgpu "alicorn:testui/capture/webgpu"
+import capture_sdl_gpu "alicorn:testui/capture/sdl_gpu"
 import tree_view "alikit:tree_view"
 
 ROW_HEIGHT :: 32
@@ -92,6 +91,7 @@ App :: struct {
 	smoke_complete: bool,
 	idle_builds: u64,
 	idle_revision: u64,
+	stress: Stress_State,
 }
 
 send :: proc(app: ^App, command: Command) {
@@ -396,6 +396,7 @@ start :: proc(app: ^App, window: ui.Application_Context) {
 	if app.smoke {
 		_ = ui.schedule_after(window, .Opportunistic, 10_000_000_000)
 	}
+	stress_start(app, window)
 }
 
 stop :: proc(app: ^App) {
@@ -606,6 +607,7 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 		}
 		smoke_advance(app, window)
 	}
+	stress_on_wake(app, window)
 }
 
 scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled_Wake_Class) {
@@ -629,6 +631,7 @@ scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled
 	} else if class == .Opportunistic && app.smoke {
 		ui.quit(window)
 	}
+	stress_on_scheduled(app, window, class)
 }
 
 keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application_Key) -> bool {
@@ -738,6 +741,9 @@ punks_program :: proc(app: ^App) -> ui.Program(App) {
 		on_scroll=waveform_scroll,
 		on_drag=application_drag,
 		on_scheduled_wake=scheduled,
+		// The stress harness invalidates for backend state changes itself so
+		// its scheduler heartbeats do not manufacture frames at idle.
+		explicit_wake_updates=app.stress.mode != .None,
 	}
 }
 
@@ -818,19 +824,23 @@ main :: proc() {
 		}
 	}
 
+	stress_configure(&app)
+
 	app_init(&app)
 	defer app_destroy(&app)
 
 	program := punks_program(&app)
-	// Capture draws with the renderer the window would use.
-	if !sdl_gpu { capture_webgpu.use() }
+	// Capture draws with the renderer the window would use. New Alicorn
+	// defaults both ui.run and capture to WebGPU; sdl-gpu selects the previous
+	// renderer explicitly for comparisons.
+	if sdl_gpu { capture_sdl_gpu.use() }
 	captured := program
 	captured.on_start = capture_start
 	if capture.command_line(&app, captured, width=960, height=720) { return }
 	if sdl_gpu {
 		// The previous renderer, kept for comparison until Alicorn retires it.
-		ui.run(&app, program, title="Punks", width=960, height=720)
+		ui.run_sdl_gpu(&app, program, title="Punks", width=960, height=720)
 	} else {
-		ui_webgpu.run(&app, program, title="Punks", width=960, height=720)
+		ui.run(&app, program, title="Punks", width=960, height=720)
 	}
 }

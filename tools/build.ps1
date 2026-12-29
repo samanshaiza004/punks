@@ -4,6 +4,9 @@ param(
     [string]$OutputDirectory,
     [switch]$Release,
     [switch]$TestUi,
+    # WebGPU is the Alicorn default; SDL_GPU keeps the previous renderer
+    # reachable for comparison.
+    [ValidateSet('WebGPU', 'SDL_GPU')][string]$Renderer = 'WebGPU',
     # Adds --capture, which writes a frame to PNG and JSON without a window.
     [switch]$Capture
 )
@@ -65,15 +68,18 @@ try {
     } else {
         $env:LIB = "$CargoOutput;$PreviousLib"
     }
+    $RendererArgs = Get-AlicornRendererArguments -Renderer $Renderer
     $BuildArgs = @(
         'build',
         'punks-standalone/odin',
         "-collection:alicorn=$AlicornRoot",
         "-collection:alikit=$AliKitRoot"
     )
-    # The static wgpu-native and AccessKit libraries define the same Rust
-    # symbols, so WebGPU uses Odin's shared runtime.
-    $BuildArgs += @($AccessKit.CompilerArguments) + '-define:WGPU_SHARED=true'
+    # Get-AlicornRendererArguments adds -define:WGPU_SHARED=true for the default
+    # WebGPU build and -define:ALICORN_RENDERER=sdl_gpu for the explicit
+    # override. The shared wgpu-native runtime avoids the Rust symbol clash
+    # between AccessKit's static library and Odin's static wgpu-native.
+    $BuildArgs += @($AccessKit.CompilerArguments) + $RendererArgs
     if ($Capture) { $BuildArgs += '-define:ALICORN_CAPTURE=true' }
     $BuildArgs += "-out:$Executable"
     if ($Release) {
@@ -81,6 +87,7 @@ try {
     } else {
         $BuildArgs += @('-debug', "-pdb-name:$(Join-Path $OutputDirectory 'punks.pdb')")
     }
+    $StageWgpu = Test-AlicornWgpuShared -Arguments $RendererArgs
     try {
         & $Odin @BuildArgs
         if ($LASTEXITCODE -ne 0) {
@@ -89,8 +96,19 @@ try {
         if ($TestUi) {
             Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
             Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
-            Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
-            & $Odin test punks-standalone/odin "-collection:alicorn=$AlicornRoot" "-collection:alikit=$AliKitRoot" @($AccessKit.CompilerArguments) '-define:WGPU_SHARED=true' "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
+            if ($StageWgpu) {
+                Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
+            } else {
+                $StagedWgpu = Join-Path $OutputDirectory 'wgpu_native.dll'
+                if (Test-Path -LiteralPath $StagedWgpu) { Remove-Item -LiteralPath $StagedWgpu -Force }
+            }
+            $TestUiArgs = @(
+                'test',
+                'punks-standalone/odin',
+                "-collection:alicorn=$AlicornRoot",
+                "-collection:alikit=$AliKitRoot"
+            ) + @($AccessKit.CompilerArguments) + $RendererArgs + "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
+            & $Odin @TestUiArgs
             if ($LASTEXITCODE -ne 0) { throw "Punks UI regression tests failed (exit $LASTEXITCODE)." }
         }
     } finally {
@@ -103,11 +121,20 @@ try {
 
     Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
     Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
-    Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
+    if ($StageWgpu) {
+        Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
+    } else {
+        $StagedWgpu = Join-Path $OutputDirectory 'wgpu_native.dll'
+        if (Test-Path -LiteralPath $StagedWgpu) { Remove-Item -LiteralPath $StagedWgpu -Force }
+    }
 
     Write-Host "Built runnable Windows x64 folder: $OutputDirectory"
     Write-Host "Executable: $Executable"
-    Write-Host 'Runtime files: SDL3.dll, wgpu_native.dll, punks_caliber.dll'
+    if ($StageWgpu) {
+        Write-Host "Renderer: WebGPU. Runtime files: SDL3.dll, wgpu_native.dll, punks_caliber.dll"
+    } else {
+        Write-Host "Renderer: SDL_GPU. Runtime files: SDL3.dll, punks_caliber.dll"
+    }
 } finally {
     Pop-Location
 }
