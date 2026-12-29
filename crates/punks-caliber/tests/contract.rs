@@ -83,6 +83,17 @@ impl Client {
         unsafe { caliber_state_publication_release(&mut p) };
         Some((rev, result))
     }
+    fn map(&self, r: Resource) -> SoundMap {
+        let mut view = CaliberResourceView::default();
+        assert_eq!(
+            unsafe { caliber_context_map_resource(self.context, r.id, r.generation, &mut view) },
+            CaliberStatus::Ok
+        );
+        let bytes = unsafe { std::slice::from_raw_parts(view.data, view.len) };
+        let map = serde_json::from_slice(bytes).unwrap();
+        unsafe { caliber_resource_release(&mut view) };
+        map
+    }
     fn wait(&self, check: impl Fn(&State) -> bool) -> (u64, State) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -376,6 +387,32 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     );
     assert_eq!(c.wait(|s| s.selected_index == 0).1.selected.name, "b.wav");
 
+    // Every result has a measured place on the map, including those of an index
+    // made before shapes were kept.
+    let map = c.map(s.similar.map);
+    assert_eq!(map.listing_revision, s.listing_revision);
+    assert_eq!(map.points.len(), 2);
+    assert_eq!(map.points[0].id, row.id);
+    assert!(map
+        .points
+        .iter()
+        .all(|p| p.shape.tail_ms > 0.0 && p.shape.levels.len() == 8));
+    assert!(s.similar.reference_shape.is_some());
+
+    // Searching on from a result keeps the way back, with what was chosen.
+    let next = f.0.join("kicks").join("b.wav");
+    c.send(json!({"v":1,"op":"find_similar","path":next}));
+    let s = c
+        .wait(|s| s.similar.status == "ready" && s.similar.reference.ends_with("b.wav"))
+        .1;
+    assert!(s.similar.can_go_back && !s.similar.can_go_forward);
+    c.send(json!({"v":1,"op":"similar_back"}));
+    let s = c
+        .wait(|s| s.similar.status == "ready" && s.similar.reference.ends_with("a.wav"))
+        .1;
+    assert_eq!(s.selected.name, "b.wav");
+    assert!(!s.similar.can_go_back && s.similar.can_go_forward);
+
     // Another part of the same reference needs no path.
     c.send(json!({"v":1,"op":"find_similar","part":"attack"}));
     let s = c
@@ -385,6 +422,42 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     c.send(json!({"v":1,"op":"close_similar"}));
     let s = c.wait(|s| s.similar.status.is_empty()).1;
     assert_eq!(s.total, 1);
+}
+
+#[test]
+fn folders_can_be_revisited_and_favorites_listed_without_a_library() {
+    let f = Fixture::new(2);
+    let inner = f.0.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("a.wav"), tone(60.0)).unwrap();
+    let c = Client::new();
+    let s = c.open(&f);
+    assert!(!s.can_go_back);
+    let w = c.window(s.entries);
+    let folder = w.entries.iter().find(|e| e.directory).unwrap();
+    c.send(json!({"v":1,"op":"enter","id":folder.id,"index":folder.index,"listing_revision":s.listing_revision}));
+    let s = c.wait(|s| s.breadcrumbs.len() == 2).1;
+    assert!(s.can_go_back && !s.can_go_forward);
+    let sound = c.window(s.entries).entries.remove(0);
+    c.send(json!({"v":1,"op":"favorite","path":sound.path,"after":true}));
+    let s = c.wait(|s| s.favorite_count == 1).1;
+    assert!(c.window(s.entries).entries[0].favorite);
+    c.send(json!({"v":1,"op":"back"}));
+    let s = c.wait(|s| s.can_go_forward).1;
+    assert_eq!((s.breadcrumbs.len(), s.total), (1, 3));
+
+    c.send(json!({"v":1,"op":"show_favorites"}));
+    let s = c.wait(|s| s.favorites_listed).1;
+    assert_eq!(s.total, 1);
+    assert_eq!(c.window(s.entries).entries[0].path, sound.path);
+    // The row stays until the list is left, so a slip can be undone.
+    c.send(json!({"v":1,"op":"favorite","path":sound.path}));
+    assert_eq!(c.wait(|s| s.favorite_count == 0).1.total, 1);
+    c.send(json!({"v":1,"op":"close_favorites"}));
+    assert_eq!(c.wait(|s| !s.favorites_listed).1.total, 3);
+    c.send(json!({"v":1,"op":"forward"}));
+    assert_eq!(c.wait(|s| !s.can_go_forward).1.breadcrumbs.len(), 2);
+    assert!(!f.0.join(".punks").exists(), "nothing was written there");
 }
 
 #[test]

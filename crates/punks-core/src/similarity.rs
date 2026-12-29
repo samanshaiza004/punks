@@ -14,9 +14,11 @@ use linda::{Analyzer, AudioView, Focus, Profile, Representation};
 use punks_audio::{decode_file, decode_window, instrument_from_path, DecodedAudio};
 use punks_library::{
     content_hash, scan_files_cancellable, AssetContent, Fact, Known, Library, LibraryError,
-    Outcome, ScanSummary, SimilarityStore, SoundRecord,
+    Outcome, ScanSummary, Shape, SimilarityStore, SoundRecord,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::shape;
 
 mod cases;
 
@@ -218,9 +220,13 @@ pub fn index(
         if cancelled() {
             return Err(SimilarityError::Cancelled);
         }
-        let records = parallel(batch.len(), |i| SoundRecord {
-            content_hash: batch[i].content_hash.clone(),
-            outcome: analyze(&linda, batch[i]),
+        let records = parallel(batch.len(), |i| {
+            let (outcome, shape) = analyze(&linda, batch[i]);
+            SoundRecord {
+                content_hash: batch[i].content_hash.clone(),
+                outcome,
+                shape,
+            }
         });
         store.store(&records, GENERATION)?;
     }
@@ -355,16 +361,16 @@ pub fn status(root: &Path) -> Result<IndexStatus, SimilarityError> {
 const UNDECODABLE: &str = "error: ";
 const TOO_LONG: &str = "too_long";
 
-fn analyze(linda: &Analyzer, asset: &AssetContent) -> Outcome {
+fn analyze(linda: &Analyzer, asset: &AssetContent) -> (Outcome, Option<Shape>) {
     if too_big(asset) {
-        return Outcome::Skipped(TOO_LONG.into());
+        return (Outcome::Skipped(TOO_LONG.into()), None);
     }
     let audio = match decode_file(&asset.path) {
         Ok(audio) => audio,
         Err(e) => {
             let path = format!("{:?}: ", asset.path);
             let why = e.to_string().replace(&path, "");
-            return Outcome::Skipped(format!("{UNDECODABLE}{why}"));
+            return (Outcome::Skipped(format!("{UNDECODABLE}{why}")), None);
         }
     };
     let represented = AudioView::interleaved(&audio.interleaved, audio.channels, audio.sample_rate)
@@ -372,7 +378,7 @@ fn analyze(linda: &Analyzer, asset: &AssetContent) -> Outcome {
             let all = linda.represent_all(&view, &Profile::ALL)?;
             Ok((linda::measure(&view), all))
         });
-    match represented {
+    let outcome = match represented {
         Ok((measured, all)) => Outcome::Indexed {
             active_ms: active_ms(&measured).unwrap_or(0.0),
             representations: all
@@ -382,7 +388,10 @@ fn analyze(linda: &Analyzer, asset: &AssetContent) -> Outcome {
         },
         Err(linda::Error::NotApplicable(reason)) => Outcome::Skipped(reason.to_string()),
         Err(e) => Outcome::Skipped(format!("{UNDECODABLE}{e}")),
-    }
+    };
+    let searchable = matches!(outcome, Outcome::Indexed { .. });
+    let shape = searchable.then(|| shape::measure(&audio)).flatten();
+    (outcome, shape)
 }
 
 fn active_ms(m: &linda::Measurements) -> Option<f64> {
@@ -589,6 +598,45 @@ impl SoundIndex {
             self.loaded.insert(profile.id(), sounds);
         }
         Ok(&self.loaded[&profile.id()])
+    }
+
+    /// The stored shape of each match. One indexed before shapes were kept has
+    /// none; see [`measure_shapes`](Self::measure_shapes).
+    pub fn shapes(&self, found: &[Match]) -> Vec<Option<Shape>> {
+        let stored = |m: &Match| self.store.shape(&m.content_hash).ok().flatten();
+        found.iter().map(stored).collect()
+    }
+
+    /// Fill in the shapes that are missing by reading those files again.
+    pub fn measure_shapes(
+        &mut self,
+        found: &[Match],
+        shapes: &mut [Option<Shape>],
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) {
+        let missing: Vec<usize> = (0..found.len()).filter(|&i| shapes[i].is_none()).collect();
+        let measured = parallel(missing.len(), |n| {
+            if cancelled() {
+                return None;
+            }
+            shape::measure(&decode_file(&found[missing[n]].path).ok()?)
+        });
+        let new: Vec<(usize, Shape)> = missing
+            .into_iter()
+            .zip(measured)
+            .filter_map(|(i, s)| Some((i, s?)))
+            .collect();
+        let rows: Vec<(&str, &Shape)> = new
+            .iter()
+            .map(|(i, s)| (found[*i].content_hash.as_str(), s))
+            .collect();
+        // Only a cache: a library that cannot be written to is measured again.
+        if let Err(e) = self.store.store_shapes(&rows) {
+            log::warn!("storing sound shapes in {}: {e}", self.root.display());
+        }
+        for (i, shape) in new {
+            shapes[i] = Some(shape);
+        }
     }
 
     /// The closest sounds, closest first, optionally of one instrument. The

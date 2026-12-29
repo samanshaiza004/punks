@@ -30,10 +30,20 @@ pub struct SimilarityStore {
     conn: Connection,
 }
 
+/// How a sound starts and fades. Whoever measures it says how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub attack_ms: f64,
+    pub tail_ms: f64,
+    /// Its outline, loudest part 255.
+    pub levels: Vec<u8>,
+}
+
 /// One sound's outcome, ready to store.
 pub struct SoundRecord {
     pub content_hash: String,
     pub outcome: Outcome,
+    pub shape: Option<Shape>,
 }
 
 pub enum Outcome {
@@ -104,6 +114,16 @@ impl SimilarityStore {
             )?;
             tx.pragma_update(None, "user_version", VERSION)?;
         }
+        // Added later than the rest, and filled in when missing, so that an
+        // index made before it stays valid.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS shape(
+               content_hash TEXT PRIMARY KEY,
+               attack_ms    REAL NOT NULL,
+               tail_ms      REAL NOT NULL,
+               levels       BLOB NOT NULL
+             ) WITHOUT ROWID;",
+        )?;
         tx.commit()?;
         Ok(SimilarityStore { conn })
     }
@@ -142,6 +162,33 @@ impl SimilarityStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn shape(&self, content_hash: &str) -> Result<Option<Shape>, LibraryError> {
+        let mut rows = self.conn.prepare_cached(
+            "SELECT attack_ms, tail_ms, levels FROM shape WHERE content_hash = ?1",
+        )?;
+        let found = rows.query_row([content_hash], |r| {
+            Ok(Shape {
+                attack_ms: r.get(0)?,
+                tail_ms: r.get(1)?,
+                levels: r.get(2)?,
+            })
+        });
+        match found {
+            Ok(shape) => Ok(Some(shape)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn store_shapes(&mut self, shapes: &[(&str, &Shape)]) -> Result<(), LibraryError> {
+        let tx = self.conn.transaction()?;
+        for (content_hash, shape) in shapes {
+            store_shape(&tx, content_hash, shape)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Store a batch, replacing what was known about the same contents.
     pub fn store(&mut self, batch: &[SoundRecord], generation: u32) -> Result<(), LibraryError> {
         let tx = self.conn.transaction()?;
@@ -159,6 +206,9 @@ impl SimilarityStore {
                 params![record.content_hash, active_ms, skipped, generation],
                 |r| r.get(0),
             )?;
+            if let Some(shape) = &record.shape {
+                store_shape(&tx, &record.content_hash, shape)?;
+            }
             if let Outcome::Indexed {
                 representations, ..
             } = &record.outcome
@@ -212,6 +262,15 @@ impl SimilarityStore {
     }
 }
 
+fn store_shape(conn: &Connection, content_hash: &str, s: &Shape) -> Result<(), LibraryError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO shape(content_hash, attack_ms, tail_ms, levels)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![content_hash, s.attack_ms, s.tail_ms, s.levels],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,7 +292,33 @@ mod tests {
                     .map(|(p, b)| (*p, b.to_vec()))
                     .collect(),
             },
+            shape: Some(Shape {
+                attack_ms: 2.0,
+                tail_ms: 80.0,
+                levels: vec![255, 9],
+            }),
         }
+    }
+
+    #[test]
+    fn an_index_made_before_shapes_keeps_its_sounds() {
+        let root = temp("shapes");
+        let mut store = SimilarityStore::open(&root).unwrap();
+        store.store(&[indexed("a", &[(1, &[1])])], 7).unwrap();
+        store.conn.execute_batch("DROP TABLE shape;").unwrap();
+        drop(store);
+        let mut store = SimilarityStore::open(&root).unwrap();
+        assert_eq!(store.load(1).unwrap().len(), 1);
+        assert_eq!(store.shape("a").unwrap(), None);
+        let shape = Shape {
+            attack_ms: 1.5,
+            tail_ms: 300.0,
+            levels: vec![1, 2],
+        };
+        store.store_shapes(&[("a", &shape)]).unwrap();
+        assert_eq!(store.shape("a").unwrap(), Some(shape));
+        drop(store);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -243,6 +328,7 @@ mod tests {
         let skipped = SoundRecord {
             content_hash: "c".into(),
             outcome: Outcome::Skipped("silent".into()),
+            shape: None,
         };
         store
             .store(

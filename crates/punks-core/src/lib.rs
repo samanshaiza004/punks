@@ -16,6 +16,7 @@ mod command;
 pub mod config;
 pub mod filesystem;
 mod health;
+pub mod shape;
 pub mod similarity;
 mod sounds;
 pub mod thumbs;
@@ -32,7 +33,7 @@ pub use punks_audio::{
     MetadataSource, PlaybackError, PlaybackStatus, ResolvedMetadata, Sourced, TrackInfo,
     WaveformPeaks,
 };
-pub use punks_library::{Fact, LibraryError, ScanSummary, TagCount};
+pub use punks_library::{Fact, LibraryError, ScanSummary, Shape, TagCount};
 pub use similarity::{IndexReport, MatchPart};
 pub use sounds::{SimilarSearch, SimilarSound, SimilarStatus};
 pub use thumbs::Thumbnail;
@@ -192,11 +193,24 @@ fn fact_filter_matches(
     true
 }
 
+/// A listing of the favorites as they were when it was opened, so that taking a
+/// mark off a row does not pull the row from under the pointer.
+struct Favorites {
+    entries: Vec<FileEntry>,
+    selected: Option<usize>,
+}
+
 /// One tab's navigation context: its own directory history, selection, and
 /// search. Playback is global and lives on `SampleBrowser`, not here.
 #[derive(Default)]
 struct TabState {
+    /// The folders of the breadcrumbs, ending in the one shown.
     history: Vec<PathBuf>,
+    /// The breadcrumbs of every folder visited, for going back and forward.
+    visits: Vec<Vec<PathBuf>>,
+    visit: usize,
+    /// The favorites, covering the folder while they are listed.
+    favorites: Option<Favorites>,
     listing: Option<DirListing>,
     /// Changes whenever browse-row indexes may name different entries.
     listing_revision: u64,
@@ -773,6 +787,10 @@ pub struct SampleBrowser {
     /// What the last indexing run left out, so a gap is never silent.
     index_report: Option<(PathBuf, IndexReport)>,
     freshness: Freshness,
+    /// Newest first. Kept in the person's settings, not in a library, so that
+    /// marking a sound never creates files among the samples.
+    favorites: Vec<PathBuf>,
+    favorites_revision: u64,
 }
 
 /// Max analysis completions folded into caches per frame, so a fast worker
@@ -867,6 +885,8 @@ impl SampleBrowser {
             indexing: None,
             index_report: None,
             freshness: Freshness::default(),
+            favorites: cfg.favorites.clone(),
+            favorites_revision: 0,
         };
 
         browser.set_volume(cfg.volume);
@@ -1171,6 +1191,7 @@ impl SampleBrowser {
             tab.fact_filter = FactFilter::default();
         }
         self.last_error = None;
+        self.note_visit();
         self.clear_search();
         self.attach_library_for_active();
         // A library being scanned is checked once that is done.
@@ -1206,6 +1227,7 @@ impl SampleBrowser {
         tab.selection.clear();
         tab.listing_revision = tab.listing_revision.wrapping_add(1);
         self.last_error = None;
+        self.note_visit();
         self.clear_search();
         self.attach_library_for_active();
         Ok(())
@@ -1227,12 +1249,17 @@ impl SampleBrowser {
             }
         };
         let tab = self.active_mut();
-        tab.history = vec![path];
+        // The way down stays in the breadcrumbs when there was one.
+        tab.history.pop();
+        if tab.history.last() != Some(&path) {
+            tab.history = vec![path];
+        }
         tab.listing = Some(listing);
         tab.selected = None;
         tab.selection.clear();
         tab.listing_revision = tab.listing_revision.wrapping_add(1);
         self.last_error = None;
+        self.note_visit();
         self.clear_search();
         self.attach_library_for_active();
         Ok(())
@@ -1257,9 +1284,124 @@ impl SampleBrowser {
         tab.selection.clear();
         tab.listing_revision = tab.listing_revision.wrapping_add(1);
         self.last_error = None;
+        self.note_visit();
         self.clear_search();
         self.attach_library_for_active();
         Ok(())
+    }
+
+    /// The folder now shown becomes the newest visit, and any ahead are dropped.
+    fn note_visit(&mut self) {
+        const KEPT: usize = 100;
+        let tab = self.active_mut();
+        if tab.visits.get(tab.visit) == Some(&tab.history) {
+            return;
+        }
+        tab.visits.truncate(tab.visit + 1);
+        tab.visits.push(tab.history.clone());
+        if tab.visits.len() > KEPT {
+            tab.visits.remove(0);
+        }
+        tab.visit = tab.visits.len() - 1;
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.active().visit > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.active().visit + 1 < self.active().visits.len()
+    }
+
+    /// Show the folder visited before this one, or after it again.
+    pub fn go_back(&mut self) -> Result<(), BrowserError> {
+        self.go_to_visit(self.active().visit.checked_sub(1))
+    }
+
+    pub fn go_forward(&mut self) -> Result<(), BrowserError> {
+        self.go_to_visit(self.active().visit.checked_add(1))
+    }
+
+    fn go_to_visit(&mut self, visit: Option<usize>) -> Result<(), BrowserError> {
+        let Some(visit) = visit.filter(|&v| v < self.active().visits.len()) else {
+            return Ok(());
+        };
+        let history = self.active().visits[visit].clone();
+        let path = history.last().cloned().unwrap_or_default();
+        let listing = match filesystem::list_directory(&path) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.last_error = Some(Failure::from(format!("return to {path:?}: {error}")));
+                return Err(error.into());
+            }
+        };
+        let tab = self.active_mut();
+        tab.visit = visit;
+        tab.history = history;
+        tab.listing = Some(listing);
+        tab.selected = None;
+        tab.selection.clear();
+        tab.listing_revision = tab.listing_revision.wrapping_add(1);
+        self.last_error = None;
+        self.clear_search();
+        self.attach_library_for_active();
+        Ok(())
+    }
+
+    // --- Favorites ------------------------------------------------------------
+
+    pub fn is_favorite(&self, path: &Path) -> bool {
+        self.favorites.iter().any(|f| f == path)
+    }
+
+    pub fn favorite_count(&self) -> usize {
+        self.favorites.len()
+    }
+
+    /// Changes whenever a mark does.
+    pub fn favorites_revision(&self) -> u64 {
+        self.favorites_revision
+    }
+
+    pub fn set_favorite(&mut self, path: &Path, marked: bool) {
+        if self.is_favorite(path) == marked {
+            return;
+        }
+        self.favorites.retain(|f| f != path);
+        if marked {
+            self.favorites.insert(0, path.to_path_buf());
+        }
+        self.favorites_revision += 1;
+    }
+
+    /// List the favorites in place of the folder. Files that cannot be found,
+    /// such as those on a drive that is not connected, are left out but kept.
+    pub fn show_favorites(&mut self) {
+        self.clear_search();
+        let entry = |path: &PathBuf| {
+            let size_bytes = std::fs::metadata(path).ok().filter(|m| m.is_file())?.len();
+            let text = |s: Option<&std::ffi::OsStr>| Some(s?.to_string_lossy().into_owned());
+            Some(FileEntry {
+                name: text(path.file_name())?,
+                extension: text(path.extension())?.to_ascii_lowercase(),
+                size_bytes,
+                is_directory: false,
+                path: path.clone(),
+            })
+        };
+        let entries = self.favorites.iter().filter_map(entry).collect();
+        self.active_mut().favorites = Some(Favorites {
+            entries,
+            selected: None,
+        });
+    }
+
+    pub fn close_favorites(&mut self) {
+        self.active_mut().favorites = None;
+    }
+
+    pub fn favorites_listed(&self) -> bool {
+        self.active().favorites.is_some()
     }
 
     pub fn entries(&self) -> &[FileEntry] {
@@ -1277,6 +1419,7 @@ impl SampleBrowser {
     /// Update the directory portion of persisted settings from the live tabs.
     /// GUI hosts may retain other settings from the loaded configuration.
     pub fn update_config(&self, config: &mut PunksConfig) {
+        config.favorites.clone_from(&self.favorites);
         config.tabs.clear();
         config.active_tab = 0;
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -1375,6 +1518,8 @@ impl SampleBrowser {
     pub fn rows(&self) -> &[FileEntry] {
         if let Some(similar) = self.similar_covering() {
             &similar.entries
+        } else if let Some(favorites) = &self.active().favorites {
+            &favorites.entries
         } else if self.is_in_search_mode() {
             self.search_results().unwrap_or(&[])
         } else {
@@ -1386,6 +1531,8 @@ impl SampleBrowser {
     pub fn selected_row(&self) -> Option<usize> {
         if let Some(similar) = self.similar_covering() {
             similar.selected
+        } else if let Some(favorites) = &self.active().favorites {
+            favorites.selected
         } else if self.is_in_search_mode() {
             self.search_selected()
         } else {
@@ -1398,6 +1545,11 @@ impl SampleBrowser {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             if index < similar.entries.len() {
                 similar.selected = Some(index);
+                self.last_error = None;
+            }
+        } else if let Some(favorites) = &mut self.active_mut().favorites {
+            if index < favorites.entries.len() {
+                favorites.selected = Some(index);
                 self.last_error = None;
             }
         } else if self.is_in_search_mode() {
@@ -1445,9 +1597,49 @@ impl SampleBrowser {
         self.last_error = None;
         self.freshness.check_if_old(root.clone(), &mut self.workers);
         let mut next = self.sounds.find(root, reference.to_path_buf(), part);
-        if let Some(old) = self.active_mut().similar.take() {
+        if let Some(mut old) = self.active_mut().similar.take() {
+            old.mark_step();
             next.keep_showing(old);
         }
+        let here = next.trail.get(next.at).map(|s| s.reference.as_path());
+        if here != Some(reference) {
+            next.trail.truncate(next.at + 1);
+            next.trail.push(sounds::Step {
+                reference: reference.to_path_buf(),
+                part,
+                selected: None,
+            });
+            next.at = next.trail.len() - 1;
+        }
+        self.active_mut().similar = Some(next);
+    }
+
+    /// Return to the sound searched with before this one, with the result that
+    /// was chosen there, or forward again.
+    pub fn similar_back(&mut self) {
+        self.similar_to(|at| at.checked_sub(1));
+    }
+
+    pub fn similar_forward(&mut self) {
+        self.similar_to(|at| at.checked_add(1));
+    }
+
+    fn similar_to(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        let Some(old) = &mut self.active_mut().similar else {
+            return;
+        };
+        let Some(at) = to(old.at).filter(|&at| at < old.trail.len()) else {
+            return;
+        };
+        old.mark_step();
+        let step = old.trail[at].clone();
+        let root = old.root.clone();
+        self.last_error = None;
+        let mut next = self.sounds.find(root, step.reference, step.part);
+        let old = self.active_mut().similar.take().expect("checked above");
+        next.keep_showing(old);
+        next.at = at;
+        next.reselect = step.selected;
         self.active_mut().similar = Some(next);
     }
 
@@ -1520,10 +1712,22 @@ impl SampleBrowser {
 
     fn poll_sounds(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(found) = self.sounds.rx.try_recv() {
+        while let Ok(answer) = self.sounds.rx.try_recv() {
+            let ticket = match &answer {
+                sounds::Answer::Found(found) => found.ticket,
+                sounds::Answer::Shapes { ticket, .. } => *ticket,
+            };
             let mut open = self.tabs.iter_mut().filter_map(|t| t.similar.as_mut());
-            if let Some(similar) = open.find(|s| s.ticket == found.ticket) {
-                similar.apply(found);
+            if let Some(similar) = open.find(|s| s.ticket == ticket) {
+                match answer {
+                    sounds::Answer::Found(found) => similar.apply(found),
+                    sounds::Answer::Shapes { shapes, .. } => {
+                        for (sound, shape) in similar.sounds.iter_mut().zip(shapes) {
+                            sound.shape = shape;
+                        }
+                        similar.shapes_revision += 1;
+                    }
+                }
                 changed = true;
             }
         }
@@ -2041,6 +2245,7 @@ impl SampleBrowser {
             None => return,
         };
         self.close_similar();
+        self.close_favorites();
         let query = query.to_string();
         let (tx, rx) = mpsc::channel();
         if let Some(old) = self.active_mut().search_cancel.take() {
@@ -2073,6 +2278,7 @@ impl SampleBrowser {
     /// falls back to the library-wide tag query if one is set.
     pub fn clear_search(&mut self) {
         self.close_similar();
+        self.close_favorites();
         let tab = self.active_mut();
         if let Some(cancel) = tab.search_cancel.take() {
             cancel.store(true, Ordering::Release);

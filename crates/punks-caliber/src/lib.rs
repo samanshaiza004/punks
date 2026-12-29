@@ -147,7 +147,8 @@ pub unsafe extern "C" fn punks_create(
             max_command_bytes: MAX_COMMAND,
             max_publication_bytes: 64 * 1024,
             max_resource_bytes: 1024 * 1024,
-            max_resources: 12,
+            // Five current, five fresh, and four kept for a reader that is behind.
+            max_resources: 14,
             max_pending_commands: 64,
             ..Default::default()
         };
@@ -318,6 +319,8 @@ pub struct Entry {
     pub folder: String,
     #[serde(default)]
     pub active_ms: f64,
+    #[serde(default)]
+    pub favorite: bool,
     /// Rows of the entry window only. Absent while being computed; empty when
     /// there is no waveform to draw; else [`punks_core::thumbs::BUCKETS`] levels, two hex
     /// digits each.
@@ -403,6 +406,8 @@ pub struct Playback {
     pub file: String,
     pub position: f64,
     pub duration: f64,
+    /// Of the file, in Hz; 0 until it has been read.
+    pub sample_rate: u32,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct State {
@@ -410,6 +415,11 @@ pub struct State {
     pub ready: bool,
     pub directory: String,
     pub can_navigate_up: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// Whether the favorites are listed in place of the folder.
+    pub favorites_listed: bool,
+    pub favorite_count: usize,
     pub query: String,
     pub searching: bool,
     pub listing_revision: u64,
@@ -462,6 +472,36 @@ pub struct Similar {
     pub library: String,
     /// Peaks of the reference, as a waveform resource.
     pub waveform: Resource,
+    /// Where the listed sounds lie by how they start and fade: a [`SoundMap`].
+    pub map: Resource,
+    pub reference_shape: Option<MapShape>,
+    /// Whether there is a sound searched with before this one, or after it.
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MapShape {
+    pub attack_ms: f64,
+    pub tail_ms: f64,
+    pub levels: Vec<u8>,
+}
+
+/// Every listed sound whose shape is known, closest first.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SoundMap {
+    pub v: u32,
+    pub listing_revision: u64,
+    pub points: Vec<MapPoint>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MapPoint {
+    pub index: usize,
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub shape: MapShape,
 }
 
 /// Preparing a library for search by sound.
@@ -528,7 +568,15 @@ fn entry(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
         format: e.extension.clone(),
         size: e.size_bytes,
         directory: e.is_directory,
+        favorite: b.is_favorite(&e.path),
         ..Entry::default()
+    }
+}
+fn map_shape(s: &punks_core::Shape) -> MapShape {
+    MapShape {
+        attack_ms: s.attack_ms,
+        tail_ms: s.tail_ms,
+        levels: s.levels.clone(),
     }
 }
 fn thumbnail(row: &mut Entry, found: Option<Thumbnail>) {
@@ -598,6 +646,9 @@ struct Publication {
     waveform_key: Option<(String, u64, u64, usize, usize)>,
     reference_resource: Resource,
     reference_key: Option<(String, usize)>,
+    map_resource: Resource,
+    map_key: Option<(u64, (u64, bool, u32))>,
+    favorites_revision: u64,
     thumbnail_version: u64,
     thumbnails_sent: Option<Instant>,
 }
@@ -622,7 +673,7 @@ impl Publication {
     }
     fn key(&self, b: &SampleBrowser) -> String {
         format!(
-            "{}:{:?}:{}:{}:{}:{}:{:?}:{}",
+            "{}:{:?}:{}:{}:{}:{}:{:?}:{}:{}",
             self.active_tab(b),
             b.current_directory(),
             b.browse_revision(),
@@ -630,6 +681,7 @@ impl Publication {
             b.search_query(),
             b.is_in_search_mode(),
             b.similar().map(|s| s.revision()),
+            b.favorites_listed(),
             b.rows().len()
         )
     }
@@ -670,7 +722,8 @@ impl Publication {
                     .thumbnails_sent
                     .is_none_or(|t| t.elapsed() >= THUMBNAIL_INTERVAL));
         let mut fresh = None;
-        if new_window || thumbnails_due {
+        let favorites_changed = b.favorites_revision() != self.favorites_revision;
+        if new_window || thumbnails_due || favorites_changed {
             let mut rows = data
                 .iter()
                 .enumerate()
@@ -751,6 +804,7 @@ impl Publication {
                 .map(|i| i.source_duration.as_secs_f64())
                 .unwrap_or(0.0);
         }
+        playback.sample_rate = b.current_track_info().map_or(0, |i| i.source_sample_rate);
         let sel = b.selected_row();
         let current = sel
             .and_then(|i| data.get(i).map(|e| listed(b, e, i)))
@@ -828,7 +882,38 @@ impl Publication {
             }
             _ => None,
         };
+        let map_key = b
+            .similar()
+            .filter(|_| b.similar_rows().is_some())
+            .map(|s| (self.epoch, s.shapes_revision()));
+        let fresh_map = match b.similar_rows() {
+            Some(sounds) if self.map_key != map_key => {
+                let point = |(index, s): (usize, &punks_core::SimilarSound)| {
+                    Some(MapPoint {
+                        index,
+                        id: b.asset_identity(&s.entry.path),
+                        name: text(&s.entry.name, 256),
+                        shape: map_shape(s.shape.as_ref()?),
+                    })
+                };
+                let bytes = serde_json::to_vec(&SoundMap {
+                    v: PROTOCOL,
+                    listing_revision: self.epoch,
+                    points: sounds.iter().enumerate().filter_map(point).collect(),
+                })
+                .map_err(|_| CaliberStatus::Internal)?;
+                Some(t.resource(&bytes)?)
+            }
+            _ => None,
+        };
         let similar = b.similar().map(|s| Similar {
+            map: match map_key {
+                Some(_) => fresh_map.unwrap_or(self.map_resource),
+                None => Resource::default(),
+            },
+            reference_shape: s.reference_shape.as_ref().map(map_shape),
+            can_go_back: s.can_go_back(),
+            can_go_forward: s.can_go_forward(),
             listed: b.similar_rows().is_some(),
             reference: path_text(&s.reference),
             part: s.part,
@@ -876,6 +961,10 @@ impl Publication {
                 .map(|p| text(&p.to_string_lossy(), 4096))
                 .unwrap_or_default(),
             can_navigate_up: b.can_navigate_up(),
+            can_go_back: b.can_go_back(),
+            can_go_forward: b.can_go_forward(),
+            favorites_listed: b.favorites_listed(),
+            favorite_count: b.favorite_count(),
             query: text(b.search_query(), 1024),
             searching: b.is_searching(),
             listing_revision: self.epoch,
@@ -935,6 +1024,9 @@ impl Publication {
                 if let Some(r) = fresh_reference {
                     t.retire(r);
                 }
+                if let Some(r) = fresh_map {
+                    t.retire(r);
+                }
                 return Err(e);
             }
             self.last = bytes;
@@ -945,6 +1037,7 @@ impl Publication {
             }
             self.resource = r;
             self.window_key = window_key;
+            self.favorites_revision = b.favorites_revision();
             self.thumbnail_version = thumbnail_version;
             self.thumbnails_sent = Some(Instant::now());
         }
@@ -968,6 +1061,13 @@ impl Publication {
             }
             self.reference_resource = r;
             self.reference_key = reference_key;
+        }
+        if let Some(r) = fresh_map {
+            if self.map_resource.id != 0 {
+                self.old.push(self.map_resource);
+            }
+            self.map_resource = r;
+            self.map_key = map_key;
         }
         while self.old.len() > 4 {
             t.retire(self.old.remove(0));
@@ -1004,6 +1104,20 @@ impl Publication {
             "up" => {
                 b.navigate_up().map_err(|e| e.to_string())?;
             }
+            "back" => b.go_back().map_err(|e| e.to_string())?,
+            "forward" => b.go_forward().map_err(|e| e.to_string())?,
+            "similar_back" => b.similar_back(),
+            "similar_forward" => b.similar_forward(),
+            "show_favorites" => b.show_favorites(),
+            "close_favorites" => b.close_favorites(),
+            // `after` is whether the sound is to be marked.
+            "favorite" => {
+                let path = Path::new(&c.path);
+                if c.after && !path.is_file() {
+                    return Err("Only a sound that exists can be a favorite".into());
+                }
+                b.set_favorite(path, c.after);
+            }
             "breadcrumb" => {
                 b.navigate_to_breadcrumb(c.index)
                     .map_err(|e| e.to_string())?;
@@ -1037,7 +1151,12 @@ impl Publication {
                 }
                 let path = item.path.clone();
                 let is_dir = item.is_directory;
-                if c.op == "enter" && is_dir {
+                // In its own folder a row extends the breadcrumbs; one found by a
+                // search starts them again.
+                let below = b.entries().get(c.index).is_some_and(|e| e.path == path);
+                if c.op == "enter" && is_dir && below {
+                    b.navigate_into(c.index).map_err(|e| e.to_string())?;
+                } else if c.op == "enter" && is_dir {
                     b.open_directory(&path).map_err(|e| e.to_string())?;
                 } else {
                     b.select_row(c.index);
@@ -1239,6 +1358,10 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "up"
                             | "enter"
                             | "breadcrumb"
+                            | "back"
+                            | "forward"
+                            | "enter_folder"
+                            | "favorite"
                             | "tab_new"
                             | "tab_close"
                             | "tab_switch"
@@ -1284,6 +1407,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
         p.folder_resource,
         p.waveform_resource,
         p.reference_resource,
+        p.map_resource,
     ]) {
         t.retire(r);
     }

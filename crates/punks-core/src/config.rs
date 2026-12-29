@@ -113,6 +113,9 @@ pub struct PunksConfig {
     /// secondary (metadata/facts/tags); hiding it gives Results the full width.
     #[serde(default = "default_true")]
     pub inspector_visible: bool,
+    /// Marked sounds, newest first.
+    #[serde(default)]
+    pub favorites: Vec<PathBuf>,
 }
 
 impl Default for PunksConfig {
@@ -124,6 +127,7 @@ impl Default for PunksConfig {
             tabs: Vec::new(),
             active_tab: 0,
             inspector_visible: default_true(),
+            favorites: Vec::new(),
         }
     }
 }

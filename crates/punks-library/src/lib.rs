@@ -114,7 +114,7 @@ fn set_wal_mode_with_retry(conn: &Connection) -> Result<(), LibraryError> {
 mod schema;
 mod similarity;
 
-pub use similarity::{Known, Outcome, SimilarityStore, SoundRecord, StoredSound};
+pub use similarity::{Known, Outcome, Shape, SimilarityStore, SoundRecord, StoredSound};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fact {

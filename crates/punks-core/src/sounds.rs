@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use linda::Analyzer;
 use punks_audio::{compute_peaks, decode_file, WaveformPeaks};
-use punks_library::SimilarityStore;
+use punks_library::{Shape, SimilarityStore};
 
 use crate::similarity::{
-    self, IndexReport, MatchPart, PreparedQuery, Progress, Query, SearchMethod, SimilarityError,
-    SoundIndex,
+    self, IndexReport, Match, MatchPart, PreparedQuery, Progress, Query, SearchMethod,
+    SimilarityError, SoundIndex,
 };
 use crate::worker::{Completion, Workers};
-use crate::FileEntry;
+use crate::{shape, FileEntry};
 
 /// Enough to audition from, and far more than anyone steps through.
 const LIMIT: usize = 200;
@@ -41,6 +41,17 @@ pub struct SimilarSound {
     pub folder: String,
     /// Length of its sounding part.
     pub active_ms: f64,
+    /// How it starts and fades. An older index may need a moment to add it.
+    pub shape: Option<Shape>,
+}
+
+/// One stop of an exploration: the sound searched with, and what was chosen
+/// among its results.
+#[derive(Clone, Debug)]
+pub(crate) struct Step {
+    pub reference: PathBuf,
+    pub part: MatchPart,
+    pub selected: Option<PathBuf>,
 }
 
 /// A tab's search by sound. It covers the tab's browsing or text results, which
@@ -51,6 +62,7 @@ pub struct SimilarSearch {
     pub root: PathBuf,
     pub status: SimilarStatus,
     pub reference_peaks: Option<WaveformPeaks>,
+    pub reference_shape: Option<Shape>,
     pub(crate) sounds: Vec<SimilarSound>,
     pub(crate) entries: Vec<FileEntry>,
     pub(crate) selected: Option<usize>,
@@ -60,11 +72,42 @@ pub struct SimilarSearch {
     cancelled: Arc<AtomicBool>,
     /// The same search again over a refreshed index, so the selection stays.
     refreshing: bool,
+    /// Select this sound when the results arrive, if it is among them.
+    pub(crate) reselect: Option<PathBuf>,
+    /// Every reference on the way here and, after going back, the ones ahead.
+    pub(crate) trail: Vec<Step>,
+    pub(crate) at: usize,
+    /// Changes when shapes arrive for results already listed.
+    pub(crate) shapes_revision: u32,
 }
 
 impl SimilarSearch {
     pub fn sounds(&self) -> &[SimilarSound] {
         &self.sounds
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.at + 1 < self.trail.len()
+    }
+
+    /// Changes with [`revision`](Self::revision) or when a sound's shape arrives.
+    pub fn shapes_revision(&self) -> (u64, bool, u32) {
+        let (ticket, ready) = self.revision();
+        (ticket, ready, self.shapes_revision)
+    }
+
+    /// Note what is selected now, for when the person comes back here.
+    pub(crate) fn mark_step(&mut self) {
+        let selected = self.selected.and_then(|i| self.entries.get(i));
+        let selected = selected.map(|e| e.path.clone());
+        if let Some(step) = self.trail.get_mut(self.at) {
+            step.part = self.part;
+            step.selected = selected;
+        }
     }
 
     /// Changes whenever the listed results may have.
@@ -83,17 +126,22 @@ impl SimilarSearch {
         self.entries = std::mem::take(&mut old.entries);
         self.selected = old.selected;
         self.showing = old.showing;
+        self.trail = std::mem::take(&mut old.trail);
+        self.at = old.at;
         if old.reference == self.reference {
             self.reference_peaks = old.reference_peaks.take();
+            self.reference_shape = old.reference_shape.take();
         }
     }
 
     pub(crate) fn apply(&mut self, found: Found) {
         if found.peaks.is_some() {
             self.reference_peaks = found.peaks;
+            self.reference_shape = found.shape;
         }
         let selected = self.selected.take().filter(|_| self.refreshing);
         let selected = selected.and_then(|i| Some(self.entries.get(i)?.path.clone()));
+        let selected = selected.or(self.reselect.take());
         self.showing = found.result.is_ok();
         match found.result {
             Ok(sounds) => {
@@ -136,7 +184,17 @@ enum Message {
 pub(crate) struct Found {
     pub ticket: u64,
     peaks: Option<WaveformPeaks>,
+    shape: Option<Shape>,
     result: Result<Vec<SimilarSound>, SimilarStatus>,
+}
+
+/// What the worker sends: results, then the shapes an older index lacked.
+pub(crate) enum Answer {
+    Found(Found),
+    Shapes {
+        ticket: u64,
+        shapes: Vec<Option<Shape>>,
+    },
 }
 
 /// Background indexing of one library.
@@ -259,7 +317,7 @@ impl Freshness {
 
 pub(crate) struct SoundWorker {
     tx: mpsc::Sender<Message>,
-    pub rx: mpsc::Receiver<Found>,
+    pub rx: mpsc::Receiver<Answer>,
     last_ticket: u64,
 }
 
@@ -276,7 +334,15 @@ impl SoundWorker {
                 match message {
                     Message::Find(find) if find.cancelled.load(Ordering::Acquire) => {}
                     Message::Find(find) => {
-                        if done.send(searcher.find(&find)).is_err() {
+                        let (found, matches) = searcher.find(&find);
+                        if done.send(Answer::Found(found)).is_err() {
+                            return;
+                        }
+                        let Some(shapes) = searcher.missing_shapes(&find, &matches) else {
+                            continue;
+                        };
+                        let ticket = find.ticket;
+                        if done.send(Answer::Shapes { ticket, shapes }).is_err() {
                             return;
                         }
                     }
@@ -313,6 +379,7 @@ impl SoundWorker {
             root,
             status: SimilarStatus::Searching,
             reference_peaks: None,
+            reference_shape: None,
             sounds: Vec::new(),
             entries: Vec::new(),
             selected: None,
@@ -320,6 +387,10 @@ impl SoundWorker {
             ticket: self.last_ticket,
             cancelled,
             refreshing: false,
+            reselect: None,
+            trail: Vec::new(),
+            at: 0,
+            shapes_revision: 0,
         }
     }
 
@@ -340,12 +411,13 @@ struct Searcher {
     linda: Option<Analyzer>,
     indexes: HashMap<PathBuf, SoundIndex>,
     /// The last reference, so that matching another part of it is immediate.
-    query: Option<(PathBuf, PreparedQuery, WaveformPeaks)>,
+    query: Option<(PathBuf, PreparedQuery, WaveformPeaks, Option<Shape>)>,
 }
 
 impl Searcher {
-    fn find(&mut self, find: &Find) -> Found {
-        let result = self.search(find).map_err(|e| match e {
+    fn find(&mut self, find: &Find) -> (Found, Vec<Match>) {
+        let mut matches = Vec::new();
+        let result = self.search(find, &mut matches).map_err(|e| match e {
             SimilarityError::NotIndexed(_) => SimilarStatus::NotIndexed,
             SimilarityError::TooLong(_) => SimilarStatus::Failed(format!(
                 "Longer than {} seconds. Punks can play this sound but not search by it yet.",
@@ -353,15 +425,33 @@ impl Searcher {
             )),
             e => SimilarStatus::Failed(e.to_string()),
         });
-        let peaks = self.query.as_ref().filter(|q| q.0 == find.reference);
-        Found {
+        let query = self.query.as_ref().filter(|q| q.0 == find.reference);
+        let found = Found {
             ticket: find.ticket,
-            peaks: peaks.map(|q| q.2.clone()),
+            peaks: query.map(|q| q.2.clone()),
+            shape: query.and_then(|q| q.3.clone()),
             result,
-        }
+        };
+        (found, matches)
     }
 
-    fn search(&mut self, find: &Find) -> Result<Vec<SimilarSound>, SimilarityError> {
+    /// Shapes for the results that had none, read from their files.
+    fn missing_shapes(&mut self, find: &Find, matches: &[Match]) -> Option<Vec<Option<Shape>>> {
+        let index = self.indexes.get_mut(&find.root)?;
+        let mut shapes = index.shapes(matches);
+        if shapes.iter().all(Option::is_some) {
+            return None;
+        }
+        let cancelled = || find.cancelled.load(Ordering::Acquire);
+        index.measure_shapes(matches, &mut shapes, &cancelled);
+        (!cancelled()).then_some(shapes)
+    }
+
+    fn search(
+        &mut self,
+        find: &Find,
+        matches: &mut Vec<Match>,
+    ) -> Result<Vec<SimilarSound>, SimilarityError> {
         if self.query.as_ref().is_none_or(|q| q.0 != find.reference) {
             self.query = None;
             let linda = self.linda.get_or_insert_with(Analyzer::new);
@@ -377,18 +467,22 @@ impl Searcher {
                 audio.channels as usize,
                 REFERENCE_BUCKETS,
             );
-            self.query = Some((find.reference.clone(), prepared, peaks));
+            let shape = shape::measure(&audio);
+            self.query = Some((find.reference.clone(), prepared, peaks, shape));
         }
         if !self.indexes.contains_key(&find.root) {
             let index = SoundIndex::open(&find.root)?;
             self.indexes.insert(find.root.clone(), index);
         }
-        let (_, prepared, _) = self.query.as_ref().expect("prepared above");
+        let (_, prepared, ..) = self.query.as_ref().expect("prepared above");
         let index = self.indexes.get_mut(&find.root).expect("opened above");
         let found = index.search(prepared, SearchMethod::Compact, find.part, None, LIMIT)?;
+        let shapes = index.shapes(&found);
+        *matches = found.clone();
         Ok(found
             .into_iter()
-            .map(|m| {
+            .zip(shapes)
+            .map(|(m, shape)| {
                 let text = |s: Option<&std::ffi::OsStr>| {
                     s.map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default()
@@ -401,6 +495,7 @@ impl Searcher {
                         .to_string_lossy()
                         .into_owned(),
                     active_ms: m.active_ms,
+                    shape,
                     entry: FileEntry {
                         name: text(m.path.file_name()),
                         extension: text(m.path.extension()).to_ascii_lowercase(),
