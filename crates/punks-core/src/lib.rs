@@ -2009,6 +2009,17 @@ impl SampleBrowser {
                 return format!("asset:{uuid}");
             }
         }
+        Self::path_identity(path)
+    }
+
+    /// Whether `identity` was given for `path`. A scan puts the library's own
+    /// identity in the place of the path's, and a listing made before that is
+    /// still right about which file a row is.
+    pub fn is_identity(&self, path: &Path, identity: &str) -> bool {
+        identity == Self::path_identity(path) || identity == self.asset_identity(path)
+    }
+
+    fn path_identity(path: &Path) -> String {
         use sha2::{Digest, Sha256};
 
         let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
@@ -2517,6 +2528,11 @@ impl SampleBrowser {
             // A filter without a library is meaningless.
             tab.tag_filter.clear();
             tab.fact_filter = FactFilter::default();
+        }
+        // No results before or after, as when a scan ends while a folder is
+        // listed: nothing moved, and a press on a row must still count.
+        if display.is_none() && tab.search_results.is_none() {
+            return;
         }
         tab.search_results = display;
         // A rebuilt or reordered result list invalidates every index-based

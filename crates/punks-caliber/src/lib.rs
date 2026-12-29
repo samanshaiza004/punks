@@ -729,7 +729,8 @@ impl Publication {
             self.active_tab(b),
             b.current_directory(),
             b.browse_revision(),
-            b.search_revision(),
+            // Similar sounds cover a search, whatever becomes of it meanwhile.
+            b.similar_rows().map_or(b.search_revision(), |_| 0),
             b.search_query(),
             b.is_in_search_mode(),
             b.similar().map(|s| s.revision()),
@@ -1191,7 +1192,7 @@ impl Publication {
                     .entries()
                     .get(c.index)
                     .ok_or("Folder selection is out of bounds")?;
-                if !item.is_directory || b.asset_identity(&item.path) != c.id {
+                if !item.is_directory || !b.is_identity(&item.path, &c.id) {
                     return Err("Folder identity changed".into());
                 }
                 b.navigate_into(c.index).map_err(|e| e.to_string())?;
@@ -1204,7 +1205,7 @@ impl Publication {
                     ));
                 }
                 let item = b.rows().get(c.index).ok_or("Selection is out of bounds")?;
-                if b.asset_identity(&item.path) != c.id {
+                if !b.is_identity(&item.path, &c.id) {
                     return Err("Selection identity changed".into());
                 }
                 let path = item.path.clone();

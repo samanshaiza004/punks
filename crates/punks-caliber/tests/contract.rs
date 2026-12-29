@@ -377,6 +377,8 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     assert!(!s.similar.listed);
     assert_eq!(s.total, 1, "the folder stays listed");
 
+    let folder = c.wait(|s| s.ready).1;
+    let folder_row = &c.window(folder.entries).entries[0];
     c.send(json!({"v":1,"op":"index_sounds"}));
     let s = c.wait(|s| s.similar.listed && !s.indexing.active).1;
     assert_eq!(s.indexing.report.as_ref().unwrap().sounds, 3);
@@ -396,13 +398,23 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
         json!({"v":1,"op":"select","id":row.id,"index":0,"listing_revision":s.listing_revision}),
     );
     assert_eq!(c.wait(|s| s.selected_index == 0).1.selected.name, "b.wav");
+    // Indexing made a library, which is scanned after. That moves no row, and a
+    // press on one from before it counts.
+    std::thread::sleep(Duration::from_millis(400));
+    let scanned = c.wait(|s| !s.scanning).1;
+    assert_eq!(scanned.listing_revision, s.listing_revision);
+    c.send(json!({"v":1,"op":"select","id":w.entries[1].id,"index":1,"listing_revision":s.listing_revision}));
+    assert_eq!(c.wait(|s| s.selected_index == 1).1.selected.name, "c.wav");
+    c.send(json!({"v":1,"op":"step","delta":-1}));
+    c.wait(|s| s.selected_index == 0);
 
     // Every result has a measured place on the map, including those of an index
     // made before shapes were kept.
     let map = c.map(s.similar.map);
     assert_eq!(map.listing_revision, s.listing_revision);
     assert_eq!(map.points.len(), 2);
-    assert_eq!(map.points[0].id, row.id);
+    assert_eq!(map.points[0].name, row.name);
+    assert!(folder_row.id.starts_with("path:"));
     assert!(map
         .points
         .iter()

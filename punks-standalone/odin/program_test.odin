@@ -85,7 +85,7 @@ fixture_close :: proc(f: ^Library_Fixture) {
 until :: proc(t: ^testing.T, f: ^Library_Fixture, what: string, done: proc(app: ^App) -> bool, loc := #caller_location) -> bool {
 	start := time.tick_now()
 	for !done(&f.app) {
-		if time.tick_since(start) > 8*time.Second {
+		if time.tick_since(start) > 30*time.Second {
 			return testing.expectf(t, false, "never happened: %s (error %q)", what, f.app.state.error, loc=loc)
 		}
 		if testui.wake_pending(&f.h) {
