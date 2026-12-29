@@ -27,6 +27,7 @@ pub use command::{
 pub use config::PunksConfig;
 pub use filesystem::{DirListing, FileEntry, ScanError, SUPPORTED_EXTENSIONS};
 pub use health::{HealthIssue, HealthIssueKind};
+pub use punks_audio::trace;
 pub use punks_audio::{
     amp_to_dbfs, AnalysisReport, AudioMetadata, Backend, Capability, Field, Metadata,
     MetadataSource, PlaybackError, PlaybackStatus, ResolvedMetadata, Sourced, TrackInfo,

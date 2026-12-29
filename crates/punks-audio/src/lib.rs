@@ -16,6 +16,7 @@ mod decode;
 pub mod metadata;
 pub mod peaks;
 mod resample;
+pub mod trace;
 
 pub use analysis::{
     amp_to_dbfs, instrument_from_path, pipeline_version, run_all, AnalysisContext, AnalysisReport,
@@ -87,6 +88,9 @@ struct SharedState {
     callback_users: AtomicUsize,
     acknowledged_generation: AtomicU64,
     stream_failed: AtomicBool,
+    trace_publish_us: AtomicU64,
+    trace_seen_generation: AtomicU64,
+    trace_first_sample_us: AtomicU64,
 }
 
 struct DecodeTarget {
@@ -123,6 +127,9 @@ impl SharedState {
             callback_users: AtomicUsize::new(0),
             acknowledged_generation: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
+            trace_publish_us: AtomicU64::new(0),
+            trace_seen_generation: AtomicU64::new(0),
+            trace_first_sample_us: AtomicU64::new(0),
         }
     }
 }
@@ -274,6 +281,7 @@ pub struct PlaybackEngine {
     recovery_attempted: bool,
     pending_stream_error: Option<PlaybackError>,
     decode_wake: Arc<Mutex<Option<WakeCallback>>>,
+    trace_last_ack: u64,
 }
 
 impl PlaybackEngine {
@@ -309,6 +317,7 @@ impl PlaybackEngine {
             channels: AtomicUsize::new(channels as usize),
         });
         let (result_tx, result_rx) = mpsc::sync_channel(1);
+        let _ = crate::trace::enabled();
         let decode_thread;
         let decode_wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
         {
@@ -317,13 +326,30 @@ impl PlaybackEngine {
             let decode_target = Arc::clone(&decode_target);
             decode_thread = std::thread::spawn(move || loop {
                 let (id, req) = decode_request.recv();
+                crate::trace_event!(
+                    "worker.recv",
+                    req = id,
+                    kind = if req.window().is_some() {
+                        "window"
+                    } else {
+                        "full"
+                    },
+                    start_s = req.window().map(|d| d.as_secs_f64()).unwrap_or(0.0),
+                );
                 if matches!(&req, DecodeRequest::Shutdown) {
                     break;
                 }
                 let target_channels = decode_target.channels.load(Ordering::Acquire);
                 let target_rate = decode_target.sample_rate.load(Ordering::Acquire);
+                let t = std::time::Instant::now();
                 let result =
                     decode_and_prepare(req.path(), target_channels, target_rate, req.window());
+                crate::trace_event!(
+                    "worker.prepared",
+                    req = id,
+                    dur_us = t.elapsed().as_micros(),
+                    ok = result.is_ok(),
+                );
                 // This bounded send may wait for control-side `poll()`, never
                 // the CPAL callback. `Drop` disconnects the receiver before
                 // joining, which wakes this send during shutdown.
@@ -365,6 +391,7 @@ impl PlaybackEngine {
             recovery_attempted: false,
             pending_stream_error: None,
             decode_wake,
+            trace_last_ack: 0,
         })
     }
 
@@ -399,6 +426,9 @@ impl PlaybackEngine {
         // The old Box stays alive in this stack variable until it is either
         // retired or dropped after the callback-user count proves safety.
         self.shared.published.store(new_ptr, Ordering::Release);
+        self.shared
+            .trace_publish_us
+            .store(crate::trace::now_us(), Ordering::Relaxed);
 
         if let Some(old) = old {
             if self.shared.callback_users.load(Ordering::SeqCst) == 0 {
@@ -544,6 +574,13 @@ impl PlaybackEngine {
     /// this returns immediately. Call [`poll`] each frame to check for
     /// completion and commit the audio buffer.
     pub fn play(&mut self, path: &Path) {
+        crate::trace_event!(
+            "command",
+            op = "play",
+            path = path.display(),
+            dev_rate = self.device_sample_rate,
+            dev_channels = self.device_channels,
+        );
         self.paused = false;
         self.set_active_playing(false);
         self.pending_buffer = None;
@@ -579,6 +616,20 @@ impl PlaybackEngine {
     }
 
     pub fn poll(&mut self) -> Option<PlaybackError> {
+        if crate::trace::enabled() {
+            let ack = self.shared.acknowledged_generation.load(Ordering::Acquire);
+            if ack != 0 && ack == self.next_buffer_generation && ack != self.trace_last_ack {
+                self.trace_last_ack = ack;
+                let first = self.shared.trace_first_sample_us.load(Ordering::Relaxed);
+                let published = self.shared.trace_publish_us.load(Ordering::Relaxed);
+                crate::trace_event!(
+                    "first_sample",
+                    generation = ack,
+                    since_publish_us = first.saturating_sub(published),
+                    position_s = self.current_position().as_secs_f64(),
+                );
+            }
+        }
         if let Some(error) = self.poll_stream_failure() {
             return Some(error);
         }
@@ -602,6 +653,12 @@ impl PlaybackEngine {
                     }
                     return match result {
                         Ok(audio) => {
+                            crate::trace_event!(
+                                "control.result",
+                                req = id,
+                                frames = audio.total_frames,
+                                window_start_s = audio.window_start.as_secs_f64(),
+                            );
                             self.pending = None;
                             let arc = Arc::new(audio);
                             // Previews/windows of long files are large and
@@ -785,6 +842,21 @@ impl PlaybackEngine {
     /// loads with `Acquire`, so a seek never reads a stale position.
     pub fn seek_to(&mut self, target: Duration) {
         let total = self.loaded_total_frames();
+        let trace_in_window = {
+            let rate = self.device_sample_rate as f64;
+            let loaded = total as f64 / rate;
+            let ws = self.current_window_start.as_secs_f64();
+            let t = target.as_secs_f64();
+            t >= ws && t < ws + loaded
+        };
+        crate::trace_event!(
+            "command",
+            op = "seek",
+            target_s = target.as_secs_f64(),
+            in_window = trace_in_window,
+            window_start_s = self.current_window_start.as_secs_f64(),
+            loaded_s = total as f64 / self.device_sample_rate.max(1) as f64,
+        );
         if total == 0 {
             return;
         }
@@ -876,28 +948,53 @@ fn decode_and_prepare(
     target_rate: u32,
     window: Option<Duration>,
 ) -> Result<PreparedAudio, PlaybackError> {
+    let t_total = std::time::Instant::now();
+    let t_decode = std::time::Instant::now();
     let decoded = match window {
         None => decode::decode_file(path)?,
         Some(start) => decode::decode_window(path, start, WINDOW)?,
     };
+    crate::trace_event!(
+        "prepare.decode",
+        dur_us = t_decode.elapsed().as_micros(),
+        frames = decoded.interleaved.len() / decoded.channels.max(1) as usize,
+        src_rate = decoded.sample_rate,
+        src_channels = decoded.channels,
+    );
 
+    let t_peaks = std::time::Instant::now();
     let waveform_peaks = peaks::compute_peaks(
         &decoded.interleaved,
         decoded.channels as usize,
         peaks::DEFAULT_NUM_BUCKETS,
     );
+    crate::trace_event!("prepare.peaks", dur_us = t_peaks.elapsed().as_micros());
 
+    let t_adapt = std::time::Instant::now();
     let samples = adapt_channels(
         &decoded.interleaved,
         decoded.channels as usize,
         target_channels,
     );
+    crate::trace_event!(
+        "prepare.channels",
+        dur_us = t_adapt.elapsed().as_micros(),
+        out_samples = samples.len(),
+    );
 
+    let t_resample = std::time::Instant::now();
     let samples = if decoded.sample_rate != target_rate {
         resample::resample(&samples, target_channels, decoded.sample_rate, target_rate)?
     } else {
         samples
     };
+    crate::trace_event!(
+        "prepare.resample",
+        dur_us = t_resample.elapsed().as_micros(),
+        out_samples = samples.len(),
+        src_rate = decoded.sample_rate,
+        target_rate = target_rate,
+    );
 
     let total_frames = samples.len() / target_channels;
 
@@ -908,6 +1005,11 @@ fn decode_and_prepare(
         metadata: decoded.metadata,
     };
 
+    crate::trace_event!(
+        "prepare.total",
+        dur_us = t_total.elapsed().as_micros(),
+        frames = total_frames,
+    );
     Ok(PreparedAudio {
         samples,
         total_frames,
@@ -959,6 +1061,17 @@ fn audio_callback(data: &mut [f32], shared: &SharedState) {
     }
 
     published.cursor.store(cursor + to_copy, Ordering::Relaxed);
+    if crate::trace::enabled_cached()
+        && shared.trace_seen_generation.load(Ordering::Relaxed) != published.generation
+        && to_copy > 0
+    {
+        shared
+            .trace_seen_generation
+            .store(published.generation, Ordering::Relaxed);
+        shared
+            .trace_first_sample_us
+            .store(crate::trace::now_us(), Ordering::Relaxed);
+    }
     shared
         .acknowledged_generation
         .store(published.generation, Ordering::Release);
@@ -1111,6 +1224,7 @@ mod tests {
             recovery_attempted: false,
             pending_stream_error: None,
             decode_wake: Arc::new(Mutex::new(None)),
+            trace_last_ack: 0,
         }
     }
 

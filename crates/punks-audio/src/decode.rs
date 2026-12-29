@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CodecParameters, DecoderOptions};
@@ -973,9 +973,16 @@ fn decode_pcm(
     probed: &mut Probed,
     max_frames: Option<u64>,
 ) -> Result<(Vec<f32>, u64), PlaybackError> {
+    let t_decoder = Instant::now();
     let mut decoder = symphonia::default::get_codecs()
         .make(&probed.codec_params, &DecoderOptions::default())
         .map_err(|e| PlaybackError::DecodeError(format!("codec init failed: {e}")))?;
+    crate::trace_event!(
+        "decoder.init",
+        dur_us = t_decoder.elapsed().as_micros(),
+        sample_rate = probed.sample_rate,
+        channels = probed.channels,
+    );
 
     let mut all_samples: Vec<f32> = Vec::new();
     let mut decoded_frames: u64 = 0;
@@ -1032,11 +1039,26 @@ fn decode_from_stream(
     threshold: Duration,
     window: Duration,
 ) -> Result<DecodedAudio, PlaybackError> {
+    let t_open = Instant::now();
     let mut probed = probe_format(mss, hint)?;
+    crate::trace_event!(
+        "decoder.open",
+        dur_us = t_open.elapsed().as_micros(),
+        sample_rate = probed.sample_rate,
+        channels = probed.channels,
+        n_frames = probed.n_frames.unwrap_or(0),
+    );
     let source_frames_hint = source_frames_override.or(probed.n_frames).unwrap_or(0);
     let budget = preview_budget_frames(source_frames_hint, probed.sample_rate, threshold, window);
 
+    let t_pcm = Instant::now();
     let (all_samples, decoded_frames) = decode_pcm(&mut probed, budget)?;
+    crate::trace_event!(
+        "decoder.pcm",
+        dur_us = t_pcm.elapsed().as_micros(),
+        decoded_frames = decoded_frames,
+        budget_frames = budget.unwrap_or(0),
+    );
     if all_samples.is_empty() {
         return Err(PlaybackError::DecodeError("no audio data decoded".into()));
     }
@@ -1067,7 +1089,9 @@ pub fn decode_window(
     start: Duration,
     window: Duration,
 ) -> Result<DecodedAudio, PlaybackError> {
+    let t_prefix = Instant::now();
     let prefix = read_header_prefix(path, HEADER_PREFIX_MAX)?;
+    let prefix_us = t_prefix.elapsed().as_micros();
     let metadata = parse_riff_metadata(&prefix);
 
     // RF64: its stream is forward-only, so position the file at the window
@@ -1098,12 +1122,16 @@ pub fn decode_window(
     }
 
     // Normal / Ogg-in-WAV: probe the full source, then seek.
+    let t_stream = Instant::now();
     let (mss, hint, sfo) = full_source_stream(path, &prefix)?;
+    let t_open = Instant::now();
     let mut probed = probe_format(mss, &hint)?;
+    let open_us = t_open.elapsed().as_micros();
     let source_frames = sfo.or(probed.n_frames).unwrap_or(0);
     let window_frames = ((window.as_secs_f64() * probed.sample_rate as f64) as u64).max(1);
 
     let track_id = probed.track_id;
+    let t_seek = Instant::now();
     let actual_ts = match probed.format.seek(
         SeekMode::Accurate,
         SeekTo::Time {
@@ -1117,8 +1145,23 @@ pub fn decode_window(
             0
         }
     };
+    crate::trace_event!(
+        "decoder.seek",
+        dur_us = t_seek.elapsed().as_micros(),
+        open_us = open_us,
+        stream_build_us = t_open.duration_since(t_stream).as_micros(),
+        actual_s = actual_ts as f64 / probed.sample_rate.max(1) as f64,
+        target_s = start.as_secs_f64(),
+    );
 
+    let t_pcm = Instant::now();
     let (samples, decoded_frames) = decode_pcm(&mut probed, Some(window_frames))?;
+    crate::trace_event!(
+        "decoder.pcm",
+        dur_us = t_pcm.elapsed().as_micros(),
+        decoded_frames = decoded_frames,
+        prefix_us = prefix_us,
+    );
     if samples.is_empty() {
         return Err(PlaybackError::DecodeError("no audio data decoded".into()));
     }

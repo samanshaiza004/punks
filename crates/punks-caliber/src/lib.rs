@@ -1244,7 +1244,28 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "tab_switch"
                             | "tab_reorder"
                     );
+                    let trace_op = c.op.clone();
+                    let trace_req = c.request_id;
+                    let trace_seconds = c.seconds;
+                    let trace_t = Instant::now();
                     let result = p.apply(&mut browser, c);
+                    punks_core::trace::emit(
+                        "caliber.command",
+                        &[
+                            ("op", trace_op),
+                            ("request_id", trace_req.to_string()),
+                            ("seconds", format!("{}", trace_seconds)),
+                            ("dur_us", trace_t.elapsed().as_micros().to_string()),
+                            (
+                                "result",
+                                if result.is_ok() {
+                                    "ok".into()
+                                } else {
+                                    "err".into()
+                                },
+                            ),
+                        ],
+                    );
                     if result.is_ok() && volume_command && flags & 2 == 0 {
                         volume_save_deadline = Some(Instant::now() + Duration::from_millis(350));
                     }
