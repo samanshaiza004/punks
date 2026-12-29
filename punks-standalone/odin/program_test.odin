@@ -436,6 +436,14 @@ thumbnailed :: proc(app: ^App) -> bool {
 	return browsing(app)
 }
 
+thumbnail_revisions :: proc(rt: ^alicorn.Runtime) -> map[alicorn.Node_ID]u64 {
+	found := make(map[alicorn.Node_ID]u64, allocator=context.temp_allocator)
+	for id, node in rt.nodes {
+		if node.kind == .Custom_Surface && node.label == "thumbnail" { found[id] = u64(node.surface_payload_revision) }
+	}
+	return found
+}
+
 @(test)
 test_program_rows_gain_thumbnails_and_go_quiet :: proc(t: ^testing.T) {
 	f: Library_Fixture
@@ -446,15 +454,43 @@ test_program_rows_gain_thumbnails_and_go_quiet :: proc(t: ^testing.T) {
 	if !until(t, &f, "every sound has a thumbnail", thumbnailed) { return }
 	testing.expect_value(t, f.app.state.listing_revision, listing)
 	// Kicks is a folder, then bright.wav and long.wav.
-	testing.expect_value(t, len(f.app.thumbnails.slots), 2)
-	for slot in f.app.thumbnails.slots {
-		surface, ok := alicorn.gpu_surface_context(f.h.runtime, slot.node)
-		testing.expect(t, ok && surface.payload_revision != 0, "the row drew its thumbnail")
-	}
+	drawn := thumbnail_revisions(f.h.runtime)
+	testing.expect_value(t, len(drawn), 2)
+	for _, revision in drawn { testing.expect(t, revision == 1, "the row drew its thumbnail once") }
 	expect_shown(t, &f, "5.00 s")
 	// Describing again redraws nothing.
-	updates := f.app.thumbnails.updates
 	expect_click(t, &f, "bright.wav")
 	until(t, &f, "a row selects", proc(app: ^App) -> bool { return app.state.selected.name == "bright.wav" })
-	testing.expect_value(t, f.app.thumbnails.updates, updates)
+	for _, revision in thumbnail_revisions(f.h.runtime) { testing.expect_value(t, revision, 1) }
+}
+
+pointer :: proc(f: ^Library_Fixture, kind: alicorn.Pointer_Kind, x, y: f32) -> testui.Status {
+	return testui.step(&f.h, testui.Input{kind=.Pointer, pointer=alicorn.Pointer_Event{
+		kind=kind, x=x, y=y, button=0 if kind == .Move else alicorn.POINTER_BUTTON_PRIMARY, click_count=1}})
+}
+
+// The playhead is drawn from the description, so a drag moves it, and only it,
+// without the backend answering.
+@(test)
+test_program_drag_moves_the_playhead_and_not_the_peaks :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_click(t, &f, "bright.wav")
+	if !until(t, &f, "the waveform loads", waveform_ready) { return }
+
+	rt := f.h.runtime
+	revision :: proc(rt: ^alicorn.Runtime, key: string) -> u64 { return u64(rt.nodes[canvas_node(rt, key)].surface_payload_revision) }
+	info, _ := alicorn.node_info(rt, waveform_seek_node(rt))
+	y := info.bounds.y+info.bounds.h/2
+	testing.expect_value(t, pointer(&f, .Down, info.bounds.x+0.2*info.bounds.w, y), testui.Status.Ok)
+	peaks := revision(rt, "waveform-peaks")
+	for step in 3..<8 {
+		head := revision(rt, "waveform-playhead")
+		testing.expect_value(t, pointer(&f, .Move, info.bounds.x+f32(step)/10*info.bounds.w, y), testui.Status.Ok)
+		testing.expect(t, revision(rt, "waveform-playhead") > head, "each move draws the playhead in the same turn")
+	}
+	testing.expect_value(t, revision(rt, "waveform-peaks"), peaks)
+	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+0.7*info.bounds.w, y), testui.Status.Ok)
 }

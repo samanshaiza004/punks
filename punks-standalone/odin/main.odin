@@ -43,8 +43,6 @@ App :: struct {
 	reference: Waveform_Window,
 	reference_memory: [2]arena.Arena,
 	reference_slot: int,
-	similar_waveform: Similar_Waveform,
-	thumbnails: Thumbnails,
 	menu_path: string,
 	bindings: [1]alicorn.Command_Binding,
 	browse_offset: f32,
@@ -710,9 +708,6 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 }
 
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
-	waveform_update(app, ui.runtime_of(window))
-	similar_waveform_update(app, ui.runtime_of(window))
-	thumbnails_update(app, ui.runtime_of(window))
 	// The headings are described before the list knows whether it scrolls.
 	if results_scrollbar_update(app, ui.runtime_of(window)) {
 		ui.invalidate(window, "results scrollbar changed")
@@ -770,7 +765,6 @@ app_init :: proc(app: ^App) {
 app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
-	thumbnails_destroy(&app.thumbnails)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
 		arena.arena_destroy(&app.entry_memory[index])

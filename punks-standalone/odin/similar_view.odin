@@ -11,7 +11,6 @@ import ui "alicorn:ui"
 
 SIMILAR_STRIP_HEIGHT :: 58
 SIMILAR_WAVEFORM_WIDTH :: 150
-SIMILAR_MAX_BARS :: 256
 
 COMMAND_FIND_SIMILAR :: alicorn.Action_ID(0x504B0001)
 COMMAND_PLAY_ROW :: alicorn.Action_ID(0x504B0002)
@@ -27,14 +26,6 @@ bindings_init :: proc(app: ^App) {
 // describing makes a change of focus describe again, which keeps this current.
 bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	app.bindings[0].preempt_text = app.search_node == 0 || alicorn.focused_node(rt) != app.search_node
-}
-
-Similar_Waveform :: struct {
-	node: alicorn.Node_ID,
-	drawn: Resource,
-	width, height: f32,
-	accent, background: alicorn.Color,
-	drawn_accent: alicorn.Color,
 }
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
@@ -115,12 +106,9 @@ similar_message :: proc(app: ^App) -> string {
 }
 
 render_similar :: proc(app: ^App, ctx: ^ui.UI) {
-	app.similar_waveform.node = 0
 	if !similar_open(app) { return }
 	similar := app.state.similar
 	muted := alicorn.style_color(ctx, .Muted_Text)
-	app.similar_waveform.accent = punks_style_color(ctx, app.style_roles.waveform_peak, alicorn.style_color(ctx, .Accent))
-	app.similar_waveform.background = punks_style_color(ctx, app.style_roles.waveform_quiet, alicorn.style_color(ctx, .Editor_Background))
 	if ui.panel(ctx, key="similar-strip", height=SIMILAR_STRIP_HEIGHT, padding=8, clip=true, radius=5,
 		stroke=ui.border(1, alicorn.style_color(ctx, .Border)), label="Similar sounds", material=alicorn.MATERIAL_FLAT) {
 		if ui.row(ctx, key="similar-strip-row", height=SIMILAR_STRIP_HEIGHT-16, gap=8, align=.Center, clip=true) {
@@ -131,7 +119,12 @@ render_similar :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = alicorn.tooltip(ctx, "Play the sound you searched with")
 			if app.viewport_width >= 900 && similar.waveform.id != 0 {
 				if ui.column(ctx, key="similar-waveform-slot", width=SIMILAR_WAVEFORM_WIDTH, height=36) {
-					app.similar_waveform.node = ui.geometry_surface(ctx, "similar-waveform", height=36)
+					if c := ui.canvas(ctx, "similar-waveform", height=36); c.open {
+						ui.rectangle(&c, {0, 0, 1, 1}, waveform_background(app, ctx))
+						ui.canvas_inset_push(&c, 4, 3)
+						ui.canvas_waveform(&c, app.reference.peaks, 0, 1, waveform_accent(app, ctx), 1.25)
+						ui.canvas_inset_pop(&c)
+					}
 				}
 			}
 			if ui.column(ctx, key="similar-text", grow=1, gap=2, clip=true) {
@@ -192,27 +185,4 @@ index_summary :: proc(app: ^App) -> string {
 	if report.skipped > 0 { summary = fmt.tprintf("%s, %d silent or unusable", summary, report.skipped) }
 	if report.failed > 0 { summary = fmt.tprintf("%s, %d could not be read", summary, report.failed) }
 	return summary
-}
-
-similar_waveform_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
-	v := &app.similar_waveform
-	if v.node == 0 { return }
-	surface, ok := alicorn.gpu_surface_context(rt, v.node)
-	if !ok || surface.logical_bounds.w <= 8 || surface.logical_bounds.h <= 0 { return }
-	w, h := surface.logical_bounds.w, surface.logical_bounds.h
-	if surface.payload_revision != 0 && v.drawn == app.state.similar.waveform &&
-		v.width == w && v.height == h && v.drawn_accent == v.accent { return }
-	segments: [SIMILAR_MAX_BARS+1]alicorn.GPU_Surface_Line_Segment
-	segments[0] = {start={0, h/2}, end={w, h/2}, thickness=h, color=v.background}
-	peaks := app.reference.peaks
-	count := min(len(peaks), min(SIMILAR_MAX_BARS, int((w-8)/1.5)))
-	for column in 0..<count {
-		lo, hi := waveform_envelope(peaks, 0, len(peaks), column, count)
-		x := 4+(f32(column)+0.5)*(w-8)/f32(count)
-		top, bottom := h/2-hi*(h/2-3), h/2-lo*(h/2-3)
-		segments[column+1] = {start={x, top}, end={x, max(top+1, bottom)}, thickness=1.25, color=v.accent}
-	}
-	if alicorn.gpu_surface_update_geometry(rt, v.node, segments[:count+1], nil) {
-		v.drawn, v.width, v.height, v.drawn_accent = app.state.similar.waveform, w, h, v.accent
-	}
 }

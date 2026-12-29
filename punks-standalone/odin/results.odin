@@ -77,7 +77,7 @@ punks_entry_button :: proc(
 		text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	_ = alicorn.visual_part_attach(ctx, name, id, alicorn.visual_part_core(.Label))
 	if columns {
-		render_thumbnail(app, ctx, item, THUMBNAIL_WIDTH, row_height-12, alicorn.style_color(ctx, .Accent))
+		render_thumbnail(ctx, item, THUMBNAIL_WIDTH, row_height-12, alicorn.style_color(ctx, .Accent))
 		// Similar sounds have their own length column.
 		if !similar {
 			length := ui.text(ctx, format_length(item.seconds), key="entry-duration", size=12,

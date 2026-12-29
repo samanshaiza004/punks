@@ -45,7 +45,6 @@ build :: proc(app: ^App, rt: ^alicorn.Runtime, _width, _height: int, dpi: f32) -
 	if !needed { return 0 }
 	describe(app, &ctx)
 	alicorn.end_frame(&ctx)
-	waveform_update(app, rt)
 	root, _ := alicorn.node_by_key(rt, alicorn.key_string("punks-workspace"), .Container)
 	return root
 }
@@ -55,6 +54,11 @@ layout_test_build :: proc(app: ^App, rt: ^alicorn.Runtime, width, height: int, d
 	// headless frontend fixture does the same with a deterministic clock.
 	_ = alicorn.motion_clock_set_time(rt, alicorn.Motion_Time(i64(app.builds)*100_000_000))
 	return build(app, rt, width, height, dpi)
+}
+
+canvas_node :: proc(rt: ^alicorn.Runtime, key: string) -> alicorn.Node_ID {
+	node, _ := alicorn.node_by_key(rt, alicorn.key_string(key), .Custom_Surface)
+	return node
 }
 
 audition_circle_test_describe :: proc(rt: ^alicorn.Runtime, app: ^App, activated: ^bool = nil) -> alicorn.Node_ID {
@@ -201,7 +205,6 @@ audition_stability_describe :: proc(app: ^App, rt: ^alicorn.Runtime, width, heig
 	alicorn.style_environment_pop(&ctx, scope)
 	alicorn.container_end(&ctx)
 	alicorn.end_frame(&ctx)
-	waveform_update(app, rt)
 }
 
 @(test)
@@ -311,14 +314,14 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 			if phase == 4 {
 				status, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-status"), .Text)
 				testing.expect(t, rt.nodes[status].text == "Seeking" &&
-					len(rt.nodes[app.waveform_view.peaks_node].surface_segments) > 2,
+					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_segments) > 2,
 					"a pending decode within the same source should keep its waveform and reserved Seeking status")
 			}
 			if phase == 6 {
 				name, _ := alicorn.node_by_key(&rt, alicorn.key_string("audition-track-name"), .Text)
 				testing.expect(t, rt.nodes[name].text == path_basename(other_file) && !waveform_ready(&app) &&
-					len(rt.nodes[app.waveform_view.peaks_node].surface_segments) == 2 &&
-					len(rt.nodes[app.waveform_view.head_node].surface_segments) == 0,
+					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_segments) == 1 &&
+					len(rt.nodes[canvas_node(&rt, "waveform-playhead")].surface_segments) == 0,
 					"loading a different source must show its placeholder rather than the old recording's peaks or playhead")
 			}
 			testing.expect(t, rt.diagnostic == "",
@@ -335,7 +338,7 @@ test_audition_controls_fit_narrow_large_text_and_retain_focus :: proc(t: ^testin
 	app.state.waveform_file = app.state.selected.path
 	app.waveform.file = app.state.selected.path
 	app.waveform.duration = 1.25
-	app.waveform.peaks = make([][2]i16, WAVEFORM_BARS, allocator=context.temp_allocator)
+	app.waveform.peaks = make([][2]i16, 512, allocator=context.temp_allocator)
 	app.state.playback = Playback{
 		status="playing", file=app.state.selected.path, position=0.4, duration=2,
 	}
@@ -432,32 +435,29 @@ test_waveform_retains_signed_geometry_and_updates_only_the_playhead :: proc(t: ^
 	rt := alicorn.new_runtime({0, 0, 1200, 800})
 	defer alicorn.destroy_runtime(&rt)
 	_ = layout_test_build(&app, &rt, 1200, 800, 1.5)
-	v := &app.waveform_view
-	peak_info, peak_ok := alicorn.node_info(&rt, v.peaks_node)
-	head_info, head_ok := alicorn.node_info(&rt, v.head_node)
-	seek_info, seek_ok := alicorn.node_info(&rt, v.seek_node)
+	peaks_node, head_node, seek_node := canvas_node(&rt, "waveform-peaks"), canvas_node(&rt, "waveform-playhead"), waveform_seek_node(&rt)
+	peak_info, peak_ok := alicorn.node_info(&rt, peaks_node)
+	head_info, head_ok := alicorn.node_info(&rt, head_node)
+	seek_info, seek_ok := alicorn.node_info(&rt, seek_node)
 	testing.expect(t, peak_ok && head_ok && seek_ok && peak_info.bounds == head_info.bounds &&
 		peak_info.bounds == seek_info.bounds, "the painted waveform, playhead and seek hit region must coincide")
 	if !peak_ok || !head_ok { return }
-	segments := rt.nodes[v.peaks_node].surface_segments
+	segments := rt.nodes[peaks_node].surface_segments
 	testing.expect(t, len(segments) > 64 && len(segments) <= 514,
 		"detail should adapt to width, using the bounded 512-peak envelope instead of 64 widgets")
 	testing.expect(t, segments[2].start.y < peak_info.bounds.h/2 && segments[2].end.y < peak_info.bounds.h/2,
 		"a positive-only source must stay above the center, preserving its signed envelope")
-	peaks, _ := alicorn.gpu_surface_context(&rt, v.peaks_node)
-	head, _ := alicorn.gpu_surface_context(&rt, v.head_node)
-	builds := app.builds
-	invalidated_before := rt.invalidated
+	peaks, _ := alicorn.gpu_surface_context(&rt, peaks_node)
+	head, _ := alicorn.gpu_surface_context(&rt, head_node)
 	app.state.playback.position = 42
-	waveform_update(&app, &rt)
-	updated_peaks, _ := alicorn.gpu_surface_context(&rt, v.peaks_node)
-	updated_head, _ := alicorn.gpu_surface_context(&rt, v.head_node)
+	_ = layout_test_build(&app, &rt, 1200, 800, 1.5)
+	updated_peaks, _ := alicorn.gpu_surface_context(&rt, peaks_node)
+	updated_head, _ := alicorn.gpu_surface_context(&rt, head_node)
 	testing.expect(t, peaks.payload_revision == updated_peaks.payload_revision &&
-		head.payload_revision < updated_head.payload_revision && app.builds == builds && rt.invalidated == invalidated_before,
-		fmt.tprintf("playhead-only update: peaks %d/%d, head %d/%d, builds %d/%d, invalidation %v/%v",
-		peaks.payload_revision, updated_peaks.payload_revision, head.payload_revision, updated_head.payload_revision,
-		builds, app.builds, invalidated_before, rt.invalidated))
-	semantic, ok := alicorn.semantic_node_lookup(&rt, alicorn.semantic_visual_id(v.seek_node))
+		head.payload_revision < updated_head.payload_revision,
+		fmt.tprintf("a moving playhead must leave the peaks alone: peaks %d/%d, head %d/%d",
+		peaks.payload_revision, updated_peaks.payload_revision, head.payload_revision, updated_head.payload_revision))
+	semantic, ok := alicorn.semantic_node_lookup(&rt, alicorn.semantic_visual_id(seek_node))
 	testing.expect(t, ok && semantic.role == .Slider && semantic.has_numeric_value &&
 		alicorn.semantic_actions_has(semantic.actions, .Set_Value), "waveform seeking must expose a real accessible range control")
 }
@@ -476,7 +476,7 @@ test_waveform_drag_uses_source_axis_coalesces_and_commits_final_target :: proc(t
 	event := alicorn.Pointer_Event{kind=.Down, x=bounds.x+8+(bounds.w-16)*0.25,
 		y=bounds.y+bounds.h/2, button=alicorn.POINTER_BUTTON_PRIMARY}
 	target := alicorn.process_pointer(&rt, event)
-	testing.expect(t, target == app.waveform_view.seek_node, "inert graphics must pass clicks to their seek interaction owner")
+	testing.expect(t, target == waveform_seek_node(&rt), "inert graphics must pass clicks to their seek interaction owner")
 	waveform_pointer(&app, &rt, event, target)
 	testing.expect(t, app.waveform_view.pending && abs(app.waveform_view.fraction-0.25) < 0.001 &&
 		abs(app.waveform.start+f64(app.waveform_view.fraction)*app.waveform.duration-21.25) < 0.001,
@@ -496,7 +496,7 @@ test_waveform_drag_uses_source_axis_coalesces_and_commits_final_target :: proc(t
 		app.waveform_view.fraction == 1 && !app.waveform_view.dragging,
 		"scrubbing must coalesce moves, retain capture outside the waveform, and always submit the clamped release target")
 	testing.expect(t, app.state.playback.status == "paused", "a seek must not optimistically change transport state")
-	testing.expect(t, alicorn.focus(&rt, app.waveform_view.seek_node), "waveform should be keyboard focusable")
+	testing.expect(t, alicorn.focus(&rt, waveform_seek_node(&rt)), "waveform should be keyboard focusable")
 	_ = alicorn.set_focused_slider_bound(&rt, .Minimum)
 	_ = layout_test_build(&app, &rt, 960, 720, 1)
 	testing.expect(t, app.waveform_view.fraction == 0, "Home should seek to the beginning of the displayed source interval")

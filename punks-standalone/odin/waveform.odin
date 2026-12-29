@@ -5,28 +5,20 @@ import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
-// The ordinary slider owns focus, keyboard/AX range actions and drag capture.
-// Two inert geometry surfaces cover its stock presentation. Peaks are uploaded
-// only for a resource/size/theme change; the independent playhead is tiny.
+// The ordinary slider owns focus, keyboard/AX range actions and drag capture. Two
+// inert canvases cover its stock presentation: the peaks, and what moves.
 Waveform_View :: struct {
-	peaks_node, head_node, seek_node: alicorn.Node_ID,
-	resource: Resource,
-	width, height: f32,
-	accent, background: alicorn.Color,
-	cached_accent, cached_background: alicorn.Color,
 	pending, dragging, sent: bool,
 	fraction: f32,
 	zoom, center_fraction: f32,
 	pending_time, sent_time: f64,
 	request_id: u64,
 	last_send: time.Time,
-	geometry_updates: u64,
-	head_fraction, head_width, head_height: f32,
-	cached_view_start, cached_view_span: f32,
-	head_focused, head_pending: bool,
-	head_visible, cached_head_visible: bool,
-	head_accent: alicorn.Color,
-	ready, cached_ready, head_ready: bool,
+}
+
+waveform_seek_node :: proc(rt: ^alicorn.Runtime) -> alicorn.Node_ID {
+	node, _ := alicorn.node_by_key(rt, alicorn.key_string("audition-seek"), .Slider)
+	return node
 }
 
 waveform_zoom_level :: proc(v: ^Waveform_View) -> f32 {
@@ -128,29 +120,26 @@ waveform_zoom_button_semantics :: proc(ctx: ^ui.UI, label: string, disabled: boo
 
 render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	v := &app.waveform_view
-	v.peaks_node, v.head_node = 0, 0
-	v.ready = waveform_ready(app)
-	v.accent = punks_style_color(ctx, app.style_roles.waveform_peak, alicorn.style_color(ctx, .Accent))
-	v.background = punks_style_color(ctx, app.style_roles.waveform_quiet, alicorn.style_color(ctx, .Editor_Background))
+	ready := waveform_ready(app)
 	if ui.column(ctx, key="waveform-layout", height=layout.waveform, gap=2, clip=true) {
 		zoom := waveform_zoom_level(v)
 		if ui.row(ctx, key="waveform-zoom-controls", height=layout.waveform_controls,
 			gap=4, align=.Center, justify=.End, clip=true) {
-			zoom_out_disabled := !v.ready || zoom <= 1.001
+			zoom_out_disabled := !ready || zoom <= 1.001
 			if ui.button(ctx, "-", key=alicorn.key_string("waveform-zoom-out"), width=32,
 				height=layout.waveform_controls, state=ui.Button_State{disabled=zoom_out_disabled}, variant=.Quiet) {
 				waveform_zoom_to(app, zoom/1.25)
 			}
 			waveform_zoom_button_semantics(ctx, "Zoom out", zoom_out_disabled)
 			_ = alicorn.tooltip(ctx, "Zoom out")
-			fit_disabled := !v.ready || zoom <= 1.001
+			fit_disabled := !ready || zoom <= 1.001
 			if ui.button(ctx, "Fit", key=alicorn.key_string("waveform-zoom-fit"), width=40,
 				height=layout.waveform_controls, state=ui.Button_State{disabled=fit_disabled}, variant=.Quiet) {
 				waveform_zoom_to(app, 1)
 			}
 			waveform_zoom_button_semantics(ctx, "Fit waveform", fit_disabled)
 			_ = alicorn.tooltip(ctx, "Fit the entire recording")
-			zoom_in_disabled := !v.ready || zoom >= 127.999
+			zoom_in_disabled := !ready || zoom >= 127.999
 			if ui.button(ctx, "+", key=alicorn.key_string("waveform-zoom-in"), width=32,
 				height=layout.waveform_controls, state=ui.Button_State{disabled=zoom_in_disabled}, variant=.Quiet) {
 				waveform_zoom_to(app, zoom*1.25)
@@ -167,9 +156,9 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if alicorn.grid_begin(ctx, alicorn.key_string("waveform-timeline"), columns[:], rows[:],
 		style=ui.layout_style(height=graph_height, clip=true)) != 0 {
 		owner := alicorn.container_begin(ctx, .Container, key="waveform-seek-owner", style=ui.layout_style(height=graph_height))
-		fraction := waveform_fraction(app) if v.ready else 0
+		fraction := waveform_fraction(app) if ready else 0
 		result := alicorn.slider_f32(ctx, "Waveform position", fraction, 0, 1,
-			key=alicorn.key_string("audition-seek"), style=ui.layout_style(height=graph_height), disabled=!v.ready)
+			key=alicorn.key_string("audition-seek"), style=ui.layout_style(height=graph_height), disabled=!ready)
 		view_start, view_duration := waveform_visible_interval(app)
 		_ = alicorn.semantic_range_value_text(ctx, fmt.tprintf("%.2f of %.2f seconds",
 			view_start+f64(fraction)*view_duration, app.state.playback.duration))
@@ -177,17 +166,17 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		if result.activated { waveform_seek(app, result.value) }
 		alicorn.container_end(ctx)
 		_ = alicorn.grid_cell(ctx, owner, 0, 0)
-		v.peaks_node = ui.geometry_surface(ctx, "waveform-peaks", height=graph_height)
-		_ = alicorn.grid_cell(ctx, v.peaks_node, 0, 0)
-		v.head_node = ui.geometry_surface(ctx, "waveform-playhead", height=graph_height)
-		_ = alicorn.grid_cell(ctx, v.head_node, 0, 0)
+		peaks := waveform_peaks(app, ctx, graph_height, ready)
+		_ = alicorn.grid_cell(ctx, peaks, 0, 0)
+		head := waveform_playhead(app, ctx, graph_height, ready)
+		_ = alicorn.grid_cell(ctx, head, 0, 0)
 		placeholder := ""
 		view := app_audition_view(app)
 		#partial switch view.deck {
 		case .Load_Failed: placeholder = fmt.tprintf("Could not load this file: %s", view.failure)
-		case .Loading: if !v.ready { placeholder = "Loading waveform…" }
+		case .Loading: if !ready { placeholder = "Loading waveform…" }
 		case .Nothing_Selected:
-		case: if !v.ready { placeholder = "No waveform available" }
+		case: if !ready { placeholder = "No waveform available" }
 		}
 		if len(placeholder) > 0 {
 			// Keyed by its words: a centred grid cell keeps the width it first
@@ -253,102 +242,55 @@ render_time_footer :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	alicorn.grid_end(ctx)
 }
 
-waveform_envelope :: proc(peaks: [][2]i16, range_start, range_end, column, count: int) -> (lo, hi: f32) {
-	range_count := range_end-range_start
-	first := range_start+column*range_count/count
-	last := min(range_end, max(first+1, range_start+(column+1)*range_count/count))
-	low, high: i16 = 32767, -32768
-	for peak in peaks[first:last] {
-		low = min(low, min(peak[0], peak[1]))
-		high = max(high, max(peak[0], peak[1]))
-	}
-	return clamp(f32(low)/32767, -1, 1), clamp(f32(high)/32767, -1, 1)
+waveform_accent :: proc(app: ^App, ctx: ^ui.UI) -> alicorn.Color {
+	return punks_style_color(ctx, app.style_roles.waveform_peak, alicorn.style_color(ctx, .Accent))
 }
 
-waveform_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
-	v := &app.waveform_view
-	v.seek_node, _ = alicorn.node_by_key(rt, alicorn.key_string("audition-seek"), .Slider)
-	surface, ok := alicorn.gpu_surface_context(rt, v.peaks_node)
-	if !ok || surface.logical_bounds.w <= 16 || surface.logical_bounds.h <= 0 { return }
-	w, h := surface.logical_bounds.w, surface.logical_bounds.h
-	view_start, view_span := waveform_view_fraction(app)
-	if surface.payload_revision == 0 || v.resource != app.state.waveform || v.width != w || v.height != h ||
-		v.cached_accent != v.accent || v.cached_background != v.background || v.cached_ready != v.ready ||
-		v.cached_view_start != view_start || v.cached_view_span != view_span {
-		segments: [WAVEFORM_BARS+2]alicorn.GPU_Surface_Line_Segment
-		// Leave the stock slider focus outline visible at the outer edge.
-		segments[0] = {start={2, h/2}, end={w-2, h/2}, thickness=h-4, color=v.background}
-		baseline := v.accent
-		baseline.a = 0.2
-		segments[1] = {start={8, h/2}, end={w-8, h/2}, thickness=1, color=baseline}
-		peak_count := len(app.waveform.peaks)
-		peak_start := max(0, min(peak_count-1, int(f32(peak_count)*view_start))) if peak_count > 0 else 0
-		peak_end := max(peak_start+1, min(peak_count, int(f32(peak_count)*(view_start+view_span)+0.999))) if peak_count > 0 else 0
-		visible_peaks := max(0, peak_end-peak_start)
-		count := min(visible_peaks, min(WAVEFORM_BARS, max(1, int((w-16)/1.5))))
-		if !v.ready { count = 0 }
-		for column in 0..<count {
-			lo, hi := waveform_envelope(app.waveform.peaks, peak_start, peak_end, column, count)
-			x := 8+(f32(column)+0.5)*(w-16)/f32(count)
-			top, bottom := h/2-hi*(h/2-8), h/2-lo*(h/2-8)
-			segments[column+2] = {start={x, top}, end={x, max(top+1, bottom)}, thickness=1.25, color=v.accent}
-		}
-		if alicorn.gpu_surface_update_geometry(rt, v.peaks_node, segments[:count+2], nil) {
-			v.resource = app.state.waveform
-			v.width, v.height = w, h
-			v.cached_accent, v.cached_background = v.accent, v.background
-			v.cached_ready = v.ready
-			v.cached_view_start, v.cached_view_span = view_start, view_span
-			v.geometry_updates += 1
-		}
+waveform_background :: proc(app: ^App, ctx: ^ui.UI) -> alicorn.Color {
+	return punks_style_color(ctx, app.style_roles.waveform_quiet, alicorn.style_color(ctx, .Editor_Background))
+}
+
+waveform_peaks :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alicorn.Node_ID {
+	c := ui.canvas(ctx, "waveform-peaks", height=height)
+	accent := waveform_accent(app, ctx)
+	// Leave the stock slider focus outline visible at the outer edge.
+	ui.canvas_inset_push(&c, 2, 2)
+	ui.rectangle(&c, {0, 0, 1, 1}, waveform_background(app, ctx))
+	ui.canvas_inset_pop(&c)
+	ui.canvas_inset_push(&c, 8, 8)
+	ui.line(&c, {0, 0.5}, {1, 0.5}, {accent.r, accent.g, accent.b, 0.2})
+	if ready {
+		start, span := waveform_view_fraction(app)
+		ui.canvas_waveform(&c, app.waveform.peaks, start, span, accent, 1.25)
 	}
-	if !v.ready {
-		_ = alicorn.gpu_surface_clear(rt, v.head_node)
-		v.head_ready = false
-		return
+	ui.canvas_inset_pop(&c)
+	return c.node
+}
+
+waveform_playhead :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alicorn.Node_ID {
+	c := ui.canvas(ctx, "waveform-playhead", height=height)
+	if !ready { return c.node }
+	accent := waveform_accent(app, ctx)
+	start, duration := waveform_visible_interval(app)
+	x := f32((waveform_position(app)-start)/duration)
+	if x >= 0 && x <= 1 {
+		gold := ui.rgb(0xFFD293)
+		ui.canvas_inset_push(&c, 8, 4)
+		ui.rectangle(&c, {0, 0, x, 1}, {accent.r, accent.g, accent.b, 0.12})
+		ui.line(&c, {x, 0}, {x, 1}, gold, 2)
+		ui.canvas_inset_pop(&c)
+		ui.canvas_inset_push(&c, 8, 5)
+		ui.circle(&c, {x, 0}, 3, gold)
+		ui.canvas_inset_pop(&c)
 	}
-	view_start_time, view_duration := waveform_visible_interval(app)
-	position_fraction := f32((waveform_position(app)-view_start_time)/view_duration)
-	v.head_visible = position_fraction >= 0 && position_fraction <= 1
-	fraction := clamp(position_fraction, 0, 1)
-	focused := alicorn.focused_node(rt) == v.seek_node
-	head, head_ok := alicorn.gpu_surface_context(rt, v.head_node)
-	if !head_ok { return }
-	if v.head_ready && head.payload_revision != 0 && v.head_fraction == fraction && v.head_width == w && v.head_height == h &&
-		v.head_focused == focused && v.head_pending == v.pending && v.head_visible == v.cached_head_visible &&
-		v.head_accent == v.accent { return }
-	x := 8+fraction*(w-16)
-	color := v.accent
-	color.a = 0.12
-	segments: [6]alicorn.GPU_Surface_Line_Segment
-	count := 0
-	if v.head_visible && x > 8 {
-		segments[count] = {start={8, h/2}, end={x, h/2}, thickness=h-8, color=color}
-		count += 1
+	rt := ui.runtime_of(ctx)
+	if seek := waveform_seek_node(rt); seek != 0 && alicorn.focused_node(rt) == seek {
+		ui.canvas_inset_push(&c, 1, 1)
+		corners := [?]ui.Canvas_Point{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}
+		ui.polyline(&c, corners[:], accent)
+		ui.canvas_inset_pop(&c)
 	}
-	color = ui.rgb(0xFFD293)
-	if v.head_visible {
-		segments[count] = {start={x, 4}, end={x, h-4}, thickness=2, color=color}
-		count += 1
-	}
-	if focused {
-		segments[count] = {start={1, 1}, end={w-1, 1}, thickness=1, color=v.accent}; count += 1
-		segments[count] = {start={1, h-1}, end={w-1, h-1}, thickness=1, color=v.accent}; count += 1
-		segments[count] = {start={1, 1}, end={1, h-1}, thickness=1, color=v.accent}; count += 1
-		segments[count] = {start={w-1, 1}, end={w-1, h-1}, thickness=1, color=v.accent}; count += 1
-	}
-	marker: [1]alicorn.GPU_Surface_Filled_Circle
-	marker_count := 0
-	if v.head_visible {
-		marker[0] = {center={x, 5}, radius=3, color=color}
-		marker_count = 1
-	}
-	if alicorn.gpu_surface_update_geometry(rt, v.head_node, segments[:count], marker[:marker_count]) {
-		v.head_ready = true
-		v.head_fraction, v.head_width, v.head_height = fraction, w, h
-		v.head_focused, v.head_pending, v.head_accent = focused, v.pending, v.accent
-		v.cached_head_visible = v.head_visible
-	}
+	return c.node
 }
 
 waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Event, target: alicorn.Node_ID) {
@@ -358,13 +300,13 @@ waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Even
 		v.pending = false
 		return
 	}
-	if event.kind == .Down && target == v.seek_node && v.seek_node != 0 &&
+	if event.kind == .Down && target != 0 && target == waveform_seek_node(rt) &&
 		(event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY) {
 		v.dragging = true
 		v.sent = false
 	} else if !v.dragging { return }
 	if !waveform_ready(app) { v.dragging = false; return }
-	info, ok := alicorn.node_info(rt, v.seek_node)
+	info, ok := alicorn.node_info(rt, waveform_seek_node(rt))
 	if !ok { v.dragging = false; return }
 	fraction := clamp((event.x-info.bounds.x-8)/max(1, info.bounds.w-16), 0, 1)
 	if event.kind == .Up {
@@ -374,14 +316,13 @@ waveform_pointer :: proc(app: ^App, rt: ^alicorn.Runtime, event: ui.Pointer_Even
 		waveform_seek(app, fraction)
 		if event.kind == .Down && event.click_count == 2 { toggle_playback(app) }
 	}
-	waveform_update(app, rt)
 }
 
 waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) {
 	rt := ui.runtime_of(window)
 	v := &app.waveform_view
 	if !waveform_ready(app) || v.dragging { return }
-	info, ok := alicorn.node_info(rt, v.seek_node)
+	info, ok := alicorn.node_info(rt, waveform_seek_node(rt))
 	if !ok || event.x < info.bounds.x || event.x > info.bounds.x+info.bounds.w ||
 		event.y < info.bounds.y || event.y > info.bounds.y+info.bounds.h { return }
 
@@ -401,5 +342,4 @@ waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scr
 		waveform_pan_by(app, delta*0.08)
 	}
 	ui.invalidate(window, "waveform viewport changed")
-	waveform_update(app, rt)
 }
