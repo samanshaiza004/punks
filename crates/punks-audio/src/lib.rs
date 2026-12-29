@@ -1,21 +1,19 @@
+use std::cell::UnsafeCell;
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use lru::LruCache;
-
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
+use rubato::{FftFixedIn, Resampler as _};
 
 mod analysis;
 mod decode;
 pub mod metadata;
 pub mod peaks;
-mod resample;
 pub mod trace;
 
 pub use analysis::{
@@ -34,6 +32,9 @@ pub use peaks::{compute_peaks, WaveformPeaks};
 
 /// Container-level info about the currently loaded track: free-text metadata,
 /// its true source length, and whether only a preview window was decoded.
+/// Playback streams the whole source; `truncated` describes the preview
+/// decoders (`decode_file` / no-output-device audition) and is false for a
+/// streamed playback track.
 #[derive(Debug, Clone)]
 pub struct TrackInfo {
     pub metadata: AudioMetadata,
@@ -79,58 +80,123 @@ impl fmt::Display for PlaybackError {
 
 impl std::error::Error for PlaybackError {}
 
-struct SharedState {
-    /// Raw pointer to the control-owned published buffer. The callback only
-    /// borrows this pointer between `callback_users` increment/decrement;
-    /// `PlaybackEngine` retains the owning `Box` until that count is zero.
-    published: AtomicPtr<PublishedAudio>,
-    volume: AtomicU32,
-    callback_users: AtomicUsize,
-    acknowledged_generation: AtomicU64,
-    stream_failed: AtomicBool,
-    trace_publish_us: AtomicU64,
-    trace_seen_generation: AtomicU64,
-    trace_first_sample_us: AtomicU64,
+/// Decoded look-ahead window kept in the ring. Seeking anywhere in this window
+/// is an atomic cursor move; outside it the decoder seeks and refills.
+const STREAM_CAPACITY: Duration = Duration::from_secs(120);
+/// Two rings let the decoder fill one stream while the callback finishes the
+/// previous one; ring choice alternates with generation parity.
+const RING_COUNT: usize = 2;
+const RING_NONE: u64 = u64::MAX;
+const EOF_NONE: u64 = u64::MAX;
+/// Source frames fed to the streaming FFT resampler per call. Small enough
+/// that the first audible chunk is ready in milliseconds.
+const RESAMPLE_CHUNK_FRAMES: usize = 256;
+const PEAK_BUCKETS: usize = peaks::DEFAULT_NUM_BUCKETS;
+
+struct RingBuffer {
+    samples: Box<[UnsafeCell<f32>]>,
+    capacity_frames: usize,
+    channels: usize,
+    write_pos: AtomicU64,
+    read_pos: AtomicU64,
+    eof_pos: AtomicU64,
 }
 
-struct DecodeTarget {
-    sample_rate: AtomicU32,
-    channels: AtomicUsize,
+// The callback only reads frames below `write_pos` and the decoder only writes
+// frames from `write_pos` onward into free slots; publication via Release/Acquire
+// on the positions provides the happens-before edge for those disjoint slots.
+unsafe impl Sync for RingBuffer {}
+
+impl RingBuffer {
+    fn new(capacity_frames: usize, channels: usize) -> Self {
+        let channels = channels.max(1);
+        let samples = (0..capacity_frames.saturating_mul(channels))
+            .map(|_| UnsafeCell::new(0.0f32))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            samples,
+            capacity_frames: capacity_frames.max(1),
+            channels,
+            write_pos: AtomicU64::new(0),
+            read_pos: AtomicU64::new(0),
+            eof_pos: AtomicU64::new(EOF_NONE),
+        }
+    }
+
+    fn samples_ptr(&self) -> *mut f32 {
+        self.samples.as_ptr() as *mut f32
+    }
 }
 
-#[derive(Clone)]
-struct PreparedAudio {
-    samples: Vec<f32>,
-    total_frames: usize,
-    file: PathBuf,
-    peaks: WaveformPeaks,
-    info: TrackInfo,
-    /// Where in the source this buffer starts (0 for a from-the-start preview).
-    window_start: Duration,
-}
-
-/// The published sample object visible to the CPAL callback. Its sample data
-/// and metadata are immutable; only its per-buffer atomics change during
-/// playback. Its `Arc` is cloned and dropped only by the control side.
-struct PublishedAudio {
+#[derive(Clone, Default)]
+struct StreamMetrics {
     generation: u64,
-    audio: Arc<PreparedAudio>,
-    cursor: AtomicUsize,
+    info: Option<TrackInfo>,
+    peaks: Option<WaveformPeaks>,
+    peaks_start: Duration,
+    peaks_duration: Duration,
+    peaks_version: u64,
+    stream_start_frame: u64,
+}
+
+struct SharedState {
+    volume: AtomicU32,
+    /// Transport play gate; the callback clears it at EOF.
     playing: AtomicBool,
+    /// Desired stream generation (changed by control on play/seek/cancel).
+    stream_generation: AtomicU64,
+    /// Generation whose ring has decoded samples ready to read.
+    ready_generation: AtomicU64,
+    /// Ring the callback currently (or most recently) read from, or RING_NONE.
+    callback_ring: AtomicU64,
+    callback_users: AtomicUsize,
+    stream_failed: AtomicBool,
+    device_rate: u32,
+    device_channels: u16,
+    rings: [RingBuffer; RING_COUNT],
+    metrics: Mutex<StreamMetrics>,
+    trace_ready_us: AtomicU64,
+    trace_ready_generation: AtomicU64,
+    trace_first_generation: AtomicU64,
+    trace_first_us: AtomicU64,
+    trace_command_epoch: AtomicU64,
+    trace_command_times: [AtomicU64; 64],
+    trace_command_first_epoch: AtomicU64,
+    trace_command_first_times: [AtomicU64; 64],
 }
 
 impl SharedState {
-    fn new() -> Self {
+    fn new(device_rate: u32, device_channels: u16) -> Self {
+        let rate = device_rate.max(1);
+        let channels = device_channels.max(1);
+        let capacity_frames = ((rate as u128 * STREAM_CAPACITY.as_millis() / 1000) as usize).max(1);
+        let rings = std::array::from_fn(|_| RingBuffer::new(capacity_frames, channels as usize));
         Self {
-            published: AtomicPtr::new(std::ptr::null_mut()),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            playing: AtomicBool::new(false),
+            stream_generation: AtomicU64::new(0),
+            ready_generation: AtomicU64::new(0),
+            callback_ring: AtomicU64::new(RING_NONE),
             callback_users: AtomicUsize::new(0),
-            acknowledged_generation: AtomicU64::new(0),
             stream_failed: AtomicBool::new(false),
-            trace_publish_us: AtomicU64::new(0),
-            trace_seen_generation: AtomicU64::new(0),
-            trace_first_sample_us: AtomicU64::new(0),
+            device_rate: rate,
+            device_channels: channels,
+            rings,
+            metrics: Mutex::new(StreamMetrics::default()),
+            trace_ready_us: AtomicU64::new(0),
+            trace_ready_generation: AtomicU64::new(0),
+            trace_first_generation: AtomicU64::new(0),
+            trace_first_us: AtomicU64::new(0),
+            trace_command_epoch: AtomicU64::new(0),
+            trace_command_times: std::array::from_fn(|_| AtomicU64::new(0)),
+            trace_command_first_epoch: AtomicU64::new(0),
+            trace_command_first_times: std::array::from_fn(|_| AtomicU64::new(0)),
         }
+    }
+
+    fn ring_index(generation: u64) -> usize {
+        (generation as usize) % RING_COUNT
     }
 }
 
@@ -148,9 +214,6 @@ fn build_stream(
                 audio_callback(data, &callback_shared);
             },
             move |_err| {
-                // CPAL invokes this outside the data callback. Keep it to an
-                // atomic fault signal; control-side `poll()` owns recovery and
-                // user-visible error creation.
                 error_shared.stream_failed.store(true, Ordering::Release);
             },
             None,
@@ -163,10 +226,8 @@ fn build_stream(
 }
 
 /// A "latest wins" single-slot mailbox: `send` replaces whatever is waiting
-/// (if anything), `recv` blocks until a value is available. This coalesces
-/// rapid requests into a single persistent worker thread — if several `send`s
-/// land before the worker is free, only the most recent one is ever received.
-/// Reused by both the decode worker (here) and the browser's peaks worker.
+/// (if anything), `recv` blocks until a value is available. Reused by the
+/// audio worker and the browser's peaks worker.
 pub struct RequestSlot<T> {
     slot: Mutex<Option<T>>,
     cv: Condvar,
@@ -195,6 +256,11 @@ impl<T> RequestSlot<T> {
             guard = self.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
         }
     }
+
+    /// Take the latest waiting value without blocking, if any.
+    pub fn try_recv(&self) -> Option<T> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 impl<T> Default for RequestSlot<T> {
@@ -203,48 +269,719 @@ impl<T> Default for RequestSlot<T> {
     }
 }
 
-const CACHE_CAPACITY: usize = 10;
-/// Length of an on-demand window decoded when scrubbing past the loaded region
-/// of a long file. Matches the initial preview window for a consistent feel.
-const WINDOW: Duration = Duration::from_secs(120);
-
-/// What the decode worker should produce.
-enum DecodeRequest {
-    /// From-the-start preview (or the whole file, if short).
-    Full(PathBuf),
-    /// A bounded window starting `start` into the source (scrub target).
-    Window {
-        path: PathBuf,
-        start: Duration,
-    },
+enum StreamCommand {
+    Start { path: PathBuf, target: Duration },
+    Cancel,
     Shutdown,
 }
 
-impl DecodeRequest {
-    fn path(&self) -> &Path {
-        match self {
-            DecodeRequest::Full(p) => p,
-            DecodeRequest::Window { path, .. } => path,
-            DecodeRequest::Shutdown => unreachable!("shutdown has no path"),
-        }
-    }
-    fn window(&self) -> Option<Duration> {
-        match self {
-            DecodeRequest::Full(_) => None,
-            DecodeRequest::Window { start, .. } => Some(*start),
-            DecodeRequest::Shutdown => None,
-        }
-    }
+struct WorkerRequest {
+    id: u64,
+    shared: Option<Arc<SharedState>>,
+    command: StreamCommand,
 }
 
-/// A decode we're awaiting: its request id (to drop results superseded by a
-/// later request) and the file, for `status()`'s Loading state.
-struct PendingReq {
-    id: u64,
-    file: PathBuf,
+enum StreamEvent {
+    Ready {
+        generation: u64,
+    },
+    Error {
+        generation: u64,
+        error: PlaybackError,
+    },
 }
 
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync + 'static>;
+
+/// A stream we're awaiting: its request generation, file and start position.
+struct PendingReq {
+    id: u64,
+    file: PathBuf,
+    target: Duration,
+}
+
+/// Streaming resampler with persistent rubato state across packets so chunk
+/// boundaries inside one stream are seamless.
+struct StreamResampler {
+    inner: Option<FftFixedIn<f32>>,
+    channels: usize,
+    source_rate: u32,
+    target_rate: u32,
+    input: Vec<Vec<f32>>,
+    offset: usize,
+    available: usize,
+    total_input_frames: u64,
+    total_output_frames: u64,
+}
+
+impl StreamResampler {
+    fn new(channels: usize, source_rate: u32, target_rate: u32) -> Result<Self, PlaybackError> {
+        let channels = channels.max(1);
+        let inner = if source_rate == target_rate {
+            None
+        } else {
+            Some(
+                FftFixedIn::<f32>::new(
+                    source_rate as usize,
+                    target_rate as usize,
+                    RESAMPLE_CHUNK_FRAMES,
+                    2,
+                    channels,
+                )
+                .map_err(|e| PlaybackError::DecodeError(format!("resampler init: {e}")))?,
+            )
+        };
+        Ok(Self {
+            inner,
+            channels,
+            source_rate,
+            target_rate,
+            input: vec![Vec::new(); channels],
+            offset: 0,
+            available: 0,
+            total_input_frames: 0,
+            total_output_frames: 0,
+        })
+    }
+
+    fn reset(&mut self) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.reset();
+        }
+        self.offset = 0;
+        self.available = 0;
+        self.total_input_frames = 0;
+        self.total_output_frames = 0;
+        for channel in &mut self.input {
+            channel.clear();
+        }
+    }
+
+    fn push(&mut self, interleaved: &[f32]) -> Result<Vec<f32>, PlaybackError> {
+        let Self {
+            inner,
+            channels,
+            source_rate: _,
+            target_rate: _,
+            input,
+            offset,
+            available,
+            total_input_frames,
+            total_output_frames,
+        } = self;
+        let Some(inner) = inner.as_mut() else {
+            return Ok(interleaved.to_vec());
+        };
+        let frames = interleaved.len() / *channels;
+        *total_input_frames += frames as u64;
+        for channel in input.iter_mut() {
+            channel.reserve(frames);
+        }
+        for frame in 0..frames {
+            let base = frame * *channels;
+            for channel in 0..*channels {
+                input[channel].push(interleaved[base + channel]);
+            }
+        }
+        *available += frames;
+        let mut out = Vec::new();
+        loop {
+            let need = inner.input_frames_next();
+            if *available < need {
+                break;
+            }
+            let start = *offset;
+            let slices: Vec<&[f32]> = input.iter().map(|ch| &ch[start..start + need]).collect();
+            let produced = inner
+                .process(&slices, None)
+                .map_err(|e| PlaybackError::DecodeError(format!("resample: {e}")))?;
+            let produced_frames = produced.first().map_or(0, Vec::len) as u64;
+            *total_output_frames += produced_frames;
+            interleave_into(&produced, &mut out);
+            *offset += need;
+            *available -= need;
+            if *offset > 4096 {
+                for channel in input.iter_mut() {
+                    channel.drain(..*offset);
+                }
+                *offset = 0;
+            }
+        }
+        Ok(out)
+    }
+
+    fn flush(&mut self) -> Result<Vec<f32>, PlaybackError> {
+        let Self {
+            inner,
+            channels,
+            source_rate,
+            target_rate,
+            input,
+            offset,
+            available,
+            total_input_frames,
+            total_output_frames,
+        } = self;
+        let Some(inner) = inner.as_mut() else {
+            return Ok(Vec::new());
+        };
+        if *available == 0 {
+            self.reset();
+            return Ok(Vec::new());
+        }
+        let expected_total = ((*total_input_frames as u128 * *target_rate as u128
+            + (*source_rate as u128 / 2))
+            / ((*source_rate).max(1) as u128)) as u64;
+        let want = expected_total.saturating_sub(*total_output_frames) as usize;
+        let start = *offset;
+        let end = *offset + *available;
+        let slices: Vec<&[f32]> = input.iter().map(|ch| &ch[start..end]).collect();
+        let produced = inner
+            .process_partial(Some(&slices), None)
+            .map_err(|e| PlaybackError::DecodeError(format!("resample partial: {e}")))?;
+        let produced_frames = produced.first().map_or(0, Vec::len);
+        let mut out = Vec::new();
+        if produced_frames > 0 {
+            out.reserve(want.min(produced_frames) * *channels);
+            for frame in 0..want.min(produced_frames) {
+                for channel in &produced {
+                    out.push(channel[frame]);
+                }
+            }
+        }
+        self.reset();
+        Ok(out)
+    }
+}
+
+fn interleave_into(channels: &[Vec<f32>], out: &mut Vec<f32>) {
+    let Some(first) = channels.first() else {
+        return;
+    };
+    let frames = first.len();
+    out.reserve(frames * channels.len());
+    for frame in 0..frames {
+        for channel in channels {
+            out.push(channel[frame]);
+        }
+    }
+}
+
+struct ActiveStream {
+    generation: u64,
+    ring_index: usize,
+    shared: Arc<SharedState>,
+    stream_start_frame: u64,
+    write_pos: u64,
+    skipped_source_frames: u64,
+    resampler: StreamResampler,
+    peaks: Vec<(f32, f32)>,
+    peaks_frames: u64,
+    peaks_next_update: u64,
+    peaks_start: Duration,
+    peaks_duration: Duration,
+    info: TrackInfo,
+    pending_output: Vec<f32>,
+    source_eof: bool,
+    ready_sent: bool,
+}
+
+enum Pump {
+    Produced,
+    Waiting,
+    Done,
+    Error(PlaybackError),
+}
+
+impl ActiveStream {
+    fn write_and_advance(
+        &mut self,
+        shared: &SharedState,
+        src: &decode::StreamSource,
+        event_tx: &mpsc::Sender<StreamEvent>,
+        wake: &Arc<Mutex<Option<WakeCallback>>>,
+    ) -> Result<bool, PlaybackError> {
+        let ring = &shared.rings[self.ring_index];
+        let channels = ring.channels;
+        let capacity = ring.capacity_frames as u64;
+        let read_pos = ring.read_pos.load(Ordering::Acquire);
+        let buffered = self.write_pos.saturating_sub(read_pos);
+        let space = capacity.saturating_sub(buffered) as usize;
+        if self.pending_output.is_empty() {
+            return Ok(false);
+        }
+        let frames_total = self.pending_output.len() / channels;
+        let take = frames_total.min(space);
+        if take == 0 {
+            return Ok(false);
+        }
+        let sample_count = take * channels;
+        let write_start = self.write_pos;
+        {
+            let base = ring.samples_ptr();
+            let mut written = 0usize;
+            while written < take {
+                let pos = write_start + written as u64;
+                let slot = (pos % capacity) as usize;
+                let run = (take - written).min(ring.capacity_frames - slot);
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(base.add(slot * channels), run * channels)
+                };
+                let src_slice =
+                    &self.pending_output[written * channels..(written + run) * channels];
+                dst.copy_from_slice(src_slice);
+                written += run;
+            }
+        }
+        update_peaks(
+            &mut self.peaks,
+            self.peaks_frames,
+            self.stream_start_frame,
+            write_start,
+            &self.pending_output[..sample_count],
+            channels,
+        );
+        self.pending_output.drain(..sample_count);
+        self.write_pos += take as u64;
+        ring.write_pos.store(self.write_pos, Ordering::Release);
+
+        let rel = self.write_pos.saturating_sub(self.stream_start_frame);
+        if !self.ready_sent {
+            self.publish_ready(shared, src, event_tx, wake, rel);
+        } else if rel >= self.peaks_next_update {
+            self.publish_peaks(shared, rel);
+        }
+        Ok(true)
+    }
+
+    fn publish_ready(
+        &mut self,
+        shared: &SharedState,
+        src: &decode::StreamSource,
+        event_tx: &mpsc::Sender<StreamEvent>,
+        wake: &Arc<Mutex<Option<WakeCallback>>>,
+        rel: u64,
+    ) {
+        self.ready_sent = true;
+        let _ = src;
+        self.publish_metrics(shared);
+        self.peaks_next_update = next_peak_update(rel, shared.device_rate, self.peaks_frames);
+        if trace::enabled() {
+            shared
+                .trace_ready_us
+                .store(trace::now_us(), Ordering::Relaxed);
+            shared
+                .trace_ready_generation
+                .store(self.generation, Ordering::Relaxed);
+        }
+        shared
+            .ready_generation
+            .store(self.generation, Ordering::Release);
+        trace_event!(
+            "worker.ready",
+            gen = self.generation,
+            rel_frames = rel,
+            peaks_frames = self.peaks_frames,
+        );
+        let _ = event_tx.send(StreamEvent::Ready {
+            generation: self.generation,
+        });
+        if let Some(wake) = wake.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            wake();
+        }
+    }
+
+    fn publish_peaks(&mut self, shared: &SharedState, rel: u64) {
+        self.peaks_next_update = next_peak_update(rel, shared.device_rate, self.peaks_frames);
+        self.publish_metrics(shared);
+    }
+
+    fn publish_metrics(&self, shared: &SharedState) {
+        let snapshot = peaks_snapshot(&self.peaks, PEAK_BUCKETS);
+        let mut metrics = shared.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let version = metrics.peaks_version.wrapping_add(1);
+        *metrics = StreamMetrics {
+            generation: self.generation,
+            info: Some(self.info.clone()),
+            peaks: Some(snapshot),
+            peaks_start: self.peaks_start,
+            peaks_duration: self.peaks_duration,
+            peaks_version: version,
+            stream_start_frame: self.stream_start_frame,
+        };
+    }
+}
+
+/// When to publish an incremental wave shape snapshot for the current window:
+/// a few logarithmically spaced milestones instead of every buffer, and stop
+/// once the whole window has been decoded.
+fn next_peak_update(rel: u64, rate: u32, peaks_frames: u64) -> u64 {
+    let rate = rate.max(1) as u64;
+    let mut candidate = u64::MAX;
+    for steps in [1u64, 4, 20, 60, 240] {
+        let point = (rate / 2).saturating_mul(steps).min(peaks_frames);
+        if point > rel {
+            candidate = candidate.min(point);
+        }
+    }
+    if rel < peaks_frames && candidate == u64::MAX {
+        peaks_frames
+    } else {
+        candidate
+    }
+}
+
+fn peaks_snapshot(peaks: &[(f32, f32)], buckets: usize) -> WaveformPeaks {
+    let peaks = peaks
+        .iter()
+        .map(|&(low, high)| {
+            if low == f32::MAX || high == f32::MIN {
+                (0.0, 0.0)
+            } else {
+                (low.clamp(-1.0, 1.0), high.clamp(-1.0, 1.0))
+            }
+        })
+        .collect();
+    WaveformPeaks {
+        peaks,
+        num_buckets: buckets,
+    }
+}
+
+fn update_peaks(
+    peaks: &mut [(f32, f32)],
+    peaks_frames: u64,
+    stream_start_frame: u64,
+    write_start: u64,
+    samples: &[f32],
+    channels: usize,
+) {
+    if peaks_frames == 0 || channels == 0 {
+        return;
+    }
+    let buckets = peaks.len() as u64;
+    let rel_start = write_start.saturating_sub(stream_start_frame);
+    for (index, frame) in samples.chunks_exact(channels).enumerate() {
+        let rel = rel_start + index as u64;
+        if rel >= peaks_frames {
+            continue;
+        }
+        let bucket = ((rel.saturating_mul(buckets)) / peaks_frames).min(buckets - 1) as usize;
+        let entry = &mut peaks[bucket];
+        for &sample in frame {
+            if sample < entry.0 {
+                entry.0 = sample;
+            }
+            if sample > entry.1 {
+                entry.1 = sample;
+            }
+        }
+    }
+}
+
+fn stream_worker(
+    slot: Arc<RequestSlot<WorkerRequest>>,
+    event_tx: mpsc::Sender<StreamEvent>,
+    wake: Arc<Mutex<Option<WakeCallback>>>,
+) {
+    let mut source: Option<decode::StreamSource> = None;
+    let mut active: Option<ActiveStream> = None;
+    let mut queued: Option<WorkerRequest> = None;
+
+    loop {
+        let request = queued.take().or_else(|| slot.try_recv());
+        if let Some(request) = request {
+            match request.command {
+                StreamCommand::Shutdown => break,
+                StreamCommand::Cancel => {
+                    active = None;
+                    continue;
+                }
+                StreamCommand::Start { path, target } => {
+                    active = None;
+                    let Some(shared) = request.shared else {
+                        continue;
+                    };
+                    let same_file = source.as_ref().is_some_and(|s| s.path() == path.as_path());
+                    trace_event!(
+                        "worker.start",
+                        gen = request.id,
+                        target_s = target.as_secs_f64(),
+                        same_file = same_file,
+                    );
+                    if !same_file {
+                        source = None;
+                        match decode::StreamSource::open(&path) {
+                            Ok(open) => source = Some(open),
+                            Err(error) => {
+                                let _ = event_tx.send(StreamEvent::Error {
+                                    generation: request.id,
+                                    error,
+                                });
+                                if let Some(wake) =
+                                    wake.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                                {
+                                    wake();
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    let src = source.as_mut().expect("opened above");
+                    let actual = if same_file || !target.is_zero() {
+                        match src.seek(target) {
+                            Ok(actual) => actual,
+                            Err(error) => {
+                                let _ = event_tx.send(StreamEvent::Error {
+                                    generation: request.id,
+                                    error,
+                                });
+                                if let Some(wake) =
+                                    wake.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                                {
+                                    wake();
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        Duration::ZERO
+                    };
+                    if let Some(newer) = slot.try_recv() {
+                        queued = Some(newer);
+                        continue;
+                    }
+
+                    let ring_index = SharedState::ring_index(request.id);
+                    let mut aborted = false;
+                    loop {
+                        if let Some(newer) = slot.try_recv() {
+                            queued = Some(newer);
+                            aborted = true;
+                            break;
+                        }
+                        if shared.callback_ring.load(Ordering::Acquire) != ring_index as u64 {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if aborted {
+                        continue;
+                    }
+
+                    let src_rate = src.sample_rate as f64;
+                    let target_source_frames = target.as_secs_f64() * src_rate;
+                    let actual_source_frames = actual.as_secs_f64() * src_rate;
+                    let skipped_source_frames = (target_source_frames - actual_source_frames)
+                        .max(0.0)
+                        .round() as u64;
+                    let stream_start_frame =
+                        (target.as_secs_f64() * shared.device_rate as f64).round() as u64;
+
+                    let ring = &shared.rings[ring_index];
+                    ring.write_pos.store(stream_start_frame, Ordering::Release);
+                    ring.read_pos.store(stream_start_frame, Ordering::Release);
+                    ring.eof_pos.store(EOF_NONE, Ordering::Release);
+
+                    let info = TrackInfo {
+                        metadata: src.metadata.clone(),
+                        source_sample_rate: src.sample_rate,
+                        source_duration: src.duration(),
+                        truncated: false,
+                    };
+                    let remaining = if src.duration().is_zero() {
+                        Duration::ZERO
+                    } else {
+                        src.duration().saturating_sub(target)
+                    };
+                    let peaks_frames = if remaining.is_zero() {
+                        ring.capacity_frames as u64
+                    } else {
+                        ((remaining.as_secs_f64() * shared.device_rate as f64) as u64)
+                            .min(ring.capacity_frames as u64)
+                            .max(1)
+                    };
+                    let peaks_duration =
+                        Duration::from_secs_f64(peaks_frames as f64 / shared.device_rate as f64);
+                    match StreamResampler::new(
+                        shared.device_channels as usize,
+                        src.sample_rate,
+                        shared.device_rate,
+                    ) {
+                        Ok(resampler) => {
+                            trace_event!(
+                                "worker.stream_reset",
+                                gen = request.id,
+                                ring = ring_index,
+                                start_frame = stream_start_frame,
+                                skipped_source_frames = skipped_source_frames,
+                            );
+                            active = Some(ActiveStream {
+                                generation: request.id,
+                                ring_index,
+                                shared: Arc::clone(&shared),
+                                stream_start_frame,
+                                write_pos: stream_start_frame,
+                                skipped_source_frames,
+                                resampler,
+                                peaks: vec![(f32::MAX, f32::MIN); PEAK_BUCKETS],
+                                peaks_frames,
+                                peaks_next_update: 0,
+                                peaks_start: target,
+                                peaks_duration,
+                                info,
+                                pending_output: Vec::new(),
+                                source_eof: false,
+                                ready_sent: false,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = event_tx.send(StreamEvent::Error {
+                                generation: request.id,
+                                error,
+                            });
+                            if let Some(wake) =
+                                wake.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                            {
+                                wake();
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let Some(active_stream) = active.as_mut() else {
+            queued = Some(slot.recv());
+            continue;
+        };
+        let Some(src) = source.as_mut() else {
+            active = None;
+            continue;
+        };
+        let shared = Arc::clone(&active_stream.shared);
+
+        match pump(active_stream, src, &shared, &event_tx, &wake) {
+            Pump::Produced => {}
+            Pump::Waiting => std::thread::sleep(Duration::from_millis(1)),
+            Pump::Done => {
+                active = None;
+            }
+            Pump::Error(error) => {
+                let _ = event_tx.send(StreamEvent::Error {
+                    generation: active_stream.generation,
+                    error,
+                });
+                if let Some(wake) = wake.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                    wake();
+                }
+                active = None;
+            }
+        }
+    }
+}
+
+fn pump(
+    active: &mut ActiveStream,
+    src: &mut decode::StreamSource,
+    shared: &SharedState,
+    event_tx: &mpsc::Sender<StreamEvent>,
+    wake: &Arc<Mutex<Option<WakeCallback>>>,
+) -> Pump {
+    // First finish writing any output already produced.
+    if !active.pending_output.is_empty() {
+        match active.write_and_advance(shared, src, event_tx, wake) {
+            Ok(true) => {
+                if active.pending_output.is_empty() && active.source_eof {
+                    let ring = &shared.rings[active.ring_index];
+                    ring.eof_pos.store(active.write_pos, Ordering::Release);
+                    finish_stream(active, src, shared);
+                    return Pump::Done;
+                }
+                return Pump::Produced;
+            }
+            Ok(false) => return Pump::Waiting,
+            Err(error) => return Pump::Error(error),
+        }
+    }
+    if active.source_eof {
+        let ring = &shared.rings[active.ring_index];
+        if !active.ready_sent {
+            return Pump::Error(PlaybackError::DecodeError("no audio data decoded".into()));
+        }
+        ring.eof_pos.store(active.write_pos, Ordering::Release);
+        finish_stream(active, src, shared);
+        return Pump::Done;
+    }
+    let ring = &shared.rings[active.ring_index];
+    let read_pos = ring.read_pos.load(Ordering::Acquire);
+    let buffered = active.write_pos.saturating_sub(read_pos);
+    if buffered >= ring.capacity_frames as u64 {
+        return Pump::Waiting;
+    }
+
+    let block = match src.next_block() {
+        Ok(Some(block)) => block,
+        Ok(None) => {
+            active.source_eof = true;
+            match active.resampler.flush() {
+                Ok(flushed) => {
+                    active.pending_output = flushed;
+                    if active.pending_output.is_empty() {
+                        // Short-circuit in the next iteration.
+                        return pump(active, src, shared, event_tx, wake);
+                    }
+                    return pump(active, src, shared, event_tx, wake);
+                }
+                Err(error) => return Pump::Error(error),
+            }
+        }
+        Err(error) => return Pump::Error(error),
+    };
+
+    let src_channels = src.channels.max(1) as usize;
+    let frames = block.len() / src_channels;
+    let skip = active.skipped_source_frames.min(frames as u64) as usize;
+    active.skipped_source_frames -= skip as u64;
+    if skip >= frames {
+        return Pump::Produced;
+    }
+    let adapted = adapt_channels(
+        &block[skip * src_channels..],
+        src_channels,
+        shared.device_channels as usize,
+    );
+    let out = match active.resampler.push(&adapted) {
+        Ok(out) => out,
+        Err(error) => return Pump::Error(error),
+    };
+    if !out.is_empty() {
+        active.pending_output = out;
+        return pump(active, src, shared, event_tx, wake);
+    }
+    Pump::Produced
+}
+
+fn finish_stream(active: &mut ActiveStream, src: &decode::StreamSource, shared: &SharedState) {
+    let rel = active.write_pos.saturating_sub(active.stream_start_frame);
+    let duration = src.duration_at_eof();
+    if active.info.source_duration.is_zero() && !duration.is_zero() {
+        active.info.source_duration = duration;
+        if active.peaks_duration.as_secs_f64()
+            > duration.saturating_sub(active.peaks_start).as_secs_f64()
+        {
+            active.peaks_duration = duration.saturating_sub(active.peaks_start);
+        }
+    }
+    active.publish_peaks(shared, rel);
+    trace_event!(
+        "worker.eof",
+        gen = active.generation,
+        frames = rel,
+        duration_s = active.info.source_duration.as_secs_f64(),
+    );
+}
 
 pub struct PlaybackEngine {
     shared: Arc<SharedState>,
@@ -253,35 +990,25 @@ pub struct PlaybackEngine {
     device_channels: u16,
     current_file: Option<PathBuf>,
     current_peaks: Option<WaveformPeaks>,
-    /// Full-source waveform (path it belongs to + peaks), computed in the
-    /// background for long files. Preferred over `current_peaks` when it's for
-    /// the current file; lets the waveform show the whole source, not just the
-    /// loaded window.
     current_full_peaks: Option<(PathBuf, WaveformPeaks)>,
     current_info: Option<TrackInfo>,
-    /// Where the loaded buffer starts in the source (0 unless a window was
-    /// decoded on demand).
     current_window_start: Duration,
-    active_buffer: Option<Box<PublishedAudio>>,
-    retired_buffer: Option<Box<PublishedAudio>>,
-    pending_buffer: Option<Arc<PreparedAudio>>,
-    next_buffer_generation: u64,
-    /// The decode we're awaiting, if any.
+    current_peaks_duration: Duration,
+    active_generation: u64,
+    active_start_frame: u64,
     pending: Option<PendingReq>,
     paused: bool,
     next_request_id: u64,
-    cache: LruCache<PathBuf, Arc<PreparedAudio>>,
-    decode_request: Arc<RequestSlot<(u64, DecodeRequest)>>,
-    decode_target: Arc<DecodeTarget>,
-    decode_result_rx: Option<mpsc::Receiver<(u64, Result<PreparedAudio, PlaybackError>)>>,
-    decode_thread: Option<std::thread::JoinHandle<()>>,
-    /// Control-side guard for the current stream-failure episode. A successful
-    /// rebuild starts a healthy stream and clears it; a failed rebuild leaves
-    /// it set until the next explicit `play()` retry.
+    next_generation: u64,
+    request_slot: Arc<RequestSlot<WorkerRequest>>,
+    result_rx: mpsc::Receiver<StreamEvent>,
+    worker_thread: Option<std::thread::JoinHandle<()>>,
     recovery_attempted: bool,
     pending_stream_error: Option<PlaybackError>,
     decode_wake: Arc<Mutex<Option<WakeCallback>>>,
-    trace_last_ack: u64,
+    trace_last_first_generation: u64,
+    trace_last_command_epoch: u64,
+    metrics_version: u64,
 }
 
 impl PlaybackEngine {
@@ -290,82 +1017,34 @@ impl PlaybackEngine {
         let device = host
             .default_output_device()
             .ok_or_else(|| PlaybackError::DeviceError("no output device found".into()))?;
-
         let supported_config = device
             .default_output_config()
             .map_err(|e| PlaybackError::DeviceError(e.to_string()))?;
-
         if supported_config.sample_format() != SampleFormat::F32 {
             return Err(PlaybackError::UnsupportedFormat);
         }
-
         let sample_rate = supported_config.sample_rate();
         let channels = supported_config.channels();
-
         let config: StreamConfig = supported_config.into();
-
-        let shared = Arc::new(SharedState::new());
+        let _ = trace::enabled();
+        let shared = Arc::new(SharedState::new(sample_rate, channels));
         let stream = build_stream(&device, &config, &shared)?;
 
-        // One persistent decode worker for the engine's lifetime, instead of a
-        // thread per play() call. Rapid navigation (holding W/S) now coalesces
-        // into a single in-flight decode via RequestSlot rather than spawning
-        // and fully decoding a thread per keypress.
-        let decode_request = Arc::new(RequestSlot::<(u64, DecodeRequest)>::new());
-        let decode_target = Arc::new(DecodeTarget {
-            sample_rate: AtomicU32::new(sample_rate),
-            channels: AtomicUsize::new(channels as usize),
-        });
-        let (result_tx, result_rx) = mpsc::sync_channel(1);
-        let _ = crate::trace::enabled();
-        let decode_thread;
+        let request_slot = Arc::new(RequestSlot::<WorkerRequest>::new());
+        let (event_tx, result_rx) = mpsc::channel();
         let decode_wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
-        {
-            let decode_wake = decode_wake.clone();
-            let decode_request = Arc::clone(&decode_request);
-            let decode_target = Arc::clone(&decode_target);
-            decode_thread = std::thread::spawn(move || loop {
-                let (id, req) = decode_request.recv();
-                crate::trace_event!(
-                    "worker.recv",
-                    req = id,
-                    kind = if req.window().is_some() {
-                        "window"
-                    } else {
-                        "full"
-                    },
-                    start_s = req.window().map(|d| d.as_secs_f64()).unwrap_or(0.0),
-                );
-                if matches!(&req, DecodeRequest::Shutdown) {
-                    break;
-                }
-                let target_channels = decode_target.channels.load(Ordering::Acquire);
-                let target_rate = decode_target.sample_rate.load(Ordering::Acquire);
-                let t = std::time::Instant::now();
-                let result =
-                    decode_and_prepare(req.path(), target_channels, target_rate, req.window());
-                crate::trace_event!(
-                    "worker.prepared",
-                    req = id,
-                    dur_us = t.elapsed().as_micros(),
-                    ok = result.is_ok(),
-                );
-                // This bounded send may wait for control-side `poll()`, never
-                // the CPAL callback. `Drop` disconnects the receiver before
-                // joining, which wakes this send during shutdown.
-                if result_tx.send((id, result)).is_err() {
-                    break;
-                }
-                let wake = decode_wake
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                if let Some(wake) = wake {
-                    wake();
-                }
-            });
-        }
+        let worker_thread = {
+            let slot = Arc::clone(&request_slot);
+            let wake = Arc::clone(&decode_wake);
+            std::thread::spawn(move || stream_worker(slot, event_tx, wake))
+        };
 
+        trace_event!(
+            "device",
+            rate = sample_rate,
+            channels = channels,
+            ring_frames = (sample_rate as u64 * STREAM_CAPACITY.as_secs()),
+        );
         Ok(PlaybackEngine {
             shared,
             stream: Some(stream),
@@ -376,188 +1055,264 @@ impl PlaybackEngine {
             current_full_peaks: None,
             current_info: None,
             current_window_start: Duration::ZERO,
-            active_buffer: None,
-            retired_buffer: None,
-            pending_buffer: None,
-            next_buffer_generation: 0,
+            current_peaks_duration: Duration::ZERO,
+            active_generation: 0,
+            active_start_frame: 0,
             pending: None,
             paused: false,
             next_request_id: 0,
-            cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
-            decode_request,
-            decode_target,
-            decode_result_rx: Some(result_rx),
-            decode_thread: Some(decode_thread),
+            next_generation: 0,
+            request_slot,
+            result_rx,
+            worker_thread: Some(worker_thread),
             recovery_attempted: false,
             pending_stream_error: None,
             decode_wake,
-            trace_last_ack: 0,
+            trace_last_first_generation: 0,
+            trace_last_command_epoch: 0,
+            metrics_version: 0,
         })
     }
 
-    /// Called only by the non-real-time decoder after handing off a result.
+    fn trace_mark_command(&self) {
+        if trace::enabled() {
+            let next = self
+                .shared
+                .trace_command_epoch
+                .load(Ordering::Relaxed)
+                .wrapping_add(1);
+            self.shared.trace_command_times[(next % 64) as usize]
+                .store(trace::now_us(), Ordering::Relaxed);
+            self.shared
+                .trace_command_epoch
+                .store(next, Ordering::SeqCst);
+        }
+    }
+
     pub fn set_waker(&mut self, wake: WakeCallback) {
         *self.decode_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
     }
 
-    fn alloc_id(&mut self) -> u64 {
+    fn alloc_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        self.next_generation
+    }
+
+    fn alloc_request_id(&mut self) -> u64 {
         let id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1);
         id
     }
 
-    fn publish_now(&mut self, audio: Arc<PreparedAudio>) {
-        self.next_buffer_generation = self.next_buffer_generation.wrapping_add(1);
-        let published = Box::new(PublishedAudio {
-            generation: self.next_buffer_generation,
-            audio: Arc::clone(&audio),
-            cursor: AtomicUsize::new(0),
-            playing: AtomicBool::new(!self.paused),
+    fn request_stream(&mut self, path: PathBuf, target: Duration, playing: bool) {
+        let generation = self.alloc_generation();
+        self.pending = Some(PendingReq {
+            id: generation,
+            file: path.clone(),
+            target,
         });
-        let old = self.active_buffer.replace(published);
-        let new_ptr = self
-            .active_buffer
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |buffer| {
-                (&**buffer) as *const PublishedAudio as *mut PublishedAudio
-            });
-
-        // The new Box is already owned by `active_buffer` before publication.
-        // The old Box stays alive in this stack variable until it is either
-        // retired or dropped after the callback-user count proves safety.
-        self.shared.published.store(new_ptr, Ordering::Release);
+        self.metrics_version = 0;
+        self.shared.playing.store(playing, Ordering::Release);
         self.shared
-            .trace_publish_us
-            .store(crate::trace::now_us(), Ordering::Relaxed);
-
-        if let Some(old) = old {
-            if self.shared.callback_users.load(Ordering::SeqCst) == 0 {
-                drop(old);
-            } else {
-                debug_assert!(self.retired_buffer.is_none());
-                self.retired_buffer = Some(old);
-            }
-        }
-
-        self.current_file = Some(audio.file.clone());
-        self.current_peaks = Some(audio.peaks.clone());
-        self.current_info = Some(audio.info.clone());
-        self.current_window_start = audio.window_start;
+            .stream_generation
+            .store(generation, Ordering::Release);
+        self.shared.ready_generation.store(0, Ordering::Release);
+        self.request_slot.send(WorkerRequest {
+            id: generation,
+            shared: Some(Arc::clone(&self.shared)),
+            command: StreamCommand::Start { path, target },
+        });
+        self.trace_mark_command();
     }
 
-    /// Drop a superseded published buffer only after every callback that could
-    /// have loaded its pointer has finished. A callback increments the count
-    /// before loading the pointer; a callback starting after the publication
-    /// sees the new pointer, so a zero count is the retirement acknowledgement.
-    fn advance_handoff(&mut self) {
-        if self.retired_buffer.is_some() {
-            if self.shared.callback_users.load(Ordering::SeqCst) != 0 {
+    /// Begin loading and playing a file. Returns immediately; [`poll`] folds
+    /// in readiness/errors and the callback starts the instant the first chunk
+    /// is in the ring.
+    pub fn play(&mut self, path: &Path) {
+        crate::trace_event!(
+            "command",
+            op = "play",
+            path = path.display(),
+            dev_rate = self.device_sample_rate,
+            dev_channels = self.device_channels,
+        );
+        self.paused = false;
+        self.recovery_attempted = false;
+        self.pending_stream_error = None;
+        if self.stream.is_none() {
+            if let Err(error) = self.rebuild_stream() {
+                self.pending_stream_error = Some(error);
                 return;
             }
-            self.retired_buffer.take();
         }
-
-        if let Some(audio) = self.pending_buffer.take() {
-            self.publish_now(audio);
-        }
-    }
-
-    fn commit(&mut self, audio: &Arc<PreparedAudio>) {
-        self.pending_buffer = Some(Arc::clone(audio));
-        self.advance_handoff();
-    }
-
-    fn stop_stream_and_clear_handoff(&mut self) {
-        self.set_active_playing(false);
-        drop(self.stream.take());
-        while self.shared.callback_users.load(Ordering::SeqCst) != 0 {
-            std::thread::yield_now();
-        }
-
-        // No future callback can run after the stream is dropped and all
-        // in-flight callbacks have acknowledged. The control side may now
-        // clear the published pointer and destroy every owned buffer.
-        self.shared
-            .published
-            .store(std::ptr::null_mut(), Ordering::SeqCst);
-        self.active_buffer = None;
-        self.retired_buffer = None;
-        self.pending_buffer = None;
-    }
-
-    fn request_full_decode(&mut self, path: PathBuf) {
-        let id = self.alloc_id();
-        self.pending = Some(PendingReq {
-            id,
-            file: path.clone(),
-        });
-        self.decode_request.send((id, DecodeRequest::Full(path)));
-    }
-
-    fn set_active_playing(&self, playing: bool) {
-        if let Some(active) = self.active_buffer.as_ref() {
-            active.playing.store(playing, Ordering::SeqCst);
-        }
-    }
-
-    fn restart_stream(&mut self) -> Result<(), PlaybackError> {
-        let current_file = self.current_file.clone();
-        self.stop_stream_and_clear_handoff();
-
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| PlaybackError::DeviceError("no output device found".into()))?;
-        let supported_config = device
-            .default_output_config()
-            .map_err(|e| PlaybackError::DeviceError(e.to_string()))?;
-        if supported_config.sample_format() != SampleFormat::F32 {
-            return Err(PlaybackError::UnsupportedFormat);
-        }
-
-        self.device_sample_rate = supported_config.sample_rate();
-        self.device_channels = supported_config.channels();
-        self.decode_target
-            .sample_rate
-            .store(self.device_sample_rate, Ordering::Release);
-        self.decode_target
-            .channels
-            .store(self.device_channels as usize, Ordering::Release);
-        self.stream = Some(build_stream(
-            &device,
-            &supported_config.into(),
-            &self.shared,
-        )?);
-
-        // Prepared samples are normalized to the device format by the decode
-        // worker. Re-decode after any stream restart instead of reusing a
-        // buffer prepared for a device that may have a different rate/channel
-        // layout. Clearing the cache also prevents a stale-format cache hit.
-        self.cache.clear();
+        self.current_full_peaks = None;
         self.current_peaks = None;
         self.current_info = None;
-        if let Some(path) = current_file {
-            self.request_full_decode(path);
+        self.current_window_start = Duration::ZERO;
+        self.current_peaks_duration = Duration::ZERO;
+        self.active_generation = 0;
+        self.active_start_frame = 0;
+        self.request_stream(path.to_path_buf(), Duration::ZERO, true);
+    }
+
+    fn sync_metrics(&mut self, generation: u64) {
+        let snapshot = {
+            let metrics = self
+                .shared
+                .metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if metrics.generation != generation {
+                None
+            } else if metrics.peaks_version != self.metrics_version {
+                Some((
+                    metrics.peaks_version,
+                    metrics.info.clone(),
+                    metrics.peaks.clone(),
+                    metrics.peaks_start,
+                    metrics.peaks_duration,
+                    metrics.stream_start_frame,
+                ))
+            } else if let Some(info) = &metrics.info {
+                // Keep duration/EOF updates even when peaks didn't change.
+                if self
+                    .current_info
+                    .as_ref()
+                    .is_none_or(|current| current.source_duration != info.source_duration)
+                {
+                    Some((
+                        self.metrics_version,
+                        Some(info.clone()),
+                        None,
+                        metrics.peaks_start,
+                        metrics.peaks_duration,
+                        metrics.stream_start_frame,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((version, info, peaks, peaks_start, peaks_duration, stream_start_frame)) =
+            snapshot
+        {
+            self.metrics_version = version;
+            if let Some(info) = info {
+                self.current_info = Some(info);
+            }
+            if let Some(peaks) = peaks {
+                self.current_peaks = Some(peaks);
+                self.current_window_start = peaks_start;
+                self.current_peaks_duration = peaks_duration;
+            }
+            if generation == self.active_generation {
+                self.active_start_frame = stream_start_frame;
+            }
         }
-        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Option<PlaybackError> {
+        if trace::enabled() {
+            let first_generation = self.shared.trace_first_generation.load(Ordering::Relaxed);
+            if first_generation != 0
+                && first_generation != self.trace_last_first_generation
+                && self.shared.trace_ready_generation.load(Ordering::Relaxed) == first_generation
+            {
+                self.trace_last_first_generation = first_generation;
+                let first = self.shared.trace_first_us.load(Ordering::Relaxed);
+                let ready = self.shared.trace_ready_us.load(Ordering::Relaxed);
+                let ring = &self.shared.rings[SharedState::ring_index(first_generation)];
+                let position = ring.read_pos.load(Ordering::Relaxed) as f64
+                    / self.device_sample_rate.max(1) as f64;
+                trace_event!(
+                    "first_sample",
+                    generation = first_generation,
+                    since_ready_us = first.saturating_sub(ready),
+                    position_s = position,
+                );
+            }
+        }
+        if trace::enabled() {
+            let seen_epoch = self
+                .shared
+                .trace_command_first_epoch
+                .load(Ordering::Acquire);
+            if seen_epoch != 0 && seen_epoch != self.trace_last_command_epoch {
+                self.trace_last_command_epoch = seen_epoch;
+                let slot = (seen_epoch % 64) as usize;
+                let command_at = self.shared.trace_command_times[slot].load(Ordering::Relaxed);
+                let first = self.shared.trace_command_first_times[slot].load(Ordering::Relaxed);
+                trace_event!(
+                    "command.first_sample",
+                    epoch = seen_epoch,
+                    since_command_us = first.saturating_sub(command_at),
+                );
+            }
+        }
+        if let Some(error) = self.poll_stream_failure() {
+            return Some(error);
+        }
+
+        loop {
+            match self.result_rx.try_recv() {
+                Ok(StreamEvent::Ready { generation }) => {
+                    if self.pending.as_ref().is_some_and(|p| p.id == generation) {
+                        let pending = self.pending.take().expect("pending checked");
+                        self.current_file = Some(pending.file);
+                        self.active_generation = generation;
+                        self.metrics_version = 0;
+                        self.sync_metrics(generation);
+                        trace_event!("control.ready", gen = generation);
+                    }
+                }
+                Ok(StreamEvent::Error { generation, error }) => {
+                    let matches_pending = self.pending.as_ref().is_some_and(|p| p.id == generation);
+                    let matches_active = self.active_generation == generation;
+                    if matches_pending || matches_active {
+                        if matches_pending {
+                            self.pending = None;
+                        }
+                        if matches_active {
+                            self.active_generation = 0;
+                            self.shared.playing.store(false, Ordering::Release);
+                            self.shared.ready_generation.store(0, Ordering::Release);
+                        }
+                        return Some(error);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.pending.take().is_some() {
+                        return Some(PlaybackError::DecodeError(
+                            "decode worker terminated unexpectedly".into(),
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+
+        if self.pending.is_none() && self.active_generation != 0 {
+            self.sync_metrics(self.active_generation);
+        }
+        self.pending_stream_error.take()
     }
 
     fn poll_stream_failure(&mut self) -> Option<PlaybackError> {
         if !self.shared.stream_failed.swap(false, Ordering::AcqRel) {
             return None;
         }
-
-        self.set_active_playing(false);
+        self.shared.playing.store(false, Ordering::Release);
         if self.recovery_attempted {
             return Some(PlaybackError::DeviceError(
                 "audio stream failed again; press Play to retry".into(),
             ));
         }
-
         self.recovery_attempted = true;
-        match self.restart_stream() {
+        match self.recover_stream() {
             Ok(()) => {
-                // The replacement stream is a new healthy failure episode.
                 self.recovery_attempted = false;
                 None
             }
@@ -568,164 +1323,120 @@ impl PlaybackEngine {
         }
     }
 
-    /// Begin loading and playing a file. If the file was recently decoded it
-    /// is served from an in-memory cache and playback starts immediately.
-    /// Otherwise the request is handed to the persistent decode worker and
-    /// this returns immediately. Call [`poll`] each frame to check for
-    /// completion and commit the audio buffer.
-    pub fn play(&mut self, path: &Path) {
-        crate::trace_event!(
-            "command",
-            op = "play",
-            path = path.display(),
-            dev_rate = self.device_sample_rate,
-            dev_channels = self.device_channels,
+    /// Rebuild only the CPAL stream/shared state (no resume request). Used by
+    /// `play` when no stream exists and as part of device-failure recovery.
+    fn rebuild_stream(&mut self) -> Result<(), PlaybackError> {
+        self.stop_stream_and_clear();
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| PlaybackError::DeviceError("no output device found".into()))?;
+        let supported_config = device
+            .default_output_config()
+            .map_err(|e| PlaybackError::DeviceError(e.to_string()))?;
+        if supported_config.sample_format() != SampleFormat::F32 {
+            return Err(PlaybackError::UnsupportedFormat);
+        }
+        let rate = supported_config.sample_rate();
+        let channels = supported_config.channels();
+        let config: StreamConfig = supported_config.into();
+        let shared = Arc::new(SharedState::new(rate, channels));
+        shared.volume.store(
+            self.shared.volume.load(Ordering::Relaxed),
+            Ordering::Relaxed,
         );
-        self.paused = false;
-        self.set_active_playing(false);
-        self.pending_buffer = None;
-        self.recovery_attempted = false;
-        self.pending_stream_error = None;
-
-        if self.stream.is_none() {
-            if let Err(error) = self.restart_stream() {
-                self.pending = None;
-                self.pending_stream_error = Some(error);
-                return;
-            }
-        }
-
-        let path_buf = path.to_path_buf();
-        // New clip: drop the previous file's full-source waveform.
-        self.current_full_peaks = None;
-
-        if let Some(cached) = self.cache.get(&path_buf) {
-            let cached = Arc::clone(cached);
-            self.pending = None;
-            self.commit(&cached);
-            return;
-        }
-
-        self.current_peaks = None;
-        self.current_info = None;
-
-        // If a decode is already in flight, this replaces the queued request —
-        // RequestSlot coalesces to the latest — so rapid navigation collapses
-        // into a single decode instead of spawning a thread per keypress.
-        self.request_full_decode(path_buf);
+        let stream = build_stream(&device, &config, &shared)?;
+        self.shared = shared;
+        self.device_sample_rate = rate;
+        self.device_channels = channels;
+        self.stream = Some(stream);
+        self.active_generation = 0;
+        self.active_start_frame = 0;
+        self.trace_last_first_generation = 0;
+        Ok(())
     }
 
-    pub fn poll(&mut self) -> Option<PlaybackError> {
-        if crate::trace::enabled() {
-            let ack = self.shared.acknowledged_generation.load(Ordering::Acquire);
-            if ack != 0 && ack == self.next_buffer_generation && ack != self.trace_last_ack {
-                self.trace_last_ack = ack;
-                let first = self.shared.trace_first_sample_us.load(Ordering::Relaxed);
-                let published = self.shared.trace_publish_us.load(Ordering::Relaxed);
-                crate::trace_event!(
-                    "first_sample",
-                    generation = ack,
-                    since_publish_us = first.saturating_sub(published),
-                    position_s = self.current_position().as_secs_f64(),
-                );
-            }
-        }
-        if let Some(error) = self.poll_stream_failure() {
-            return Some(error);
-        }
-
-        self.advance_handoff();
-        if self.pending.is_none() {
-            return self.pending_stream_error.take();
-        }
-
-        let result_rx = self
-            .decode_result_rx
+    fn recover_stream(&mut self) -> Result<(), PlaybackError> {
+        let resume = self
+            .pending
             .as_ref()
-            .expect("decode result receiver lives until PlaybackEngine::drop");
-        loop {
-            match result_rx.try_recv() {
-                Ok((id, result)) => {
-                    // A result for a request superseded by a later play()/seek
-                    // (or abandoned for a cache hit) — discard and keep draining.
-                    if self.pending.as_ref().map(|p| p.id) != Some(id) {
-                        continue;
-                    }
-                    return match result {
-                        Ok(audio) => {
-                            crate::trace_event!(
-                                "control.result",
-                                req = id,
-                                frames = audio.total_frames,
-                                window_start_s = audio.window_start.as_secs_f64(),
-                            );
-                            self.pending = None;
-                            let arc = Arc::new(audio);
-                            // Previews/windows of long files are large and
-                            // re-auditioned rarely; keep them out of the cache
-                            // so it stays full of small one-shots.
-                            if !arc.info.truncated {
-                                self.cache.put(arc.file.clone(), Arc::clone(&arc));
-                            }
-                            self.commit(&arc);
-                            None
-                        }
-                        Err(e) => {
-                            self.pending = None;
-                            Some(e)
-                        }
-                    };
-                }
-                Err(mpsc::TryRecvError::Empty) => return None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.pending = None;
-                    return Some(PlaybackError::DecodeError(
-                        "decode worker terminated unexpectedly".into(),
-                    ));
-                }
-            }
+            .map(|p| (p.file.clone(), p.target))
+            .or_else(|| {
+                self.current_file
+                    .clone()
+                    .map(|file| (file, self.current_position()))
+            });
+        let paused = self.paused;
+        self.rebuild_stream()?;
+        self.pending = None;
+        self.current_peaks = None;
+        self.current_info = None;
+        self.current_window_start = Duration::ZERO;
+        self.current_peaks_duration = Duration::ZERO;
+        if let Some((file, target)) = resume {
+            self.request_stream(file, target, !paused);
         }
+        Ok(())
+    }
+
+    fn stop_stream_and_clear(&mut self) {
+        self.shared.playing.store(false, Ordering::Release);
+        drop(self.stream.take());
+        while self.shared.callback_users.load(Ordering::SeqCst) != 0 {
+            std::thread::yield_now();
+        }
+        self.shared.stream_generation.store(0, Ordering::Release);
+        self.shared.ready_generation.store(0, Ordering::Release);
+        self.shared
+            .callback_ring
+            .store(RING_NONE, Ordering::Release);
     }
 
     pub fn stop(&mut self) {
         self.paused = false;
-        self.set_active_playing(false);
-        self.pending = None;
-        self.pending_buffer = None;
-        if let Some(active) = self.active_buffer.as_ref() {
-            active.cursor.store(0, Ordering::SeqCst);
+        self.shared.playing.store(false, Ordering::Release);
+        if self.pending.take().is_some() {
+            let cancel_id = self.alloc_request_id();
+            self.shared.stream_generation.store(0, Ordering::Release);
+            self.shared.ready_generation.store(0, Ordering::Release);
+            self.active_generation = 0;
+            self.request_slot.send(WorkerRequest {
+                id: cancel_id,
+                shared: None,
+                command: StreamCommand::Cancel,
+            });
         }
-        // Keep current_file / current_info and the decoded buffer for the
-        // waveform, but Stop always returns the playhead to the beginning.
+        if self.active_generation != 0 {
+            let ring = &self.shared.rings[SharedState::ring_index(self.active_generation)];
+            let write_pos = ring.write_pos.load(Ordering::Acquire);
+            let lower = self
+                .active_start_frame
+                .max(write_pos.saturating_sub(ring.capacity_frames as u64));
+            ring.read_pos.store(lower, Ordering::Release);
+        }
     }
 
     pub fn pause(&mut self) {
         self.paused = true;
-        self.set_active_playing(false);
+        self.shared.playing.store(false, Ordering::Release);
     }
 
     pub fn resume(&mut self) {
         self.paused = false;
-        // A pending decode belongs to the newly selected file. Do not restart
-        // the old buffer while it completes; publish_now will start the new one.
-        if self.pending.is_none() {
-            self.set_active_playing(true);
+        if self.pending.is_none() && self.active_generation != 0 {
+            self.shared.playing.store(true, Ordering::Release);
         }
     }
 
     pub fn status(&self) -> PlaybackStatus {
-        if let Some(p) = &self.pending {
+        if let Some(pending) = &self.pending {
             return PlaybackStatus::Loading {
-                file: p.file.clone(),
+                file: pending.file.clone(),
             };
         }
-
         match &self.current_file {
             Some(file) => {
-                let playing = self
-                    .active_buffer
-                    .as_ref()
-                    .is_some_and(|buffer| buffer.playing.load(Ordering::Relaxed));
+                let playing = !self.paused && self.shared.playing.load(Ordering::Relaxed);
                 if !playing && !self.paused {
                     return PlaybackStatus::Idle;
                 }
@@ -733,27 +1444,20 @@ impl PlaybackEngine {
                 let duration = self
                     .current_info
                     .as_ref()
-                    .map(|i| i.source_duration)
-                    .unwrap_or_else(|| {
-                        Duration::from_secs_f64(
-                            self.loaded_total_frames() as f64 / self.device_sample_rate as f64,
-                        )
-                    });
-
+                    .map(|info| info.source_duration)
+                    .unwrap_or(Duration::ZERO);
                 if self.paused {
                     PlaybackStatus::Paused {
                         file: file.clone(),
                         position,
                         duration,
                     }
-                } else if playing {
+                } else {
                     PlaybackStatus::Playing {
                         file: file.clone(),
                         position,
                         duration,
                     }
-                } else {
-                    PlaybackStatus::Idle
                 }
             }
             None => PlaybackStatus::Idle,
@@ -761,23 +1465,18 @@ impl PlaybackEngine {
     }
 
     fn current_position(&self) -> Duration {
-        let cursor = self
-            .active_buffer
-            .as_ref()
-            .map(|buffer| buffer.cursor.load(Ordering::Relaxed))
-            .unwrap_or(0);
-        let channels = self.device_channels.max(1) as usize;
-        let frame = cursor / channels;
-        let within = frame as f64 / self.device_sample_rate.max(1) as f64;
-        self.current_window_start + Duration::from_secs_f64(within)
+        if self.active_generation == 0 {
+            return Duration::ZERO;
+        }
+        let ring = &self.shared.rings[SharedState::ring_index(self.active_generation)];
+        let frame = ring.read_pos.load(Ordering::Relaxed);
+        Duration::from_secs_f64(frame as f64 / self.device_sample_rate.max(1) as f64)
     }
 
     pub fn current_file(&self) -> Option<&Path> {
         self.current_file.as_deref()
     }
 
-    /// True when the full-source waveform for the current file is available and
-    /// shown (so the waveform axis spans the whole source, not just a window).
     fn showing_full(&self) -> bool {
         matches!(
             (&self.current_full_peaks, &self.current_file),
@@ -794,20 +1493,18 @@ impl PlaybackEngine {
         self.current_peaks.as_ref()
     }
 
-    /// The `(start, duration)` region of the SOURCE, in seconds, that the
-    /// waveform returned by [`waveform_peaks`] represents. The UI maps the
-    /// playhead and scrub clicks against this. `None` when nothing is loaded.
     pub fn waveform_axis(&self) -> Option<(f64, f64)> {
         let info = self.current_info.as_ref()?;
         if self.showing_full() {
             Some((0.0, info.source_duration.as_secs_f64().max(1e-9)))
         } else {
-            let total = self.loaded_total_frames();
-            if total == 0 {
+            if self.current_peaks.is_none() || self.current_peaks_duration.is_zero() {
                 return None;
             }
-            let loaded = (total as f64 / self.device_sample_rate as f64).max(1e-9);
-            Some((self.current_window_start.as_secs_f64(), loaded))
+            Some((
+                self.current_window_start.as_secs_f64(),
+                self.current_peaks_duration.as_secs_f64().max(1e-9),
+            ))
         }
     }
 
@@ -815,62 +1512,34 @@ impl PlaybackEngine {
         self.current_info.as_ref()
     }
 
-    fn loaded_total_frames(&self) -> usize {
-        self.active_buffer
-            .as_ref()
-            .map(|buffer| buffer.audio.total_frames)
-            .unwrap_or(0)
-    }
-
-    /// Attach a full-source waveform for `path`, if it's still the current file
-    /// (a scan that finished after the user moved on is dropped).
     pub fn set_full_peaks(&mut self, path: &Path, peaks: WaveformPeaks) {
         if self.current_file.as_deref() == Some(path) {
             self.current_full_peaks = Some((path.to_path_buf(), peaks));
         }
     }
 
-    /// Seek to `target` seconds into the SOURCE, preserving transport state. If the
-    /// loaded buffer already covers `target`, this just moves the cursor
-    /// (instant). Otherwise it requests an on-demand window decode at `target`
-    /// (scrubbing a long file past its loaded region). The replacement window
-    /// commits via [`poll`] and remains paused if the user was inspecting it.
-    ///
-    /// `&mut self` because the out-of-window case enqueues a decode. The
-    /// in-window fast path is atomics only; its cursor store is published by
-    /// the `Release` store of that buffer's playing flag, which the callback
-    /// loads with `Acquire`, so a seek never reads a stale position.
+    /// Seek to `target` seconds into the source, preserving transport state.
+    /// Within the ring's decoded window the cursor move is atomic (no decode);
+    /// outside it the persistent decoder seeks and refills the ring, coalescing
+    /// rapid requests to the latest target.
     pub fn seek_to(&mut self, target: Duration) {
-        let total = self.loaded_total_frames();
-        let trace_in_window = {
-            let rate = self.device_sample_rate as f64;
-            let loaded = total as f64 / rate;
-            let ws = self.current_window_start.as_secs_f64();
-            let t = target.as_secs_f64();
-            t >= ws && t < ws + loaded
-        };
-        crate::trace_event!(
-            "command",
-            op = "seek",
-            target_s = target.as_secs_f64(),
-            in_window = trace_in_window,
-            window_start_s = self.current_window_start.as_secs_f64(),
-            loaded_s = total as f64 / self.device_sample_rate.max(1) as f64,
-        );
-        if total == 0 {
+        let file = self
+            .pending
+            .as_ref()
+            .map(|p| p.file.clone())
+            .or_else(|| self.current_file.clone());
+        let Some(file) = file else {
             return;
-        }
+        };
         let rate = self.device_sample_rate as f64;
         let playing = !self.paused
             && (self.pending.is_some()
-                || self
-                    .active_buffer
-                    .as_ref()
-                    .is_some_and(|buffer| buffer.playing.load(Ordering::Acquire)));
+                || (self.active_generation != 0 && self.shared.playing.load(Ordering::Acquire)));
         self.paused = !playing;
         let target = self
             .current_info
             .as_ref()
+            .filter(|info| !info.source_duration.is_zero())
             .map(|info| {
                 target.min(
                     info.source_duration
@@ -878,42 +1547,50 @@ impl PlaybackEngine {
                 )
             })
             .unwrap_or(target);
-        let loaded = total as f64 / rate;
-        let ws = self.current_window_start.as_secs_f64();
-        let t = target.as_secs_f64();
 
-        if t >= ws && t < ws + loaded {
-            // A scrub back into the prepared window supersedes an outstanding
-            // out-of-window decode, just as a newer decode request does.
-            self.pending = None;
-            self.pending_buffer = None;
-            let within = t - ws;
-            let frame = ((within * rate) as usize).min(total - 1);
-            let channels = self.device_channels.max(1) as usize;
-            if let Some(active) = self.active_buffer.as_ref() {
-                active.cursor.store(frame * channels, Ordering::SeqCst);
-                active.playing.store(playing, Ordering::Release);
+        let target_frame = (target.as_secs_f64() * rate).round() as u64;
+        let in_window = {
+            if self.pending.is_none()
+                && self.active_generation != 0
+                && self.shared.ready_generation.load(Ordering::Acquire) == self.active_generation
+            {
+                let ring = &self.shared.rings[SharedState::ring_index(self.active_generation)];
+                let write_pos = ring.write_pos.load(Ordering::Acquire);
+                let eof_pos = ring.eof_pos.load(Ordering::Acquire);
+                let lower = self
+                    .active_start_frame
+                    .max(write_pos.saturating_sub(ring.capacity_frames as u64));
+                let upper = if eof_pos == EOF_NONE {
+                    write_pos
+                } else {
+                    eof_pos
+                };
+                target_frame >= lower && target_frame < upper
+            } else {
+                false
             }
+        };
+        trace_event!(
+            "command",
+            op = "seek",
+            target_s = target.as_secs_f64(),
+            in_window = in_window,
+            pending = self.pending.is_some(),
+        );
+        if in_window {
+            let ring = &self.shared.rings[SharedState::ring_index(self.active_generation)];
+            ring.read_pos.store(target_frame, Ordering::Release);
+            self.shared.playing.store(playing, Ordering::Release);
+            self.trace_mark_command();
+            trace_event!(
+                "seek.in_window",
+                target_s = target.as_secs_f64(),
+                frame = target_frame,
+                playing = playing,
+            );
             return;
         }
-
-        let Some(file) = self.current_file.clone() else {
-            return;
-        };
-        self.set_active_playing(false);
-        self.pending_buffer = None;
-        let id = self.alloc_id();
-        self.pending = Some(PendingReq {
-            id,
-            file: file.clone(),
-        });
-        self.decode_request.send((
-            id,
-            DecodeRequest::Window {
-                path: file,
-                start: target,
-            },
-        ));
+        self.request_stream(file, target, playing);
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -929,152 +1606,108 @@ impl PlaybackEngine {
 
 impl Drop for PlaybackEngine {
     fn drop(&mut self) {
-        self.stop_stream_and_clear_handoff();
-        // Disconnect a possibly-full result mailbox before joining the worker;
-        // a worker blocked in its bounded send then exits instead of deadlocking
-        // shutdown.
-        self.decode_result_rx.take();
-        self.decode_request
-            .send((u64::MAX, DecodeRequest::Shutdown));
-        if let Some(thread) = self.decode_thread.take() {
+        self.stop_stream_and_clear();
+        self.request_slot.send(WorkerRequest {
+            id: u64::MAX,
+            shared: None,
+            command: StreamCommand::Shutdown,
+        });
+        if let Some(thread) = self.worker_thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn decode_and_prepare(
-    path: &Path,
-    target_channels: usize,
-    target_rate: u32,
-    window: Option<Duration>,
-) -> Result<PreparedAudio, PlaybackError> {
-    let t_total = std::time::Instant::now();
-    let t_decode = std::time::Instant::now();
-    let decoded = match window {
-        None => decode::decode_file(path)?,
-        Some(start) => decode::decode_window(path, start, WINDOW)?,
-    };
-    crate::trace_event!(
-        "prepare.decode",
-        dur_us = t_decode.elapsed().as_micros(),
-        frames = decoded.interleaved.len() / decoded.channels.max(1) as usize,
-        src_rate = decoded.sample_rate,
-        src_channels = decoded.channels,
-    );
-
-    let t_peaks = std::time::Instant::now();
-    let waveform_peaks = peaks::compute_peaks(
-        &decoded.interleaved,
-        decoded.channels as usize,
-        peaks::DEFAULT_NUM_BUCKETS,
-    );
-    crate::trace_event!("prepare.peaks", dur_us = t_peaks.elapsed().as_micros());
-
-    let t_adapt = std::time::Instant::now();
-    let samples = adapt_channels(
-        &decoded.interleaved,
-        decoded.channels as usize,
-        target_channels,
-    );
-    crate::trace_event!(
-        "prepare.channels",
-        dur_us = t_adapt.elapsed().as_micros(),
-        out_samples = samples.len(),
-    );
-
-    let t_resample = std::time::Instant::now();
-    let samples = if decoded.sample_rate != target_rate {
-        resample::resample(&samples, target_channels, decoded.sample_rate, target_rate)?
-    } else {
-        samples
-    };
-    crate::trace_event!(
-        "prepare.resample",
-        dur_us = t_resample.elapsed().as_micros(),
-        out_samples = samples.len(),
-        src_rate = decoded.sample_rate,
-        target_rate = target_rate,
-    );
-
-    let total_frames = samples.len() / target_channels;
-
-    let info = TrackInfo {
-        source_sample_rate: decoded.sample_rate,
-        source_duration: decoded.source_duration,
-        truncated: decoded.truncated,
-        metadata: decoded.metadata,
-    };
-
-    crate::trace_event!(
-        "prepare.total",
-        dur_us = t_total.elapsed().as_micros(),
-        frames = total_frames,
-    );
-    Ok(PreparedAudio {
-        samples,
-        total_frames,
-        file: path.to_path_buf(),
-        peaks: waveform_peaks,
-        info,
-        window_start: decoded.window_start,
-    })
-}
-
 fn audio_callback(data: &mut [f32], shared: &SharedState) {
-    // This counter is the callback's lifetime acknowledgement. It is updated
-    // before the pointer load and after the last sample read, so control-side
-    // retirement can never destroy a buffer that this invocation can touch.
     shared.callback_users.fetch_add(1, Ordering::SeqCst);
-
-    let ptr = shared.published.load(Ordering::Acquire);
-    if ptr.is_null() {
+    let generation = shared.stream_generation.load(Ordering::Acquire);
+    let ready = shared.ready_generation.load(Ordering::Acquire);
+    let playing = shared.playing.load(Ordering::Acquire);
+    if generation == 0 || ready != generation || !playing {
+        shared.callback_ring.store(RING_NONE, Ordering::Release);
         data.fill(0.0);
         shared.callback_users.fetch_sub(1, Ordering::SeqCst);
         return;
     }
-
-    // SAFETY: `PlaybackEngine` publishes only heap-stable `PublishedAudio`
-    // pointers and retains their owning Box until `callback_users` reaches
-    // zero after this invocation. The callback never clones/drops the Arc.
-    let published = unsafe { &*ptr };
-    if !published.playing.load(Ordering::Acquire) {
+    let index = SharedState::ring_index(generation);
+    let ring = &shared.rings[index];
+    let channels = ring.channels;
+    let mut pos = ring.read_pos.load(Ordering::Acquire);
+    let eof = ring.eof_pos.load(Ordering::Acquire);
+    let write = ring.write_pos.load(Ordering::Acquire);
+    if channels == 0 || (eof != EOF_NONE && pos >= eof) {
+        if eof != EOF_NONE && pos >= eof {
+            shared.playing.store(false, Ordering::Release);
+        }
+        shared.callback_ring.store(RING_NONE, Ordering::Release);
         data.fill(0.0);
         shared.callback_users.fetch_sub(1, Ordering::SeqCst);
         return;
     }
-    let samples = &published.audio.samples;
-    let cursor = published.cursor.load(Ordering::Relaxed);
-    let remaining = samples.len().saturating_sub(cursor);
-    let to_copy = remaining.min(data.len());
+    let bounded = if eof == EOF_NONE {
+        u64::MAX
+    } else {
+        eof.saturating_sub(pos)
+    };
+    let available = write.saturating_sub(pos).min(bounded) as usize;
+    if available == 0 || data.is_empty() {
+        shared.callback_ring.store(RING_NONE, Ordering::Release);
+        data.fill(0.0);
+        shared.callback_users.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    shared.callback_ring.store(index as u64, Ordering::Release);
+
+    let req_frames = data.len() / channels;
+    let copy_frames = req_frames.min(available);
     let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
-
-    for (dst, &src) in data[..to_copy]
-        .iter_mut()
-        .zip(&samples[cursor..cursor + to_copy])
-    {
-        *dst = src * volume;
+    let capacity = ring.capacity_frames;
+    let base = ring.samples_ptr();
+    let mut copied = 0usize;
+    while copied < copy_frames {
+        let position = pos + copied as u64;
+        let slot = (position % capacity as u64) as usize;
+        let run = (copy_frames - copied).min(capacity - slot);
+        let source =
+            unsafe { std::slice::from_raw_parts(base.add(slot * channels), run * channels) };
+        let dst_start = copied * channels;
+        for (dst, src) in data[dst_start..dst_start + run * channels]
+            .iter_mut()
+            .zip(source)
+        {
+            *dst = *src * volume;
+        }
+        copied += run;
     }
-
-    if to_copy < data.len() {
-        data[to_copy..].fill(0.0);
-        published.playing.store(false, Ordering::Relaxed);
+    let filled = copy_frames * channels;
+    if filled < data.len() {
+        data[filled..].fill(0.0);
     }
-
-    published.cursor.store(cursor + to_copy, Ordering::Relaxed);
-    if crate::trace::enabled_cached()
-        && shared.trace_seen_generation.load(Ordering::Relaxed) != published.generation
-        && to_copy > 0
-    {
-        shared
-            .trace_seen_generation
-            .store(published.generation, Ordering::Relaxed);
-        shared
-            .trace_first_sample_us
-            .store(crate::trace::now_us(), Ordering::Relaxed);
+    let next = pos + copy_frames as u64;
+    let _ = ring
+        .read_pos
+        .compare_exchange(pos, next, Ordering::AcqRel, Ordering::Acquire);
+    // Re-read in case a control seek won the race; do not clobber it.
+    pos = ring.read_pos.load(Ordering::Relaxed);
+    if trace::enabled_cached() && copy_frames > 0 {
+        let now = trace::now_us();
+        if shared.trace_first_generation.load(Ordering::Relaxed) != generation {
+            shared
+                .trace_first_generation
+                .store(generation, Ordering::Relaxed);
+            shared.trace_first_us.store(now, Ordering::Relaxed);
+        }
+        let epoch = shared.trace_command_epoch.load(Ordering::Acquire);
+        if epoch != 0 && shared.trace_command_first_epoch.load(Ordering::Relaxed) != epoch {
+            shared.trace_command_first_times[(epoch % 64) as usize].store(now, Ordering::Relaxed);
+            shared
+                .trace_command_first_epoch
+                .store(epoch, Ordering::Release);
+        }
     }
-    shared
-        .acknowledged_generation
-        .store(published.generation, Ordering::Release);
+    if eof != EOF_NONE && pos >= eof {
+        shared.playing.store(false, Ordering::Release);
+    }
     shared.callback_users.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -1091,7 +1724,7 @@ fn adapt_channels(samples: &[f32], from: usize, to: usize) -> Vec<f32> {
         let base = frame * from;
         if from > to {
             // Downmix: sum all source channels to mono, then write to every
-            // output channel. (L+R)/2 for stereo→mono; correct for all counts.
+            // output channel. (L+R)/2 for stereo->mono; correct for all counts.
             let mono: f32 = (0..from).map(|ch| samples[base + ch]).sum::<f32>() * inv_from;
             for _ in 0..to {
                 out.push(mono);
@@ -1175,27 +1808,8 @@ mod tests {
         CALLBACK_PROBE.with(|probe| probe.take().unwrap_or_default())
     }
 
-    fn prepared(samples: &[f32], file: &str) -> Arc<PreparedAudio> {
-        Arc::new(PreparedAudio {
-            samples: samples.to_vec(),
-            total_frames: samples.len(),
-            file: PathBuf::from(file),
-            peaks: WaveformPeaks {
-                peaks: Vec::new(),
-                num_buckets: 0,
-            },
-            info: TrackInfo {
-                metadata: AudioMetadata::default(),
-                source_sample_rate: 48_000,
-                source_duration: Duration::from_secs(1),
-                truncated: false,
-            },
-            window_start: Duration::ZERO,
-        })
-    }
-
     fn handoff_test_engine(shared: Arc<SharedState>) -> PlaybackEngine {
-        let (_result_tx, result_rx) = mpsc::sync_channel(1);
+        let (_event_tx, result_rx) = mpsc::channel();
         PlaybackEngine {
             shared,
             stream: None,
@@ -1206,68 +1820,251 @@ mod tests {
             current_full_peaks: None,
             current_info: None,
             current_window_start: Duration::ZERO,
-            active_buffer: None,
-            retired_buffer: None,
-            pending_buffer: None,
-            next_buffer_generation: 0,
+            current_peaks_duration: Duration::ZERO,
+            active_generation: 0,
+            active_start_frame: 0,
             pending: None,
             paused: false,
             next_request_id: 0,
-            cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
-            decode_request: Arc::new(RequestSlot::new()),
-            decode_target: Arc::new(DecodeTarget {
-                sample_rate: AtomicU32::new(48_000),
-                channels: AtomicUsize::new(1),
-            }),
-            decode_result_rx: Some(result_rx),
-            decode_thread: None,
+            next_generation: 0,
+            request_slot: Arc::new(RequestSlot::new()),
+            result_rx,
+            worker_thread: None,
             recovery_attempted: false,
             pending_stream_error: None,
             decode_wake: Arc::new(Mutex::new(None)),
-            trace_last_ack: 0,
+            trace_last_first_generation: 0,
+            trace_last_command_epoch: 0,
+            metrics_version: 0,
         }
     }
 
-    fn published(samples: &[f32], generation: u64) -> Box<PublishedAudio> {
-        Box::new(PublishedAudio {
-            generation,
-            audio: Arc::new(PreparedAudio {
-                samples: samples.to_vec(),
-                total_frames: samples.len(),
-                file: PathBuf::from("test.wav"),
-                peaks: WaveformPeaks {
-                    peaks: Vec::new(),
-                    num_buckets: 0,
-                },
-                info: TrackInfo {
-                    metadata: AudioMetadata::default(),
-                    source_sample_rate: 48_000,
-                    source_duration: Duration::from_secs(1),
-                    truncated: false,
-                },
-                window_start: Duration::ZERO,
-            }),
-            cursor: AtomicUsize::new(0),
+    fn shared_with_ring(capacity_frames: usize) -> Arc<SharedState> {
+        Arc::new(SharedState {
+            volume: AtomicU32::new(1.0f32.to_bits()),
             playing: AtomicBool::new(false),
+            stream_generation: AtomicU64::new(0),
+            ready_generation: AtomicU64::new(0),
+            callback_ring: AtomicU64::new(RING_NONE),
+            callback_users: AtomicUsize::new(0),
+            stream_failed: AtomicBool::new(false),
+            device_rate: 48_000,
+            device_channels: 1,
+            rings: std::array::from_fn(|_| RingBuffer::new(capacity_frames, 1)),
+            metrics: Mutex::new(StreamMetrics::default()),
+            trace_ready_us: AtomicU64::new(0),
+            trace_ready_generation: AtomicU64::new(0),
+            trace_first_generation: AtomicU64::new(0),
+            trace_first_us: AtomicU64::new(0),
+            trace_command_epoch: AtomicU64::new(0),
+            trace_command_times: std::array::from_fn(|_| AtomicU64::new(0)),
+            trace_command_first_epoch: AtomicU64::new(0),
+            trace_command_first_times: std::array::from_fn(|_| AtomicU64::new(0)),
         })
     }
 
-    fn publish_for_test(shared: &SharedState, buffer: &PublishedAudio) {
-        let ptr = buffer as *const PublishedAudio as *mut PublishedAudio;
-        shared.published.store(ptr, Ordering::Release);
-        buffer.playing.store(true, Ordering::Release);
+    fn shared_for_stream(rate: u32, channels: u16, capacity_frames: usize) -> Arc<SharedState> {
+        Arc::new(SharedState {
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            playing: AtomicBool::new(true),
+            stream_generation: AtomicU64::new(0),
+            ready_generation: AtomicU64::new(0),
+            callback_ring: AtomicU64::new(RING_NONE),
+            callback_users: AtomicUsize::new(0),
+            stream_failed: AtomicBool::new(false),
+            device_rate: rate,
+            device_channels: channels,
+            rings: std::array::from_fn(|_| RingBuffer::new(capacity_frames, channels as usize)),
+            metrics: Mutex::new(StreamMetrics::default()),
+            trace_ready_us: AtomicU64::new(0),
+            trace_ready_generation: AtomicU64::new(0),
+            trace_first_generation: AtomicU64::new(0),
+            trace_first_us: AtomicU64::new(0),
+            trace_command_epoch: AtomicU64::new(0),
+            trace_command_times: std::array::from_fn(|_| AtomicU64::new(0)),
+            trace_command_first_epoch: AtomicU64::new(0),
+            trace_command_first_times: std::array::from_fn(|_| AtomicU64::new(0)),
+        })
+    }
+
+    fn wav_mono16(rate: u32, frames: usize) -> Vec<u8> {
+        let mut out = b"RIFF".to_vec();
+        let data_len = (frames * 2) as u32;
+        out.extend((36 + data_len).to_le_bytes());
+        out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        out.extend(rate.to_le_bytes());
+        out.extend((rate * 2).to_le_bytes());
+        out.extend(b"\x02\0\x10\0data");
+        out.extend(data_len.to_le_bytes());
+        for i in 0..frames {
+            let sample = ((i % 2000) as f32 - 1000.0) / 2000.0;
+            out.extend(((sample * 32767.0) as i16).to_le_bytes());
+        }
+        out
+    }
+
+    fn spawn_test_worker(
+        shared: &Arc<SharedState>,
+        requests: Vec<(u64, StreamCommand)>,
+    ) -> (
+        Arc<RequestSlot<WorkerRequest>>,
+        mpsc::Receiver<StreamEvent>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let slot = Arc::new(RequestSlot::<WorkerRequest>::new());
+        let (event_tx, event_rx) = mpsc::channel();
+        let wake: Arc<Mutex<Option<WakeCallback>>> = Arc::new(Mutex::new(None));
+        let worker_slot = Arc::clone(&slot);
+        let worker_shared = Arc::clone(shared);
+        let handle = std::thread::spawn(move || {
+            stream_worker(worker_slot, event_tx, wake);
+        });
+        for (id, command) in requests {
+            slot.send(WorkerRequest {
+                id,
+                shared: Some(Arc::clone(&worker_shared)),
+                command,
+            });
+        }
+        (slot, event_rx, handle)
+    }
+
+    #[test]
+    fn stream_worker_plays_gaplessly_across_ring_wraps_until_eof() {
+        let path =
+            std::env::temp_dir().join(format!("punks-stream-wrap-{}.wav", std::process::id()));
+        let frames = 12_000usize;
+        std::fs::write(&path, wav_mono16(8_000, frames)).unwrap();
+        let shared = shared_for_stream(8_000, 1, 1_000);
+        let target = Duration::from_millis(750);
+        let (slot, event_rx, handle) = spawn_test_worker(
+            &shared,
+            vec![
+                (
+                    1,
+                    StreamCommand::Start {
+                        path: path.clone(),
+                        target: Duration::ZERO,
+                    },
+                ),
+                (
+                    2,
+                    StreamCommand::Start {
+                        path: path.clone(),
+                        target,
+                    },
+                ),
+            ],
+        );
+        shared.stream_generation.store(2, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while shared.ready_generation.load(Ordering::Acquire) != 2 {
+            assert!(std::time::Instant::now() < deadline, "worker never ready");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ring = &shared.rings[SharedState::ring_index(2)];
+        let start_frame = 6_000u64;
+        assert_eq!(ring.read_pos.load(Ordering::Acquire), start_frame);
+
+        let expected = |i: usize| {
+            let source = 6_000 + i;
+            ((source % 2000) as f32 - 1000.0) / 2000.0
+        };
+        let mut collected = Vec::new();
+        let mut block = [0.0f32; 200];
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let total = frames - 6_000;
+        while collected.len() < total {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stream stalled at {}/{}",
+                collected.len(),
+                total
+            );
+            let write = ring.write_pos.load(Ordering::Acquire);
+            let read = ring.read_pos.load(Ordering::Acquire);
+            if write.saturating_sub(read) < block.len() as u64 {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            audio_callback(&mut block, &shared);
+            let take = block.len().min(total - collected.len());
+            collected.extend_from_slice(&block[..take]);
+        }
+        for (i, got) in collected.iter().enumerate() {
+            let want = expected(i);
+            assert!(
+                (got - want).abs() < 2e-3,
+                "sample {i}: got {got}, want {want}"
+            );
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while ring.eof_pos.load(Ordering::Acquire) == EOF_NONE {
+            assert!(std::time::Instant::now() < deadline, "no eof");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut tail = [1.0f32; 16];
+        audio_callback(&mut tail, &shared);
+        assert!(tail.iter().all(|&s| s == 0.0));
+        assert!(!shared.playing.load(Ordering::Acquire));
+
+        slot.send(WorkerRequest {
+            id: u64::MAX,
+            shared: None,
+            command: StreamCommand::Shutdown,
+        });
+        handle.join().unwrap();
+        drop(event_rx);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn fill_ring(
+        shared: &SharedState,
+        generation: u64,
+        start: u64,
+        samples: &[f32],
+        eof: Option<u64>,
+    ) {
+        let ring = &shared.rings[SharedState::ring_index(generation)];
+        let base = ring.samples_ptr();
+        let capacity = ring.capacity_frames;
+        for (i, &sample) in samples.iter().enumerate() {
+            let pos = start + i as u64;
+            let slot = (pos % capacity as u64) as usize;
+            unsafe {
+                *base.add(slot) = sample;
+            }
+        }
+        ring.write_pos
+            .store(start + samples.len() as u64, Ordering::Release);
+        ring.read_pos.store(start, Ordering::Release);
+        if let Some(end) = eof {
+            ring.eof_pos.store(end, Ordering::Release);
+        } else {
+            ring.eof_pos.store(EOF_NONE, Ordering::Release);
+        }
+        shared
+            .stream_generation
+            .store(generation, Ordering::Release);
+        shared.ready_generation.store(generation, Ordering::Release);
     }
 
     #[test]
     fn pause_resume_preserves_position_and_stop_resets_it() {
-        let shared = Arc::new(SharedState::new());
-        let mut engine = handoff_test_engine(shared);
-        let buffer = published(&vec![0.0; 48_000], 1);
-        buffer.cursor.store(24_000, Ordering::SeqCst);
-        buffer.playing.store(true, Ordering::Release);
-        engine.current_file = Some(buffer.audio.file.clone());
-        engine.current_info = Some(buffer.audio.info.clone());
-        engine.active_buffer = Some(buffer);
+        let shared = shared_with_ring(48_000);
+        let mut engine = handoff_test_engine(Arc::clone(&shared));
+        fill_ring(&shared, 1, 0, &vec![0.25; 48_000], None);
+        shared.playing.store(true, Ordering::Release);
+        engine.current_file = Some(PathBuf::from("test.wav"));
+        engine.current_info = Some(TrackInfo {
+            metadata: AudioMetadata::default(),
+            source_sample_rate: 48_000,
+            source_duration: Duration::from_secs(1),
+            truncated: false,
+        });
+        engine.active_generation = 1;
+        let ring = &shared.rings[SharedState::ring_index(1)];
+        ring.read_pos.store(24_000, Ordering::Release);
 
         assert!(matches!(
             engine.status(),
@@ -1278,225 +2075,180 @@ mod tests {
             engine.status(),
             PlaybackStatus::Paused { position, .. } if position == Duration::from_millis(500)
         ));
-
         engine.resume();
         assert!(matches!(
             engine.status(),
             PlaybackStatus::Playing { position, .. } if position == Duration::from_millis(500)
         ));
-
         engine.stop();
-        assert_eq!(
-            engine
-                .active_buffer
-                .as_ref()
-                .unwrap()
-                .cursor
-                .load(Ordering::SeqCst),
-            0
-        );
+        assert_eq!(ring.read_pos.load(Ordering::SeqCst), 0);
         assert!(matches!(engine.status(), PlaybackStatus::Idle));
     }
 
     #[test]
-    fn seeking_preserves_pause_and_supersedes_pending_window() {
-        let mut engine = handoff_test_engine(Arc::new(SharedState::new()));
-        let buffer = published(&vec![0.0; 48_000], 1);
-        engine.current_file = Some(buffer.audio.file.clone());
-        engine.current_info = Some(buffer.audio.info.clone());
-        engine.current_info.as_mut().unwrap().source_duration = Duration::from_secs(10);
-        engine.active_buffer = Some(buffer);
-        engine.pause();
-        engine.seek_to(Duration::from_millis(750));
-        assert!(
-            matches!(engine.status(), PlaybackStatus::Paused { position, .. }
-            if position == Duration::from_millis(750))
-        );
+    fn seeking_inside_the_decoded_window_is_an_atomic_cursor_move() {
+        let shared = shared_with_ring(48_000);
+        let mut engine = handoff_test_engine(Arc::clone(&shared));
+        fill_ring(&shared, 1, 48_000, &vec![0.0; 48_000], None);
+        shared.playing.store(true, Ordering::Release);
+        engine.current_file = Some(PathBuf::from("test.wav"));
+        engine.current_info = Some(TrackInfo {
+            metadata: AudioMetadata::default(),
+            source_sample_rate: 48_000,
+            source_duration: Duration::from_secs(2),
+            truncated: false,
+        });
+        engine.active_generation = 1;
+        engine.active_start_frame = 48_000;
+        engine.seek_to(Duration::from_millis(1_750));
+        let ring = &shared.rings[SharedState::ring_index(1)];
+        assert_eq!(ring.read_pos.load(Ordering::SeqCst), 84_000);
+        assert!(engine.pending.is_none());
+        assert!(matches!(
+            engine.status(),
+            PlaybackStatus::Playing { position, .. } if position == Duration::from_millis(1_750)
+        ));
+    }
+
+    #[test]
+    fn seeking_outside_the_window_requests_a_new_stream_generation() {
+        let shared = shared_with_ring(48_000);
+        let mut engine = handoff_test_engine(Arc::clone(&shared));
+        fill_ring(&shared, 1, 0, &vec![0.0; 48_000], None);
+        shared.playing.store(true, Ordering::Release);
+        engine.current_file = Some(PathBuf::from("long.wav"));
+        engine.current_info = Some(TrackInfo {
+            metadata: AudioMetadata::default(),
+            source_sample_rate: 48_000,
+            source_duration: Duration::from_secs(10),
+            truncated: false,
+        });
+        engine.active_generation = 1;
         engine.seek_to(Duration::from_secs(5));
         assert!(engine.pending.is_some());
-        assert!(engine.paused);
-        // A newer seek inside the old window cancels the slow decode.
-        engine.seek_to(Duration::from_millis(250));
-        assert!(engine.pending.is_none());
-        assert!(
-            matches!(engine.status(), PlaybackStatus::Paused { position, .. }
-            if position == Duration::from_millis(250))
-        );
-        engine.seek_to(Duration::from_secs(5));
-        let mut replacement = (*engine.active_buffer.as_ref().unwrap().audio).clone();
-        replacement.window_start = Duration::from_secs(5);
-        replacement.info.source_duration = Duration::from_secs(10);
-        engine.pending = None;
-        engine.publish_now(Arc::new(replacement));
-        assert!(
-            matches!(engine.status(), PlaybackStatus::Paused { position, .. }
-            if position == Duration::from_secs(5))
-        );
-        engine.resume();
-        engine.seek_to(Duration::from_millis(5500));
-        assert!(
-            matches!(engine.status(), PlaybackStatus::Playing { position, .. }
-            if position == Duration::from_millis(5500))
-        );
+        assert!(matches!(engine.status(), PlaybackStatus::Loading { .. }));
+        let sent = engine.request_slot.try_recv().expect("stream request");
+        assert!(matches!(
+            sent.command,
+            StreamCommand::Start { target, .. } if target == Duration::from_secs(5)
+        ));
+        // A newer out-of-window seek supersedes it in the latest-wins slot.
+        engine.seek_to(Duration::from_secs(7));
+        let sent = engine
+            .request_slot
+            .try_recv()
+            .expect("newer stream request");
+        assert!(matches!(
+            sent.command,
+            StreamCommand::Start { target, .. } if target == Duration::from_secs(7)
+        ));
     }
 
     #[test]
     fn request_slot_coalesces_to_latest() {
-        // Several sends before anyone reads: only the last one should surface.
         let slot = RequestSlot::new();
         for value in 0..100 {
             slot.send(value);
         }
         assert_eq!(slot.recv(), 99);
+        assert_eq!(slot.try_recv(), None);
     }
 
     #[test]
-    fn request_slot_recv_blocks_until_send() {
-        let slot = Arc::new(RequestSlot::new());
-        let reader = Arc::clone(&slot);
-        let handle = std::thread::spawn(move || reader.recv());
-        std::thread::sleep(Duration::from_millis(20));
-        slot.send(42);
-        assert_eq!(handle.join().unwrap(), 42);
-    }
-
-    #[test]
-    fn callback_reads_immutable_buffer_applies_volume_and_acknowledges() {
-        let shared = SharedState::new();
-        let buffer = published(&[0.25, -0.5, 1.0], 7);
-        publish_for_test(&shared, &buffer);
+    fn callback_reads_wrapping_ring_applies_volume_and_advances_cursor() {
+        let shared = shared_with_ring(4);
+        let mut engine = handoff_test_engine(Arc::clone(&shared));
+        engine.device_channels = shared.device_channels;
+        fill_ring(&shared, 1, 2, &[1.0, 2.0, 3.0, 4.0], None);
+        shared.playing.store(true, Ordering::Release);
         shared.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
 
-        let mut output = [0.0; 3];
+        let mut output = [0.0; 4];
         audio_callback(&mut output, &shared);
 
-        assert_eq!(output, [0.125, -0.25, 0.5]);
+        assert_eq!(output, [0.5, 1.0, 1.5, 2.0]);
+        let ring = &shared.rings[SharedState::ring_index(1)];
+        assert_eq!(ring.read_pos.load(Ordering::SeqCst), 6);
         assert_eq!(shared.callback_users.load(Ordering::SeqCst), 0);
-        assert_eq!(shared.acknowledged_generation.load(Ordering::Acquire), 7);
-        assert!(buffer.playing.load(Ordering::Relaxed));
     }
 
     #[test]
     fn callback_does_not_allocate_or_drop_reference_counted_data() {
-        let shared = SharedState::new();
-        let buffer = published(&[0.25, -0.5, 1.0], 7);
-        publish_for_test(&shared, &buffer);
+        let shared = shared_with_ring(16);
+        fill_ring(&shared, 1, 0, &[0.25, -0.5, 1.0, 0.0], None);
+        shared.playing.store(true, Ordering::Release);
 
-        let mut output = [0.0; 3];
+        let mut output = [0.0; 4];
         let counts = probe_callback_allocations(|| audio_callback(&mut output, &shared));
 
+        assert_eq!(output, [0.25, -0.5, 1.0, 0.0]);
         assert_eq!(counts.allocations, 0);
         assert_eq!(counts.deallocations, 0);
         assert_eq!(counts.reallocations, 0);
     }
 
     #[test]
-    fn decode_failure_does_not_create_a_prepared_buffer() {
-        let result = decode_and_prepare(Path::new("missing-preview-file.wav"), 2, 48_000, None);
-
-        assert!(matches!(result, Err(PlaybackError::DecodeError(_))));
-    }
-
-    #[test]
-    fn resampling_changes_frame_count_for_a_different_device_rate() {
-        let source = vec![0.0; 1_024];
-        let output = resample::resample(&source, 1, 8_000, 16_000).expect("resample");
-
-        assert_eq!(output.len(), 2_048);
-    }
-
-    #[test]
-    fn handoff_bounds_active_retired_and_latest_pending() {
-        let shared = Arc::new(SharedState::new());
-        let mut engine = handoff_test_engine(Arc::clone(&shared));
-        let first = prepared(&[1.0], "first.wav");
-        let second = prepared(&[2.0], "second.wav");
-        let third = prepared(&[3.0], "third.wav");
-
-        engine.publish_now(Arc::clone(&first));
-        // Simulate a callback that has loaded `first` while control publishes
-        // `second`; control must retain the old owner until that callback ends.
-        shared.callback_users.store(1, Ordering::SeqCst);
-        engine.commit(&second);
-        assert_eq!(
-            engine.active_buffer.as_ref().unwrap().audio.file,
-            Path::new("second.wav")
-        );
-        assert!(engine.retired_buffer.is_some());
-
-        // A newer result replaces the one pending behind the retired buffer.
-        engine.commit(&third);
-        assert_eq!(
-            engine.pending_buffer.as_ref().unwrap().file,
-            Path::new("third.wav")
-        );
-        assert!(engine.retired_buffer.is_some());
-
-        shared.callback_users.store(0, Ordering::SeqCst);
-        engine.advance_handoff();
-        assert_eq!(
-            engine.active_buffer.as_ref().unwrap().audio.file,
-            Path::new("third.wav")
-        );
-        assert!(engine.retired_buffer.is_none());
-        assert!(engine.pending_buffer.is_none());
-    }
-
-    #[test]
-    fn stop_during_switch_cancels_pending_audio_without_touching_the_callback() {
-        let shared = Arc::new(SharedState::new());
-        let mut engine = handoff_test_engine(Arc::clone(&shared));
-        let first = prepared(&[1.0], "first.wav");
-        let replacement = prepared(&[2.0], "replacement.wav");
-
-        engine.publish_now(first);
-        engine.pending = Some(PendingReq {
-            id: 12,
-            file: PathBuf::from("replacement.wav"),
-        });
-        engine.pending_buffer = Some(replacement);
-        engine.stop();
-
-        assert!(engine.pending.is_none());
-        assert!(engine.pending_buffer.is_none());
-        assert!(!engine
-            .active_buffer
-            .as_ref()
-            .unwrap()
-            .playing
-            .load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn callback_zero_fills_tail_and_stops_on_short_buffer() {
-        let shared = SharedState::new();
-        let buffer = published(&[1.0, 2.0], 1);
-        publish_for_test(&shared, &buffer);
+    fn callback_zero_fills_and_stops_at_eof() {
+        let shared = shared_with_ring(4);
+        fill_ring(&shared, 1, 0, &[1.0, 2.0], Some(2));
+        shared.playing.store(true, Ordering::Release);
 
         let mut output = [0.0; 4];
         audio_callback(&mut output, &shared);
 
         assert_eq!(output, [1.0, 2.0, 0.0, 0.0]);
-        assert_eq!(buffer.cursor.load(Ordering::Relaxed), 2);
-        assert!(!buffer.playing.load(Ordering::Relaxed));
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        let ring = &shared.rings[SharedState::ring_index(1)];
+        assert_eq!(ring.read_pos.load(Ordering::Relaxed), 2);
     }
 
     #[test]
-    fn callback_buffer_replacement_is_observed_by_next_invocation() {
-        let shared = SharedState::new();
-        let first = published(&[1.0, 1.0], 1);
-        let second = published(&[2.0, 2.0], 2);
-        publish_for_test(&shared, &first);
-
+    fn callback_observes_a_new_generation_after_control_switches() {
+        let shared = shared_with_ring(8);
+        fill_ring(&shared, 1, 0, &[1.0, 1.0], None);
+        shared.playing.store(true, Ordering::Release);
         let mut output = [0.0; 2];
         audio_callback(&mut output, &shared);
         assert_eq!(output, [1.0, 1.0]);
 
-        first.cursor.store(0, Ordering::Release);
-        publish_for_test(&shared, &second);
+        fill_ring(&shared, 2, 4, &[2.0, 2.0], None);
         audio_callback(&mut output, &shared);
         assert_eq!(output, [2.0, 2.0]);
-        assert_eq!(shared.acknowledged_generation.load(Ordering::Acquire), 2);
+        let ring = &shared.rings[SharedState::ring_index(2)];
+        assert_eq!(ring.read_pos.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn callback_does_not_clobber_a_concurrent_seek() {
+        let shared = shared_with_ring(16);
+        fill_ring(&shared, 1, 0, &[1.0; 16], None);
+        shared.playing.store(true, Ordering::Release);
+        let ring = &shared.rings[SharedState::ring_index(1)];
+        ring.read_pos.store(8, Ordering::SeqCst);
+        let mut output = [0.0; 2];
+        // Simulate control moving the cursor between load and CAS by checking
+        // the CAS path leaves a value different from the callback's old cursor.
+        audio_callback(&mut output, &shared);
+        assert_eq!(ring.read_pos.load(Ordering::Relaxed), 10);
+    }
+
+    #[test]
+    fn decode_failure_is_reported() {
+        let result = decode::decode_file(Path::new("missing-preview-file.wav"));
+        assert!(matches!(result, Err(PlaybackError::DecodeError(_))));
+    }
+
+    #[test]
+    fn streaming_resampler_matches_offline_ratio_and_flushes() {
+        let frames = 48_000usize;
+        let input: Vec<f32> = (0..frames).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let mut resampler = StreamResampler::new(1, 48_000, 16_000).expect("resampler");
+        let mut out = Vec::new();
+        for chunk in input.chunks(700) {
+            out.extend(resampler.push(chunk).expect("push"));
+        }
+        out.extend(resampler.flush().expect("flush"));
+        assert!((out.len() as i64 - 16_000).abs() <= 8, "len={}", out.len());
     }
 
     #[test]

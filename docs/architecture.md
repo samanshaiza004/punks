@@ -32,12 +32,19 @@ focus, and keyboard traversal, while Punks requests missing ranges and maps row
 activation back to a revision-checked `enter_folder` command. The UI never asks
 the component to enumerate directories or own folder mutations.
 
-`punks-audio` retains the existing decoders, resampling, preview cache,
-playback engine, metadata readers, and analysis routines. `punks-library`
-retains the SQLite library and filesystem reconciliation behavior. Filesystem
-scans, decoding, hashing, analysis, and database work stay on Rust worker
-threads. The audio callback uses prepared playback data and does not call
-Caliber, the UI, or the database.
+`punks-audio` retains the existing decoders, resampling, playback engine,
+metadata readers, and analysis routines. Playback keeps one persistent
+container reader/codec/resampler per open file and streams the whole source
+through a bounded ring (120 s look-ahead per device channel, fixed memory
+independent of recording length). Seeking inside the buffered audio is an
+atomic cursor move; seeking outside it asks the persistent decoder to seek and
+refill, with latest-request-wins coalescing. The `decode_file` preview window
+policy still applies to offline analysis, waveform/thumbnail work, and
+audition when no output device exists; it no longer truncates playback.
+`punks-library` retains the SQLite library and filesystem reconciliation
+behavior. Filesystem scans, decoding, hashing, analysis, and database work
+stay on Rust worker threads. The audio callback reads decoded ring frames and
+does not call Caliber, the UI, or the database.
 
 The Caliber application protocol is documented in
 [`caliber-protocol.md`](caliber-protocol.md). SQLite compatibility and the

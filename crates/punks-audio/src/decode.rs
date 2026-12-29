@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use symphonia::core::audio::SampleBuffer;
@@ -38,9 +38,11 @@ pub struct DecodedAudio {
 
 const WAVE_FORMAT_OGG_VORBIS: u16 = 0x674f;
 
-/// Files longer than this are decoded as a bounded preview instead of loaded
-/// whole. `PREVIEW_WINDOW` is how much of the start we decode. Tune for the
-/// memory/usefulness trade-off (a 120 s stereo/48k window is ~92 MB).
+/// Files longer than this are decoded as a bounded preview by [`decode_file`]
+/// (used for analysis, similarity, waveforms, and audition without an output
+/// device) instead of loaded whole. `PREVIEW_WINDOW` is how much of the start
+/// is decoded. Playback itself streams through [`StreamSource`] and plays the
+/// whole source without this truncation while keeping memory bounded.
 const PREVIEW_THRESHOLD: Duration = Duration::from_secs(120);
 const PREVIEW_WINDOW: Duration = Duration::from_secs(120);
 
@@ -746,6 +748,7 @@ fn extract_ogg_in_wav(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Parsed pieces of an RF64 container needed to synthesize a plain RIFF stream.
+#[derive(Clone)]
 struct Rf64Info {
     sample_rate: u32,
     block_align: u64,
@@ -1080,8 +1083,9 @@ fn decode_from_stream(
     })
 }
 
-/// Decode a bounded `window` of the source starting near `start`. Used for
-/// on-demand scrubbing into a long file past its loaded preview. The returned
+/// Decode a bounded `window` of the source starting near `start`. Used by
+/// offline analysis/similarity and by the no-device audition path; live
+/// playback seeks the persistent [`StreamSource`] instead. The returned
 /// `window_start` is where the decode actually landed (seeks snap to a
 /// packet/block boundary).
 pub fn decode_window(
@@ -1358,6 +1362,345 @@ pub fn compute_source_peaks_cancellable(
     Ok(WaveformPeaks { peaks, num_buckets })
 }
 
+/// A seekable view of a byte range inside a file, without loading the range
+/// into memory. Used for Ogg Vorbis carried inside a WAV `data` chunk.
+struct WindowedFile {
+    file: File,
+    base: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl WindowedFile {
+    fn new(mut file: File, base: u64, len: u64) -> Result<Self, PlaybackError> {
+        file.seek(SeekFrom::Start(base))
+            .map_err(|e| PlaybackError::DecodeError(format!("windowed source seek: {e}")))?;
+        Ok(Self {
+            file,
+            base,
+            len,
+            pos: 0,
+        })
+    }
+}
+
+impl Read for WindowedFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = (self.len - self.pos).min(buf.len() as u64) as usize;
+        self.file.seek(SeekFrom::Start(self.base + self.pos))?;
+        let n = self.file.read(&mut buf[..want])?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for WindowedFile {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        let next = match from {
+            SeekFrom::Start(p) => p as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+            SeekFrom::End(d) => self.len as i128 + d as i128,
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
+        }
+        self.pos = (next as u64).min(self.len);
+        Ok(self.pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for WindowedFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+/// Find the `(data offset, data length)` of a plain RIFF/WAVE prefix.
+fn wav_data_range(prefix: &[u8]) -> Option<(u64, u64)> {
+    if !is_wave_prefix(prefix) {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= prefix.len() {
+        let id = &prefix[pos..pos + 4];
+        let size = u32::from_le_bytes(prefix[pos + 4..pos + 8].try_into().unwrap()) as u64;
+        let body = (pos + 8) as u64;
+        if id == b"data" {
+            return Some((body, size));
+        }
+        if size == 0xFFFF_FFFF {
+            break;
+        }
+        let next = body + size + (size & 1);
+        if next <= pos as u64 || next > prefix.len() as u64 {
+            break;
+        }
+        pos = next as usize;
+    }
+    None
+}
+
+#[derive(Clone)]
+enum SourceKind {
+    Normal,
+    Rf64(Rf64Info),
+    OggInWav,
+}
+
+/// A persistent decoder for one source file.
+///
+/// Unlike [`decode_file`]/[`decode_window`], this keeps the container reader,
+/// codec decoder and position alive across calls so playback can stream
+/// sequentially, seek in place, and keep memory bounded independently of file
+/// duration. For RF64 (whose synthesized stream is forward-only) a seek
+/// rebuilds the reader at the target frame; every other supported container
+/// seeks inside the existing reader and resets the existing decoder.
+pub(crate) struct StreamSource {
+    path: PathBuf,
+    kind: SourceKind,
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    codec_params: CodecParameters,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u16,
+    /// Frames in the whole source, when the header knows it (0 otherwise).
+    pub(crate) source_frames: u64,
+    pub(crate) metadata: AudioMetadata,
+    /// Source time where the current decode position starts.
+    pub(crate) actual_start: Duration,
+    /// Frames decoded from `actual_start` since the last seek/open.
+    decoded_frames: u64,
+}
+
+impl StreamSource {
+    pub(crate) fn open(path: &Path) -> Result<Self, PlaybackError> {
+        let t = Instant::now();
+        let prefix = read_header_prefix(path, HEADER_PREFIX_MAX)?;
+        let metadata = parse_riff_metadata(&prefix);
+
+        let (kind, mss, hint, rf64_frames) =
+            if prefix.len() >= 12 && &prefix[0..4] == b"RF64" && &prefix[8..12] == b"WAVE" {
+                let rf64 = parse_rf64(&prefix)?;
+                let frames = rf64.source_frames;
+                let mss = build_rf64_stream(path, &rf64, 0, None)?;
+                let mut hint = Hint::new();
+                hint.with_extension("wav");
+                (SourceKind::Rf64(rf64), mss, hint, Some(frames))
+            } else if riff_fmt_tag(&prefix) == Some(WAVE_FORMAT_OGG_VORBIS) {
+                let (offset, len) = wav_data_range(&prefix).ok_or_else(|| {
+                    PlaybackError::DecodeError("ogg-in-wav: missing data chunk".into())
+                })?;
+                let file = File::open(path)
+                    .map_err(|e| PlaybackError::DecodeError(format!("{path:?}: {e}")))?;
+                let source = WindowedFile::new(file, offset, len)?;
+                let mut hint = Hint::new();
+                hint.with_extension("ogg");
+                let mss = MediaSourceStream::new(Box::new(source), Default::default());
+                (SourceKind::OggInWav, mss, hint, None)
+            } else {
+                let file = File::open(path)
+                    .map_err(|e| PlaybackError::DecodeError(format!("{path:?}: {e}")))?;
+                let mss = MediaSourceStream::new(Box::new(file), Default::default());
+                let mut hint = Hint::new();
+                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                    hint.with_extension(ext);
+                }
+                (SourceKind::Normal, mss, hint, None)
+            };
+
+        let probed = probe_format(mss, &hint)?;
+        let decoder = symphonia::default::get_codecs()
+            .make(&probed.codec_params, &DecoderOptions::default())
+            .map_err(|e| PlaybackError::DecodeError(format!("codec init failed: {e}")))?;
+        let source_frames = rf64_frames.or(probed.n_frames).unwrap_or(0);
+        crate::trace_event!(
+            "stream.open",
+            dur_us = t.elapsed().as_micros(),
+            sample_rate = probed.sample_rate,
+            channels = probed.channels,
+            source_frames = source_frames,
+        );
+        Ok(Self {
+            path: path.to_path_buf(),
+            kind,
+            format: probed.format,
+            decoder,
+            track_id: probed.track_id,
+            codec_params: probed.codec_params,
+            sample_rate: probed.sample_rate,
+            channels: probed.channels,
+            source_frames,
+            metadata,
+            actual_start: Duration::ZERO,
+            decoded_frames: 0,
+        })
+    }
+
+    pub(crate) fn duration(&self) -> Duration {
+        if self.sample_rate == 0 || self.source_frames == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_secs_f64(self.source_frames as f64 / self.sample_rate as f64)
+    }
+
+    /// Duration known after reaching EOF, including sources whose headers did
+    /// not carry a frame count.
+    pub(crate) fn duration_at_eof(&self) -> Duration {
+        let known = self.duration();
+        if !known.is_zero() {
+            return known;
+        }
+        if self.sample_rate == 0 {
+            return Duration::ZERO;
+        }
+        self.actual_start
+            + Duration::from_secs_f64(self.decoded_frames as f64 / self.sample_rate as f64)
+    }
+
+    /// Position the source at `target`, reusing the open reader and decoder
+    /// where the container allows seeking. Returns where the decode actually
+    /// starts (at or before `target` in container-accurate time).
+    pub(crate) fn seek(&mut self, target: Duration) -> Result<Duration, PlaybackError> {
+        let t = Instant::now();
+        let rate = self.sample_rate as f64;
+        let target = target.max(Duration::ZERO);
+        if let SourceKind::Rf64(rf64) = self.kind.clone() {
+            let start_frame =
+                ((target.as_secs_f64() * rate) as u64).min(rf64.source_frames.saturating_sub(1));
+            let mss = build_rf64_stream(&self.path, &rf64, start_frame, None)?;
+            let mut hint = Hint::new();
+            hint.with_extension("wav");
+            let probed = probe_format(mss, &hint)?;
+            let decoder = symphonia::default::get_codecs()
+                .make(&probed.codec_params, &DecoderOptions::default())
+                .map_err(|e| PlaybackError::DecodeError(format!("codec init failed: {e}")))?;
+            self.format = probed.format;
+            self.decoder = decoder;
+            self.track_id = probed.track_id;
+            self.codec_params = probed.codec_params;
+            self.actual_start = Duration::from_secs_f64(start_frame as f64 / rate);
+            self.decoded_frames = 0;
+            crate::trace_event!(
+                "stream.seek",
+                dur_us = t.elapsed().as_micros(),
+                actual_s = self.actual_start.as_secs_f64(),
+                target_s = target.as_secs_f64(),
+                rebuilt = true,
+            );
+            return Ok(self.actual_start);
+        }
+
+        let seeked = self
+            .format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: target.into(),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|e| PlaybackError::DecodeError(format!("seek failed: {e}")))?;
+        self.decoder.reset();
+        let actual_s = seeked.actual_ts as f64 / rate.max(1.0);
+        self.actual_start = Duration::from_secs_f64(actual_s);
+        self.decoded_frames = 0;
+        crate::trace_event!(
+            "stream.seek",
+            dur_us = t.elapsed().as_micros(),
+            actual_s = actual_s,
+            target_s = target.as_secs_f64(),
+            rebuilt = false,
+        );
+        Ok(self.actual_start)
+    }
+
+    /// Decode the next packet that contains audio, returning interleaved f32
+    /// samples at the source rate/channel layout.
+    pub(crate) fn next_block(&mut self) -> Result<Option<Vec<f32>>, PlaybackError> {
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                Err(symphonia::core::errors::Error::IoError(ref e))
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    return Ok(None);
+                }
+                Err(symphonia::core::errors::Error::ResetRequired) => return Ok(None),
+                Err(e) => return Err(PlaybackError::DecodeError(format!("packet read: {e}"))),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(decoded) => decoded,
+                Err(symphonia::core::errors::Error::DecodeError(e)) => {
+                    log::warn!("decode error (skipping packet): {e}");
+                    continue;
+                }
+                Err(e) => return Err(PlaybackError::DecodeError(format!("decode: {e}"))),
+            };
+            let spec = *decoded.spec();
+            let num_frames = decoded.frames();
+            if num_frames == 0 {
+                continue;
+            }
+            let mut sample_buf = SampleBuffer::<f32>::new(num_frames as u64, spec);
+            sample_buf.copy_interleaved_ref(decoded);
+            self.decoded_frames += num_frames as u64;
+            let channels = spec.channels.count().max(1);
+            let samples = sample_buf.samples().to_vec();
+            if channels != self.channels as usize {
+                // Keep the source layout fixed for the caller; adapt if a
+                // stream's declared layout changes mid-file.
+                return Ok(Some(adapt_source_channels(
+                    &samples,
+                    channels,
+                    self.channels.max(1) as usize,
+                )));
+            }
+            return Ok(Some(samples));
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn adapt_source_channels(samples: &[f32], from: usize, to: usize) -> Vec<f32> {
+    if from == to || from == 0 || to == 0 {
+        return samples.to_vec();
+    }
+    let frames = samples.len() / from;
+    let mut out = Vec::with_capacity(frames * to);
+    let inv = 1.0 / from as f32;
+    for frame in 0..frames {
+        let base = frame * from;
+        if from > to {
+            let mono: f32 = (0..from).map(|ch| samples[base + ch]).sum::<f32>() * inv;
+            for _ in 0..to {
+                out.push(mono);
+            }
+        } else {
+            for ch in 0..to {
+                out.push(samples[base + ch.min(from - 1)]);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1485,6 +1828,33 @@ mod tests {
             parse_riff_metadata(&pcm_wav(48_000, 4)),
             AudioMetadata::default()
         );
+    }
+
+    #[test]
+    fn streaming_source_decodes_seeks_and_reuses_the_decoder() {
+        for extension in ["wav", "flac", "mp3", "ogg"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(format!("tone.{extension}"));
+            let mut source = StreamSource::open(&path).unwrap_or_else(|e| {
+                panic!("open {extension}: {e}");
+            });
+            let total = source.source_frames;
+            assert!(total > 0, "{extension}: probes frame count");
+            let mut frames = 0u64;
+            while let Some(block) = source.next_block().expect("decode block") {
+                frames += (block.len() / source.channels.max(1) as usize) as u64;
+            }
+            assert!(
+                frames >= source.sample_rate as u64 / 4,
+                "{extension}: decoded {frames} frames"
+            );
+            let half = source.duration() / 2;
+            let actual = source.seek(half).expect("seek");
+            assert!(actual <= half, "{extension}: seek landed after target");
+            let block = source.next_block().expect("decode after seek");
+            assert!(block.is_some_and(|b| !b.is_empty()), "{extension}");
+        }
     }
 
     #[test]

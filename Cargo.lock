@@ -845,7 +845,6 @@ dependencies = [
  "cpal",
  "lofty",
  "log",
- "lru",
  "rubato",
  "symphonia",
 ]
