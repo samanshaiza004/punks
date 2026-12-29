@@ -156,6 +156,16 @@ State :: struct {
 	waveform: Resource,
 	similar: Similar,
 	indexing: Indexing,
+	filter: Filter,
+}
+
+// Filter narrows the folder, the favorites or a search by name.
+Filter :: struct {
+	kinds: []string, // none keeps every kind
+	min_seconds, max_seconds: f64, // no upper limit when that is 0
+	available: []string,
+	// How far lengths have been read; both 0 when there are none to read.
+	done, total: int,
 }
 
 // Similar is the active tab's search by sound. status is empty when there is none.
@@ -217,4 +227,7 @@ Command :: struct {
 	tab_target_id: u64,
 	after: bool,
 	part: string `json:"part,omitempty"`,
+	kinds: []string `json:"kinds,omitempty"`,
+	min_seconds: f64 `json:"min_seconds,omitempty"`,
+	max_seconds: f64 `json:"max_seconds,omitempty"`,
 }

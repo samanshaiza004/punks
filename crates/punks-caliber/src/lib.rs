@@ -1,7 +1,7 @@
 use caliber_ffi::*;
 use punks_core::{
-    FileEntry, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus, Thumbnail,
-    SUPPORTED_EXTENSIONS,
+    FileEntry, ListFilter, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, SimilarStatus,
+    Thumbnail, SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -298,6 +298,12 @@ struct Command {
     after: bool,
     #[serde(default)]
     part: MatchPart,
+    #[serde(default)]
+    kinds: Vec<String>,
+    #[serde(default)]
+    min_seconds: f64,
+    #[serde(default)]
+    max_seconds: f64,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Resource {
@@ -453,6 +459,22 @@ pub struct State {
     pub waveform: Resource,
     pub similar: Similar,
     pub indexing: Indexing,
+    pub filter: Filter,
+}
+
+/// What narrows the active tab's folder, favorites or search by name.
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Filter {
+    /// Extensions kept. Empty keeps every kind.
+    pub kinds: Vec<String>,
+    /// The lengths kept: from the first, and below the second unless that is 0.
+    pub min_seconds: f64,
+    pub max_seconds: f64,
+    /// The kinds there are to choose from here, and any that are chosen.
+    pub available: Vec<String>,
+    /// How far lengths have been read; both 0 when there are none to read.
+    pub done: usize,
+    pub total: usize,
 }
 
 /// The active tab's search by sound.
@@ -572,6 +594,31 @@ fn entry(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
         ..Entry::default()
     }
 }
+fn kinds_listed(b: &SampleBrowser) -> Vec<String> {
+    let files = || b.listing().iter().filter(|e| !e.is_directory);
+    SUPPORTED_EXTENSIONS
+        .iter()
+        .filter(|kind| files().any(|e| e.extension == **kind))
+        .map(|kind| kind.to_string())
+        .collect()
+}
+fn filter_state(b: &SampleBrowser, listed: &[String]) -> Filter {
+    let filter = b.filter();
+    let (min, max) = filter.seconds.unwrap_or_default();
+    let (done, total) = b.filter_progress().unwrap_or_default();
+    Filter {
+        min_seconds: min,
+        max_seconds: if max.is_finite() { max } else { 0.0 },
+        available: SUPPORTED_EXTENSIONS
+            .iter()
+            .map(|kind| kind.to_string())
+            .filter(|kind| listed.contains(kind) || filter.kinds.contains(kind))
+            .collect(),
+        kinds: filter.kinds.clone(),
+        done,
+        total,
+    }
+}
 fn map_shape(s: &punks_core::Shape) -> MapShape {
     MapShape {
         attack_ms: s.attack_ms,
@@ -652,6 +699,8 @@ struct Publication {
     map_resource: Resource,
     map_key: Option<(u64, (u64, bool, u32))>,
     favorites_revision: u64,
+    /// The kinds of file in the listing, and the epoch they were gathered in.
+    kinds: (u64, Vec<String>),
     thumbnail_version: u64,
     thumbnails_sent: Option<Instant>,
 }
@@ -685,7 +734,7 @@ impl Publication {
             b.is_in_search_mode(),
             b.similar().map(|s| s.revision()),
             b.favorites_listed(),
-            b.rows().len()
+            b.filter_revision().unwrap_or(b.rows().len() as u64)
         )
     }
     fn refresh(&mut self, b: &SampleBrowser) {
@@ -707,10 +756,14 @@ impl Publication {
     }
     fn publish(&mut self, t: Transport, b: &SampleBrowser) -> Result<(), CaliberStatus> {
         self.refresh(b);
+        if self.kinds.0 != self.epoch {
+            self.kinds = (self.epoch, kinds_listed(b));
+        }
         let data = b.rows();
         self.offset = self.offset.min(data.len().saturating_sub(1));
         self.tab_offsets.insert(self.active_tab(b), self.offset);
-        let window_key = format!("{}:{}", self.epoch, self.offset);
+        // Rows can be added at the end of a listing without making it another.
+        let window_key = format!("{}:{}:{}", self.epoch, self.offset, data.len());
         // The resource is replaced only when the listing or requested window changes.
         let new_window = self.resource.id == 0 || self.old_window_key() != window_key;
         if new_window {
@@ -1012,6 +1065,7 @@ impl Publication {
             waveform: fresh_waveform.unwrap_or(self.waveform_resource),
             similar: similar.unwrap_or_default(),
             indexing,
+            filter: filter_state(b, &self.kinds.1),
         };
         let bytes = serde_json::to_vec(&state).map_err(|_| CaliberStatus::Internal)?;
         if bytes != self.last {
@@ -1157,9 +1211,11 @@ impl Publication {
                 let is_dir = item.is_directory;
                 // In its own folder a row extends the breadcrumbs; one found by a
                 // search starts them again.
-                let below = b.entries().get(c.index).is_some_and(|e| e.path == path);
-                if c.op == "enter" && is_dir && below {
-                    b.navigate_into(c.index).map_err(|e| e.to_string())?;
+                let below = b
+                    .listing_index(c.index)
+                    .filter(|&i| b.entries().get(i).is_some_and(|e| e.path == path));
+                if let (true, Some(index)) = (c.op == "enter" && is_dir, below) {
+                    b.navigate_into(index).map_err(|e| e.to_string())?;
                 } else if c.op == "enter" && is_dir {
                     b.open_directory(&path).map_err(|e| e.to_string())?;
                 } else {
@@ -1215,6 +1271,24 @@ impl Publication {
                 } else {
                     b.search(&c.query);
                 }
+            }
+            "filter" => {
+                let (min, max) = (c.min_seconds, c.max_seconds);
+                if !min.is_finite() || !max.is_finite() || min < 0.0 || max < 0.0 {
+                    return Err("Lengths must be finite and not negative".into());
+                }
+                if max > 0.0 && max <= min {
+                    return Err("The longest length must be over the shortest".into());
+                }
+                let known = |kind: &String| SUPPORTED_EXTENSIONS.contains(&kind.as_str());
+                if !c.kinds.iter().all(known) {
+                    return Err("Unknown kind of file".into());
+                }
+                let above = if max > 0.0 { max } else { f64::INFINITY };
+                b.set_filter(ListFilter {
+                    seconds: (min > 0.0 || max > 0.0).then_some((min, above)),
+                    kinds: c.kinds,
+                });
             }
             "window" => {
                 if c.listing_revision != self.epoch {
@@ -1373,6 +1447,8 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "tab_reorder"
                     );
                     let result = p.apply(&mut browser, c);
+                    // The next command may be about the rows this one left.
+                    browser.refresh_filter();
                     if result.is_ok() && volume_command && flags & 2 == 0 {
                         volume_save_deadline = Some(Instant::now() + Duration::from_millis(350));
                     }

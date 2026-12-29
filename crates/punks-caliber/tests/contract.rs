@@ -565,3 +565,103 @@ fn a_selection_without_a_device_publishes_its_waveform() {
     c.send(json!({"v":1,"op":"close_similar"}));
     c.wait(|s| s.error.is_empty());
 }
+
+/// A silent 8 kHz mono WAV.
+fn wav(path: &std::path::Path, seconds: f64) {
+    let data = vec![0u8; (seconds * 8000.0) as usize * 2];
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(8000u32.to_le_bytes());
+    out.extend(16000u32.to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    std::fs::write(path, out).unwrap();
+}
+#[test]
+fn filters_narrow_a_folder_a_search_and_the_next_folder() {
+    let f = Fixture::new(2); // two files that cannot be read
+    let sub = f.0.join("a folder");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(f.0.join("song.mp3"), b"invalid audio").unwrap();
+    for i in 0..300 {
+        wav(
+            &f.0.join(format!("hit-{i:03}.wav")),
+            0.25 + f64::from(i % 3),
+        );
+    }
+    wav(&sub.join("hit below.wav"), 0.25);
+    wav(&sub.join("long below.wav"), 7.0);
+    let c = Client::new();
+    let s = c.open(&f);
+    assert_eq!(s.total, 304);
+    assert_eq!(s.filter.available, ["wav", "mp3"]);
+    let settled = |s: &State| s.filter.total == 0;
+
+    // A kind alone needs nothing read. Folders stay.
+    c.send(json!({"v":1,"op":"filter","kinds":["mp3"],"request_id":1}));
+    let s = c.wait(|s| s.last_request_id == 1).1;
+    assert_eq!((s.total, s.filter.total), (2, 0));
+    let w = c.window(s.entries);
+    assert_eq!(w.entries[1].name, "song.mp3");
+    // A row's index is among the rows shown, and what it selects is that row.
+    c.send(json!({"v":1,"op":"select","id":w.entries[1].id,"index":1,"listing_revision":s.listing_revision}));
+    let s = c.wait(|s| s.selected_index == 1).1;
+    assert_eq!(s.selected.name, "song.mp3");
+
+    // A length: rows arrive at the end of one and the same listing.
+    c.send(json!({"v":1,"op":"filter","max_seconds":1.0,"request_id":2}));
+    let first = c.wait(|s| s.last_request_id == 2).1;
+    let s = c.wait(|s| s.last_request_id == 2 && settled(s)).1;
+    assert_eq!(s.listing_revision, first.listing_revision);
+    assert_eq!(s.total, 101);
+    assert_eq!(s.selected_index, -1);
+    let w = c.window(s.entries);
+    assert_eq!((w.total, w.entries.len()), (101, 101));
+    assert!(w.entries[1..].iter().all(|e| e.name.starts_with("hit-")));
+    c.send(json!({"v":1,"op":"step","delta":1}));
+    c.send(json!({"v":1,"op":"step","delta":2}));
+    let s = c.wait(|s| s.selected_index == 2).1;
+    assert_eq!(s.selected.name, "hit-003.wav");
+
+    // The selection is still that sound without the filter.
+    c.send(json!({"v":1,"op":"filter","request_id":3}));
+    let s = c.wait(|s| s.last_request_id == 3).1;
+    assert_eq!((s.total, s.selected.name.as_str()), (304, "hit-003.wav"));
+
+    // It applies to a search, and to a folder entered through a filtered row.
+    c.send(json!({"v":1,"op":"filter","min_seconds":5.0,"request_id":4}));
+    c.send(json!({"v":1,"op":"search","query":"below"}));
+    let s = c
+        .wait(|s| s.query == "below" && !s.searching && settled(s))
+        .1;
+    assert_eq!(s.total, 1);
+    c.send(json!({"v":1,"op":"search"}));
+    let s = c.wait(|s| s.query.is_empty() && settled(s)).1;
+    assert_eq!(s.total, 1);
+    let row = &c.window(s.entries).entries[0];
+    c.send(json!({"v":1,"op":"enter","id":row.id,"index":0,"listing_revision":s.listing_revision}));
+    let s = c.wait(|s| s.breadcrumbs.len() == 2 && settled(s)).1;
+    assert_eq!(c.window(s.entries).entries[0].name, "long below.wav");
+    assert_eq!((s.total, s.filter.min_seconds), (1, 5.0));
+
+    for (id, bad) in [
+        json!({"kinds":["exe"]}),
+        json!({"min_seconds":2.0,"max_seconds":1.0}),
+        json!({"min_seconds":-1.0}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut command = json!({"v":1,"op":"filter","request_id":10 + id});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        c.send(command);
+        let s = c.wait(|s| s.last_request_id == 10 + id as u64).1;
+        assert!(!s.error.is_empty(), "{bad}");
+        assert_eq!(s.filter.min_seconds, 5.0);
+    }
+}

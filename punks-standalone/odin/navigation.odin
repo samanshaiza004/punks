@@ -272,8 +272,13 @@ toolbar_search :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 		frequent_schedule(app, ui.window_of(ctx))
 		send(app, Command{op="search", query=app.search.text})
 	}
-	_ = ui.text(ctx, counted(app.state.total, "result"), key="result-count", size=SIZE_META, font=.Monospace,
-		color=ui.rgb(INK_2))
+	filters_key(app, ctx, height)
+	// The status line has the count too, so in a tight row the field comes first.
+	scale := text_scale(ctx.runtime)
+	if main_width(app) >= 680*scale || toolbar_stacked(app, scale) {
+		_ = ui.text(ctx, counted(app.state.total, "result"), key="result-count", size=SIZE_META, font=.Monospace,
+			color=ui.rgb(INK_2))
+	}
 }
 
 clear_search :: proc(app: ^App, ctx: ^ui.UI) {

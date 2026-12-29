@@ -53,6 +53,7 @@ App :: struct {
 	menu_favorite: bool,
 	bindings: [4]alicorn.Command_Binding,
 	browse_offset: f32,
+	filters_open: bool,
 	window: Entry_Window,
 	folders: Folder_Window,
 	revision: u64,

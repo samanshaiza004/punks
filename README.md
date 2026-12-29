@@ -90,6 +90,11 @@ debounced while typing. Escape clears it, after closing a search by sound. F mar
 the selected sound as a favorite, as does the star in its row. Alt+Left and
 Alt+Right go back and forward.
 
+Filters narrows the list to a range of lengths, to some kinds of file, or both. It
+applies to folders, favorites and filename searches, and stays on as you browse
+until you clear it; folders are always listed. Lengths are read as they are
+needed, so a large folder fills in from the top.
+
 ## Search by sound (experimental)
 
 In the application, select a sound and press S, choose Find similar in the deck or

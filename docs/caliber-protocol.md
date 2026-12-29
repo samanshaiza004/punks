@@ -43,6 +43,7 @@ rejected.
 | `volume` | `value` | Set a finite gain from 0 to 1. |
 | `seek` | `seconds`, optional `waveform`, `path` | Seek in source time while preserving playing/paused state. The frontend supplies the waveform resource handle and source path; a stale handle or changed source is rejected. |
 | `search` | `query` | Search filenames; an empty query clears search. |
+| `filter` | `kinds`, `min_seconds`, `max_seconds` | Narrow the active tab's listing to files with these extensions and lengths, from the minimum and below the maximum. No kinds keeps all; a maximum of 0 is no limit. Without fields, everything is listed again. |
 | `window` | `offset`, `listing_revision` | Request a bounded window for the current listing revision. |
 | `folder_window` | `offset`, `listing_revision` | Request a bounded window of direct child folders for the active directory. |
 | `tab_new` | — | Open a tab at the current directory. |
@@ -94,6 +95,13 @@ publications. The waveform resource contains `v`, `analysis_version` (2),
 512 signed 16-bit min/max pairs. Its handle remains stable across position and
 volume updates. The frontend validates its identity and source interval before
 adoption; the source interval can describe a prepared window or the full file.
+
+`filter` repeats what narrows the active tab's listing and gives the kinds
+`available` in it. It holds for folders, favorites and filename searches, not for
+similar sounds, and folders always pass. A length has to be read from the file:
+until all are, `done` and `total` count through the listing, and rows are added at
+its end under the same `listing_revision`. Files that cannot be read have no length
+and are left out. Row indexes always count the rows listed.
 
 `similar` describes the active tab's search by sound: `status` (empty, `searching`,
 `ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,

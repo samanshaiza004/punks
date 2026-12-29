@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 mod worker;
 use audition::Audition;
+use filter::{Base, Filtered, Lengths};
 use sounds::{Freshness, Indexing, SoundWorker};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +16,7 @@ mod audition;
 mod command;
 pub mod config;
 pub mod filesystem;
+mod filter;
 mod health;
 pub mod shape;
 pub mod similarity;
@@ -27,6 +29,7 @@ pub use command::{
 };
 pub use config::PunksConfig;
 pub use filesystem::{DirListing, FileEntry, ScanError, SUPPORTED_EXTENSIONS};
+pub use filter::ListFilter;
 pub use health::{HealthIssue, HealthIssueKind};
 pub use punks_audio::{
     amp_to_dbfs, AnalysisReport, AudioMetadata, Backend, Capability, Field, Metadata,
@@ -245,6 +248,10 @@ struct TabState {
     selection: Vec<usize>,
     /// A search by sound, covering whatever this tab showed before it.
     similar: Option<SimilarSearch>,
+    /// Narrows folders, favorites and searches by name. It stays while browsing.
+    filter: ListFilter,
+    /// What passes it. The selections above stay indexes into the listing itself.
+    filtered: Option<Filtered>,
 }
 
 impl Drop for TabState {
@@ -782,6 +789,10 @@ pub struct SampleBrowser {
     analysis_done_rx: mpsc::Receiver<PathBuf>,
     sounds: SoundWorker,
     thumbnails: thumbs::Thumbnails,
+    lengths: Lengths,
+    /// The filtering that lengths are being read for, by its revision.
+    lengths_for: Option<u64>,
+    filter_revision: u64,
     /// At most one library is indexed for search by sound at a time.
     indexing: Option<Indexing>,
     /// What the last indexing run left out, so a gap is never silent.
@@ -863,6 +874,7 @@ impl SampleBrowser {
 
         let sounds = SoundWorker::spawn(&mut workers);
         let thumbnails = thumbs::Thumbnails::spawn(&mut workers);
+        let lengths = Lengths::spawn(&mut workers);
 
         let mut browser = SampleBrowser {
             tabs: vec![TabState::default()],
@@ -882,6 +894,9 @@ impl SampleBrowser {
             analysis_done_rx,
             sounds,
             thumbnails,
+            lengths,
+            lengths_for: None,
+            filter_revision: 0,
             indexing: None,
             index_report: None,
             freshness: Freshness::default(),
@@ -1107,6 +1122,7 @@ impl SampleBrowser {
         if self.libraries.iter().any(|ctx| ctx.health_rx.is_some()) {
             pending = true;
         }
+        self.refresh_filter();
 
         PollOutcome { changed, pending }
     }
@@ -1518,7 +1534,16 @@ impl SampleBrowser {
     pub fn rows(&self) -> &[FileEntry] {
         if let Some(similar) = self.similar_covering() {
             &similar.entries
-        } else if let Some(favorites) = &self.active().favorites {
+        } else if let Some(filtered) = self.filtered() {
+            &filtered.entries
+        } else {
+            self.listing()
+        }
+    }
+
+    /// The favorites, text results or folder of the active tab, unfiltered.
+    pub fn listing(&self) -> &[FileEntry] {
+        if let Some(favorites) = &self.active().favorites {
             &favorites.entries
         } else if self.is_in_search_mode() {
             self.search_results().unwrap_or(&[])
@@ -1527,16 +1552,101 @@ impl SampleBrowser {
         }
     }
 
+    // --- Filter ---------------------------------------------------------------
+
+    pub fn filter(&self) -> &ListFilter {
+        &self.active().filter
+    }
+
+    pub fn set_filter(&mut self, filter: ListFilter) {
+        let tab = self.active_mut();
+        if tab.filter != filter {
+            tab.filter = filter;
+            tab.filtered = None;
+        }
+        self.refresh_filter();
+    }
+
+    /// Changes with the filter and with the listing it is applied to, but not as
+    /// rows are added at the end. `None` while nothing is filtered.
+    pub fn filter_revision(&self) -> Option<u64> {
+        self.filtered().map(|filtered| filtered.revision)
+    }
+
+    /// How much of the listing has been filtered, while lengths are being read.
+    pub fn filter_progress(&self) -> Option<(usize, usize)> {
+        let (done, total) = (self.filtered()?.checked(), self.listing().len());
+        (done < total).then_some((done, total))
+    }
+
+    /// The index in [`listing`](Self::listing) of a row.
+    pub fn listing_index(&self, row: usize) -> Option<usize> {
+        match self.filtered() {
+            Some(filtered) => filtered.source(row),
+            None => Some(row),
+        }
+    }
+
+    fn filter_base(&self) -> Base {
+        let tab = self.active();
+        Base {
+            listing_revision: tab.listing_revision,
+            search_revision: tab.search_revision,
+            favorites: tab.favorites.is_some(),
+        }
+    }
+
+    /// `None` also between a change of the listing and the next
+    /// [`refresh_filter`](Self::refresh_filter), so that no index is ever taken
+    /// for one into another listing.
+    fn filtered(&self) -> Option<&Filtered> {
+        let filtered = self.active().filtered.as_ref()?;
+        (self.similar_covering().is_none() && filtered.base == self.filter_base())
+            .then_some(filtered)
+    }
+
+    /// Apply the filter to what the active tab lists now. [`poll`](Self::poll)
+    /// does this; a caller that changes the listing and goes on to use its rows
+    /// does too.
+    pub fn refresh_filter(&mut self) {
+        if self.active().filter.is_empty() {
+            self.active_mut().filtered = None;
+            if self.lengths_for.take().is_some() {
+                self.lengths.request(std::iter::empty());
+            }
+            return;
+        }
+        let base = self.filter_base();
+        let made = self.active_mut().filtered.take();
+        let mut filtered = made.filter(|made| made.base == base).unwrap_or_else(|| {
+            self.filter_revision += 1;
+            Filtered::new(base, self.filter_revision)
+        });
+        let listing = self.listing();
+        filtered.extend(listing, self.filter(), &self.lengths);
+        if filtered.checked() < listing.len() && self.lengths_for != Some(filtered.revision) {
+            self.lengths
+                .request(filter::unread(listing, filtered.checked(), self.filter()));
+            self.lengths_for = Some(filtered.revision);
+        }
+        self.active_mut().filtered = Some(filtered);
+    }
+
     /// The selected index into [`rows`](Self::rows).
     pub fn selected_row(&self) -> Option<usize> {
         if let Some(similar) = self.similar_covering() {
-            similar.selected
-        } else if let Some(favorites) = &self.active().favorites {
+            return similar.selected;
+        }
+        let selected = if let Some(favorites) = &self.active().favorites {
             favorites.selected
         } else if self.is_in_search_mode() {
             self.search_selected()
         } else {
             self.selected()
+        };
+        match self.filtered() {
+            Some(filtered) => filtered.row_of(selected?),
+            None => selected,
         }
     }
 
@@ -1547,7 +1657,12 @@ impl SampleBrowser {
                 similar.selected = Some(index);
                 self.last_error = None;
             }
-        } else if let Some(favorites) = &mut self.active_mut().favorites {
+            return;
+        }
+        let Some(index) = self.listing_index(index) else {
+            return;
+        };
+        if let Some(favorites) = &mut self.active_mut().favorites {
             if index < favorites.entries.len() {
                 favorites.selected = Some(index);
                 self.last_error = None;
@@ -3036,6 +3151,7 @@ impl Drop for SampleBrowser {
         drop(std::mem::replace(&mut self.analysis_done_rx, rx));
         self.sounds.shutdown();
         self.thumbnails.shutdown();
+        self.lengths.shutdown();
         self.audition.shutdown();
         self.workers.shutdown();
         self.playback.take();

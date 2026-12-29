@@ -249,6 +249,12 @@ render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
 	if !first { message = "No audio files here" }
 	if searched { message = fmt.tprintf("No names match \"%s\"", app.state.query) }
 	if app.state.favorites_listed { message = "No favorites yet. Press F, or the star in a row, to keep a sound here." }
+	narrowed := filtering(app) && !app.state.similar.listed
+	if narrowed {
+		message = "No sounds match the filters"
+		if searched { message = fmt.tprintf("No names match \"%s\" with these filters", app.state.query) }
+		if app.state.filter.total > 0 { message = "Reading lengths…" }
+	}
 	if app.state.similar.listed { message = "No similar sounds here" }
 	scale := text_scale(ctx.runtime)
 	if ui.column(ctx, key="results-empty", height=-1, grow=1, padding=16, gap=12, align=.Center, justify=.Center, clip=true) {
@@ -259,6 +265,9 @@ render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
 		}
 		if searched && key_button(app, ctx, "Clear search", "clear-search", 132*scale, 32*scale, {label="Clear search"}) {
 			clear_search(app, ctx)
+		}
+		if narrowed && key_button(app, ctx, "Clear filters", "clear-filters", 132*scale, 32*scale, {label="Clear filters"}) {
+			filter_send(app, ctx, nil, 0, 0)
 		}
 	}
 }

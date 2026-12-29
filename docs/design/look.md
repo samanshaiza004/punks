@@ -18,6 +18,9 @@ final width while a pane covers them, so nothing wraps on the way. Alicorn's
 reduced motion setting makes the change at once. Escape goes back to the folder
 with its search, selection and scroll position. Playback carries on throughout.
 
+The Filters key opens a bar of lengths and kinds of file under the toolbar. It stays
+lit while a filter is set, with the bar open or closed.
+
 Find similar on B makes B the next A. Back and Forward walk through these
 searches, and through folders in the library.
 

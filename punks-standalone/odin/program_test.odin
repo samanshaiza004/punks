@@ -729,3 +729,41 @@ test_program_long_auditioning_keeps_its_size :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+@(test)
+test_program_filters_by_length_and_kind :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_gone(t, &f, "Any length")
+	expect_click(t, &f, "Filters")
+	expect_click(t, &f, "Over 5 s")
+	// The file is exactly 5 s long, and its folder stays for browsing.
+	if !until(t, &f, "the long one is left", proc(app: ^App) -> bool {
+		return filtering(app) && app.state.filter.total == 0 && app.state.total == 2 && len(app.window.entries) == 2
+	}) { return }
+	testing.expect_value(t, f.app.window.entries[1].name, "long.wav")
+	testing.expect_value(t, node_text(&f, "result-count"), "2 results")
+
+	// It goes along into the folder, which has nothing that long.
+	click_folder(t, &f, "Kicks")
+	if !until(t, &f, "nothing matches", proc(app: ^App) -> bool {
+		return len(app.state.breadcrumbs) == 2 && app.state.total == 0 && app.state.filter.total == 0
+	}) { return }
+	expect_shown(t, &f, "No sounds match the filters")
+	expect_click(t, &f, "Under 1 s")
+	if !until(t, &f, "both kicks", proc(app: ^App) -> bool { return app.state.total == 2 }) { return }
+	expect_click(t, &f, "wav")
+	if !until(t, &f, "the kind is kept", proc(app: ^App) -> bool { return len(app.state.filter.kinds) == 1 && app.state.total == 2 }) { return }
+	testing.expect_value(t, f.app.state.filter.max_seconds, 1)
+
+	// Closing the bar keeps the filter; only Clear drops it.
+	expect_click(t, &f, "Filters")
+	expect_gone(t, &f, "Any length")
+	testing.expect(t, filtering(&f.app), "the filter outlives its bar")
+	expect_click(t, &f, "Filters")
+	expect_click(t, &f, "Clear")
+	until(t, &f, "it is cleared", proc(app: ^App) -> bool { return !filtering(app) && app.state.total == 2 })
+	expect_gone(t, &f, "Clear")
+}

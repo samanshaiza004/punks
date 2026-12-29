@@ -103,6 +103,7 @@ SCENES = {
     "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "100"], {"varies": True}),
     # From match to match: the second reference, with the first behind it.
     "similar-again": ("Drum kits", SIMILAR + click("Find similar") + REPLAY + FIRST + AWAY, {}),
+    "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
     "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + FIRST + AWAY, {}),
     # The refusal brings no new control, so the loop is played through while it arrives.
     "too-long": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause")
@@ -123,7 +124,7 @@ SCENES = {
 BASE = ("1100x760", 1.0)
 REQUIRED = [("360x720", 1.0), ("800x600", 1.0), ("1920x1080", 1.0), ("1100x760", 1.5)]
 FULL = [("960x720", 1.0), ("1280x800", 1.0)]
-VARIED_SCENES = ("library", "selected", "similar")
+VARIED_SCENES = ("library", "selected", "similar", "filters")
 
 
 def variant_id(scene, size, text_scale):

@@ -19,8 +19,8 @@ Each capture writes `frame.png`, `tree.json` and `metrics.json`; a run adds
 lists it and exits with status 1. At 360 pixels wide a failure can be the
 finding: a control that cannot be reached.
 
-The `required` matrix is every scene at 1100x760, plus library, selected and
-similar at 360x720, 800x600, 1920x1080 and 1100x760 with text at 1.5. `full` adds
+The `required` matrix is every scene at 1100x760, plus library, selected,
+similar and filters at 360x720, 800x600, 1920x1080 and 1100x760 with text at 1.5. `full` adds
 960x720 and 1280x800.
 
 ## Scenes
@@ -42,6 +42,7 @@ and a few stable keys; update the table when a redesign renames one.
 | `similar-opening` | Half way from the library to the similar sounds (differs between runs) |
 | `similar-again` | A second search, from a match of the first |
 | `favorites` | The list of favorites |
+| `filters` | A folder narrowed to one range of lengths |
 | `too-long` | Search by sound refused for a 6 s loop |
 | `long-names`, `unicode` | Very long and non-Latin file names |
 | `audio-unavailable` | `--no-audio` |

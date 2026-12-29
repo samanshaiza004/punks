@@ -75,6 +75,7 @@ render_main :: proc(app: ^App, ctx: ^ui.UI) {
 			render_location_toolbar(app, ctx)
 		}
 		rule(ctx, "toolbar-rule")
+		render_filters(app, ctx)
 		render_similar_strip(app, ctx)
 		if ui.row(ctx, key="workspace-panes", height=-1, grow=1, clip=true, label="workspace-panes") {
 			if ui.column(ctx, key="results-pane", width=w.list if w.eased > 0 else -1, height=-1, grow=0 if w.eased > 0 else 1, clip=true) {
@@ -103,6 +104,9 @@ render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
 	}
 	if !app.state.ready { message = "Starting backend…" }
 	if app.state.searching { message = "Searching audio…" }
+	if app.state.filter.total > 0 {
+		message = fmt.tprintf("Reading lengths: %d / %d", app.state.filter.done, app.state.filter.total)
+	}
 	if app.state.similar.status == "searching" { message = "Searching by sound…" }
 	if app.state.scanning && app.state.scan_total > 0 {
 		message = fmt.tprintf("Indexing %d / %d", app.state.scan_done, app.state.scan_total)

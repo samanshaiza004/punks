@@ -188,6 +188,8 @@ Key_Face :: struct {
 	lit, held, disabled: bool,
 	// One of a set, such as the parts of a sound search.
 	radio: bool,
+	// On or off by itself, such as a kind of file to keep.
+	toggle: bool,
 	// A secondary action: a word or symbol without the key around it.
 	quiet: bool,
 	tip: string,
@@ -216,6 +218,9 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 		// Checked, not Selected: Alicorn keeps a selected element in the
 		// accessibility tree after its node is gone.
 		role = .Radio_Button
+		if face.held { states = alicorn.semantic_states_add(states, .Checked) }
+	} else if face.toggle {
+		role = .Checkbox
 		if face.held { states = alicorn.semantic_states_add(states, .Checked) }
 	}
 	_ = alicorn.semantic_description(ctx, role, name, states=states, actions=actions)
