@@ -38,8 +38,8 @@ git submodule update --init --recursive
 
 Install a Rust toolchain, Odin `dev-2026-12`, and SDL3 3.4.20. Odin's bundled
 shared wgpu-native library is required too, since Punks draws with WebGPU.
-(`dev-2026-11` nightly `08539cd` also builds on Windows.) The AliKit Tree View
-source is vendored under `vendor/alicorn-kit` and pinned in its `UPSTREAM.md`.
+(`dev-2026-11` nightly `08539cd` also builds on Windows.) AliKit Tree View
+ships in the pinned Alicorn submodule under `vendor/alicorn/kit/tree_view`.
 On macOS, Alicorn
 provides a verified Odin SDK bootstrap; give it a new destination directory:
 

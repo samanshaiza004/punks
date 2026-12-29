@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:unicode/utf8"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
-import tree_view "alikit:tree_view"
+import tree_view "alicorn:kit/tree_view"
 
 punks_folder_item_id :: proc(value: string) -> tree_view.Item_ID {
 	hash: u64 = 14_695_981_039_346_656_037

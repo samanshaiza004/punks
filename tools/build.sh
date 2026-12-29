@@ -11,7 +11,7 @@ mkdir -p target
 cargo build -p punks-caliber $CARGO_PROFILE
 ALICORN=vendor/alicorn/tools
 OUT="$ROOT/target/$PROFILE"
-set -- --odin "${ODIN:-odin}" --webgpu "-collection:alikit=$ROOT/vendor/alicorn-kit"
+set -- --odin "${ODIN:-odin}" --webgpu
 case "$(uname -s)" in
  Darwin)
   # Alicorn finds SDL3 through pkg-config.

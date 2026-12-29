@@ -42,7 +42,7 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $Executable = Join-Path $OutputDirectory 'punks.exe'
-    $OdinArgs = @("-collection:alikit=$(Join-Path $RepoRoot 'vendor/alicorn-kit')", "-extra-linker-flags:/LIBPATH:`"$CargoOutput`"")
+    $OdinArgs = @("-extra-linker-flags:/LIBPATH:`"$CargoOutput`"")
     if ($Capture) { $OdinArgs += '-define:ALICORN_CAPTURE=true' }
     if (-not $Release) { $OdinArgs += @('-debug', "-pdb-name:$(Join-Path $OutputDirectory 'punks.pdb')") }
     $Json = & $AlicornBuild -PrintConfig -WebGPU -Release:$Release -Odin $Odin -OdinArgs $OdinArgs
@@ -65,7 +65,7 @@ try {
     foreach ($Name in 'LICENSE-APACHE', 'LICENSE-MIT') {
         Copy-Item -LiteralPath (Join-Path $RepoRoot "vendor/caliber/$Name") -Destination (Join-Path $LicenseDirectory "Caliber-$Name.txt") -Force
     }
-    Copy-Item -LiteralPath (Join-Path $RepoRoot 'vendor/alicorn-kit/LICENSE') -Destination (Join-Path $LicenseDirectory 'AliKit-LICENSE.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'vendor/alicorn/kit/LICENSE') -Destination (Join-Path $LicenseDirectory 'AliKit-LICENSE.txt') -Force
     & $Odin build punks-standalone/odin @Arguments "-out:$Executable"
     if ($LASTEXITCODE -ne 0) {
         throw "Odin failed to build the Punks native frontend (exit $LASTEXITCODE)."

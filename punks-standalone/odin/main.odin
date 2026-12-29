@@ -12,7 +12,7 @@ import ui "alicorn:ui"
 import ui_webgpu "alicorn:ui/webgpu"
 import "alicorn:testui/capture"
 import capture_webgpu "alicorn:testui/capture/webgpu"
-import tree_view "alikit:tree_view"
+import tree_view "alicorn:kit/tree_view"
 
 PUNKS_TAB_SEMANTIC_NAMESPACE :: u64(0x50554E4B53544142)
 PUNKS_TAB_DRAG_TYPE :: alicorn.Drag_Type(0x50554E4B)
