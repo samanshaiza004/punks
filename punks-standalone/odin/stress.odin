@@ -19,6 +19,7 @@ Stress_Mode :: enum {
 	Similar,
 	Scroll,
 	ZoomPan,
+	Scrub,
 }
 
 Stress_State :: struct {
@@ -120,6 +121,23 @@ Stress_State :: struct {
 	zp_start_position: f64,
 	zp_last_position:  f64,
 	zp_prev_builds:   u64,
+
+	// Scrub / seek latency samples (also used for audition P95).
+	latencies:        [1024]f64,
+	latency_count:    int,
+	in_p50_ms:        f64,
+	in_p95_ms:        f64,
+	in_max_ms:        f64,
+	out_p50_ms:       f64,
+	out_p95_ms:       f64,
+	out_max_ms:       f64,
+	scrub_step:       int,
+	scrub_target:     f64,
+	scrub_last_target: f64,
+	scrub_settle_ms:  f64,
+	scrub_burst_ms:   f64,
+	scrub_latest_ok:  bool,
+	scrub_errors:     int,
 }
 
 stress_mode_name :: proc(mode: Stress_Mode) -> string {
@@ -130,6 +148,7 @@ stress_mode_name :: proc(mode: Stress_Mode) -> string {
 	case .Similar: return "similar"
 	case .Scroll: return "scroll"
 	case .ZoomPan: return "zoompan"
+	case .Scrub: return "scrub"
 	}
 	return "unknown"
 }
@@ -365,7 +384,8 @@ stress_configure :: proc(app: ^App) {
 			case "similar": s.mode = .Similar
 			case "scroll": s.mode = .Scroll
 			case "zoompan": s.mode = .ZoomPan
-			case: fmt.eprintln("Punks: --stress expects play, audition, similar, scroll, or zoompan")
+			case "scrub": s.mode = .Scrub
+			case: fmt.eprintln("Punks: --stress expects play, longplay, audition, similar, scroll, zoompan, or scrub")
 			}
 			if arg[len("--stress="):] == "stop" { s.seconds = 10 }
 		} else if strings.has_prefix(arg, "--stress-count=") {
@@ -394,6 +414,8 @@ stress_configure :: proc(app: ^App) {
 	case .ZoomPan:
 		if s.count <= 0 { s.count = 300 }
 		if s.seconds <= 0 { s.seconds = 15 }
+	case .Scrub:
+		if s.count <= 0 { s.count = 50 }
 	case .None:
 	}
 }
@@ -401,8 +423,37 @@ stress_configure :: proc(app: ^App) {
 stress_heartbeat_ms :: proc(s: ^Stress_State) -> int {
 	#partial switch s.mode {
 	case .Play: return 250
+	case .Scrub: return 2
 	case: return 10
 	}
+}
+
+stress_record_latency :: proc(s: ^Stress_State, ms: f64) {
+	if s.latency_count < len(s.latencies) {
+		s.latencies[s.latency_count] = ms
+		s.latency_count += 1
+	}
+}
+
+stress_latency_summary :: proc(s: ^Stress_State) -> (p50, p95, max_ms: f64) {
+	n := min(s.latency_count, len(s.latencies))
+	if n == 0 { return 0, 0, 0 }
+	tmp: [1024]f64
+	for i in 0..<n { tmp[i] = s.latencies[i] }
+	// Insertion sort: n is small (<= 1000) and this runs once per phase.
+	for i in 1..<n {
+		value := tmp[i]
+		j := i
+		for j > 0 && tmp[j-1] > value {
+			tmp[j] = tmp[j-1]
+			j -= 1
+		}
+		tmp[j] = value
+	}
+	p50 = tmp[min(n-1, n/2)]
+	p95 = tmp[min(n-1, (n*95)/100)]
+	max_ms = tmp[n-1]
+	return
 }
 
 stress_arm_heartbeat :: proc(app: ^App, window: ui.Application_Context) {
@@ -677,6 +728,7 @@ stress_advance_audition :: proc(app: ^App, s: ^Stress_State, window: ui.Applicat
 					waited := stress_now_ms(s.stage_started)
 					s.waits += 1
 					s.wait_sum_ms += waited
+					stress_record_latency(s, waited)
 					if waited > s.wait_max_ms { s.wait_max_ms = waited }
 					send(app, Command{op="stop"})
 					s.stage = 3
@@ -731,9 +783,10 @@ stress_advance_audition :: proc(app: ^App, s: ^Stress_State, window: ui.Applicat
 		if stress_settle_step(app, s, window) {
 			ok := s.misses == 0 && s.stale_previews == 0 && s.mismatches == 0 && s.waits > 0
 			avg := s.wait_sum_ms/f64(s.waits) if s.waits > 0 else 0.0
+			p50, p95, max_ms := stress_latency_summary(s)
 			detail := fmt.tprintf(
-				"attempted=%d cycles=%d waits=%d misses=%d stale_previews=%d mismatches=%d avg_wait_ms=%.1f max_wait_ms=%.1f",
-				s.attempted, s.cycles, s.waits, s.misses, s.stale_previews, s.mismatches, avg, s.wait_max_ms,
+				"attempted=%d cycles=%d waits=%d misses=%d stale_previews=%d mismatches=%d avg_wait_ms=%.1f p50_ms=%.1f p95_ms=%.1f max_wait_ms=%.1f sample_max_ms=%.1f",
+				s.attempted, s.cycles, s.waits, s.misses, s.stale_previews, s.mismatches, avg, p50, p95, s.wait_max_ms, max_ms,
 			)
 			stress_finish_idle(app, s, window, ok, detail)
 		}
@@ -1006,6 +1059,179 @@ stress_advance_zoompan :: proc(app: ^App, s: ^Stress_State, window: ui.Applicati
 	}
 }
 
+stress_advance_scrub :: proc(app: ^App, s: ^Stress_State, window: ui.Application_Context) {
+	switch s.stage {
+	case 0:
+		if stress_window_ready(app) {
+			row, found := stress_first_file_row(app)
+			if found {
+				stress_copy_target(s, row)
+				s.target_request = stress_next_request(app)
+				stress_send_select(app, row, true, s.target_request)
+				s.stage = 1
+				s.stage_started = time.now()
+			}
+		}
+	case 1:
+		if app.state.selected.id == stress_target_id(s) && app.state.playback.status == "playing" &&
+			stress_same_path(app.state.playback.file, stress_target_path(s)) {
+			s.played = true
+			s.scrub_step = 0
+			s.latency_count = 0
+			s.play_started = time.now()
+			s.stage = 10
+			s.stage_started = time.now()
+			stress_print_progress(app, s, window, "scrub_start")
+		} else if stress_now_ms(s.stage_started) > 15000 {
+			stress_fail(app, s, window, "scrub_play_timeout", fmt.tprintf("status=%s error=%s", app.state.playback.status, app.state.error))
+		}
+	case 10:
+		// Let the look-ahead ring fill so the in-window phase really seeks
+		// inside decoded audio. --stress-seconds overrides the settle wait.
+		wait_ms := s.seconds*1000 if s.seconds > 0 else 1200
+		if stress_now_ms(s.play_started) >= wait_ms {
+			s.stage = 2
+			s.stage_started = time.now()
+		}
+	case 2:
+		if s.scrub_step >= 100 {
+			p50, p95, mx := stress_latency_summary(s)
+			s.in_p50_ms = p50
+			s.in_p95_ms = p95
+			s.in_max_ms = mx
+			s.latency_count = 0
+			s.scrub_step = 0
+			s.stage = 3
+			return
+		}
+		// Seek ahead inside the decoded look-ahead ring. A 120 s ring holds the
+		// window from the playhead forward, so repeated in-window seeks walk
+		// forward within it rather than jumping back over overwritten history.
+		target := app.state.playback.position+2.0
+		if app.state.playback.duration > 2 && target > app.state.playback.duration-2 {
+			target = app.state.playback.duration-2
+		}
+		s.scrub_target = target
+		send(app, Command{
+			op="seek",
+			seconds=target,
+			waveform=app.state.waveform,
+			path=stress_target_path(s),
+			request_id=stress_next_request(app),
+		})
+		s.stage_started = time.now()
+		s.stage = 20
+	case 20:
+		if app.state.playback.status == "playing" &&
+			abs(app.state.playback.position-s.scrub_target) < 0.5 {
+			stress_record_latency(s, stress_now_ms(s.stage_started))
+			s.scrub_step += 1
+			s.stage = 2
+		} else if stress_now_ms(s.stage_started) > 2000 {
+			s.scrub_errors += 1
+			stress_record_latency(s, stress_now_ms(s.stage_started))
+			s.scrub_step += 1
+			s.stage = 2
+		}
+	case 3:
+		if s.scrub_step >= s.count {
+			p50, p95, mx := stress_latency_summary(s)
+			s.out_p50_ms = p50
+			s.out_p95_ms = p95
+			s.out_max_ms = mx
+			s.latency_count = 0
+			s.scrub_step = 0
+			s.stage = 4
+			return
+		}
+		half := s.scrub_step/2
+		target := f64(500+(half%10)*17)
+		if s.scrub_step%2 != 0 {
+			target = 1400.0+f64((half%10)*17)
+		}
+		if app.state.playback.duration > 2 && target > app.state.playback.duration-2 {
+			target = app.state.playback.duration-2
+		}
+		s.scrub_target = target
+		send(app, Command{
+			op="seek",
+			seconds=target,
+			waveform=app.state.waveform,
+			path=stress_target_path(s),
+			request_id=stress_next_request(app),
+		})
+		s.stage_started = time.now()
+		s.stage = 21
+	case 21:
+		if app.state.playback.status == "playing" &&
+			abs(app.state.playback.position-s.scrub_target) < 0.5 {
+			stress_record_latency(s, stress_now_ms(s.stage_started))
+			s.scrub_step += 1
+			s.stage = 3
+		} else if stress_now_ms(s.stage_started) > 5000 {
+			s.scrub_errors += 1
+			stress_record_latency(s, stress_now_ms(s.stage_started))
+			s.scrub_step += 1
+			s.stage = 3
+		}
+	case 4:
+		final_target: f64 = 0
+		for i in 0..<24 {
+			t := 60.0+f64((i*73)%1600)
+			if app.state.playback.duration > 2 && t > app.state.playback.duration-2 {
+				t = app.state.playback.duration-2
+			}
+			final_target = t
+			send(app, Command{
+				op="seek",
+				seconds=t,
+				waveform=app.state.waveform,
+				path=stress_target_path(s),
+				request_id=stress_next_request(app),
+			})
+		}
+		s.scrub_last_target = final_target
+		s.stage_started = time.now()
+		s.stage = 22
+	case 22:
+		if app.state.playback.status == "playing" &&
+			abs(app.state.playback.position-s.scrub_last_target) < 0.5 {
+			s.scrub_settle_ms = stress_now_ms(s.stage_started)
+			s.scrub_latest_ok = true
+			s.stage = 5
+			s.stage_started = time.now()
+		} else if stress_now_ms(s.stage_started) > 5000 {
+			s.scrub_settle_ms = stress_now_ms(s.stage_started)
+			s.scrub_latest_ok = false
+			s.scrub_errors += 1
+			s.stage = 5
+			s.stage_started = time.now()
+		}
+	case 5:
+		send(app, Command{op="stop"})
+		s.stage = 6
+		s.stage_started = time.now()
+	case 6:
+		if app.state.playback.status == "idle" {
+			s.settle_snapshotted = false
+			s.stage = 7
+			s.stage_started = time.now()
+		} else if stress_now_ms(s.stage_started) > 5000 {
+			stress_fail(app, s, window, "scrub_stop_timeout", fmt.tprintf("status=%s", app.state.playback.status))
+		}
+	case 7:
+		if stress_settle_step(app, s, window) {
+			ok := s.played && s.in_p95_ms < 20.0 && s.out_p95_ms < 100.0 && s.scrub_latest_ok && s.scrub_errors == 0
+			detail := fmt.tprintf(
+				"in_n=100 in_p50_ms=%.2f in_p95_ms=%.2f in_max_ms=%.2f out_n=%d out_p50_ms=%.2f out_p95_ms=%.2f out_max_ms=%.2f scrub_settle_ms=%.1f scrub_last=%.1f scrub_latest_ok=%t scrub_errors=%d",
+				s.in_p50_ms, s.in_p95_ms, s.in_max_ms, s.count, s.out_p50_ms, s.out_p95_ms, s.out_max_ms,
+				s.scrub_settle_ms, s.scrub_last_target, s.scrub_latest_ok, s.scrub_errors,
+			)
+			stress_finish_idle(app, s, window, ok, detail)
+		}
+	}
+}
+
 stress_advance :: proc(app: ^App, s: ^Stress_State, window: ui.Application_Context) {
 	if s.finished || s.mode == .None { return }
 	if app.revision != s.seen_revision {
@@ -1043,6 +1269,7 @@ stress_advance :: proc(app: ^App, s: ^Stress_State, window: ui.Application_Conte
 	case .Similar: stress_advance_similar(app, s, window)
 	case .Scroll: stress_advance_scroll(app, s, window)
 	case .ZoomPan: stress_advance_zoompan(app, s, window)
+	case .Scrub: stress_advance_scrub(app, s, window)
 	case .None:
 	}
 }
