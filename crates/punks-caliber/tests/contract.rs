@@ -226,9 +226,19 @@ fn leases_survive_retirement_and_context_destruction_but_stale_handles_fail() {
         c.send(json!({"v":1,"op":"window","offset":offset,"listing_revision":s.listing_revision}));
         c.wait(|state| state.offset == offset);
     }
-    let mut stale = CaliberResourceView::default();
-    let status = unsafe {
-        caliber_context_map_resource(c.context, s.entries.id, s.entries.generation, &mut stale)
+    // The worker retires the oldest list just after publishing the state that
+    // the last wait saw.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        let mut stale = CaliberResourceView::default();
+        let status = unsafe {
+            caliber_context_map_resource(c.context, s.entries.id, s.entries.generation, &mut stale)
+        };
+        if status != CaliberStatus::Ok || Instant::now() >= deadline {
+            break status;
+        }
+        unsafe { caliber_resource_release(&mut stale) };
+        std::thread::sleep(Duration::from_millis(1));
     };
     assert!(matches!(
         status,
