@@ -63,9 +63,9 @@ Visual Studio Build Tools with the x64 C++ workload and Windows SDK. Build with:
 
 Add `-Release` to build optimized artifacts. The helper builds the Caliber DLL and
 Odin frontend, then stages a runnable folder at
-`target/windows-x86_64/debug` (or `release`). Keep `punks.exe`, `SDL3.dll`,
-`wgpu_native.dll` and `punks_caliber.dll` together when running the application. Pass `-Odin` if the
-compiler is not available on PATH.
+`target/windows-x86_64/debug` (or `release`). Keep `punks.exe`, its DLLs and the
+`licenses` folder together when you run or share the application. Pass `-Odin` if
+the compiler is not available on PATH.
 
 On macOS, install SDL3 3.4.20 and use `./tools/build.sh`. On Linux, install SDL3
 development files and the system audio dependencies required by CPAL, then use
