@@ -39,7 +39,8 @@ and a few stable keys; update the table when a redesign renames one.
 | `no-results` | A search that matches nothing |
 | `similar-ask` | Search by sound in a folder not indexed yet |
 | `similar`, `similar-attack` | Ranked results, overall and by attack, with the map and A beside B |
-| `similar-opening` | Half way from the library to the similar sounds (differs between runs) |
+| `similar-opening`, `similar-closing` | Part of the way to the similar sounds, and back (differs between runs) |
+| `similar-reranking` | Rows on their way to their rank by attack (differs between runs) |
 | `similar-again` | A second search, from a match of the first |
 | `favorites` | The list of favorites |
 | `filters` | A folder narrowed to one range of lengths |

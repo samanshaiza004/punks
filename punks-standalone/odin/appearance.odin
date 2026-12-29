@@ -98,6 +98,9 @@ punks_theme :: proc() -> alicorn.Style_Theme {
 			recipe.surface_role = .Subtle_Surface
 		case .Primary: // a lit key
 			recipe.surface_role, recipe.text_role = .Accent, .Accent_Text
+		case .Toolbar: // a row of the results, solid because rows pass over each other
+			recipe.surface_role = .Editor_Background
+			recipe.shape.corner_radius = 0
 		case .Quiet:
 			recipe.surface_role, recipe.surface_visible = .Editor_Background, false
 			recipe.shape.corner_radius = 0

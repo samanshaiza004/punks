@@ -47,7 +47,10 @@ App :: struct {
 	map_hover: int, // the match under the pointer, or -1
 	candidate: Candidate,
 	workspace: Workspace,
-	shift: Shift,
+	// The tab last described. Another one is a cut, not a change of this one.
+	tab_shown: u64,
+	// Whether the rows last described were similar sounds, which are another list.
+	similar_shown: bool,
 	search_due_ns: u64,
 	menu_path: string,
 	menu_favorite: bool,
@@ -615,11 +618,10 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 }
 
 wake :: proc(app: ^App, window: ui.Application_Context) {
-	listing, listed, tab := app.state.listing_revision, app.state.similar.listed, app.state.active_tab
+	listing, listed := app.state.listing_revision, app.state.similar.listed
 	if read_state(app) {
 		rt := ui.runtime_of(window)
 		candidate_follow(app)
-		shift_follow(app, window, snap=tab != app.state.active_tab)
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
 			// Results start at the closest sound; closing them returns to here.
 			if !listed {
@@ -736,6 +738,8 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 	root := alicorn.container_begin(ctx, .Root, label="punks", style=ui.layout_style(grow=1), color=ui.rgb(BODY))
 	if root == 0 { return }
 	scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme})
+	if app.tab_shown != app.state.active_tab { _ = ui.motion_cut(ctx) }
+	app.tab_shown = app.state.active_tab
 	render_workspace(app, rt, ctx)
 	bindings_update(app, rt)
 	alicorn.style_environment_pop(ctx, scope)

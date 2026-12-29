@@ -103,7 +103,7 @@ map_current :: proc(app: ^App) -> bool {
 // map_pointer shows the sound under the pointer and chooses it when pressed.
 map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
 	hover := -1
-	if app.state.similar.listed && !shifting(app) && target == 0 && map_current(app) {
+	if app.state.similar.listed && target == 0 && map_current(app) {
 		rt := ui.runtime_of(window)
 		info, found := alicorn.node_info(rt, map_node(rt))
 		b := info.bounds

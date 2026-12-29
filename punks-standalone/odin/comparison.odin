@@ -136,23 +136,24 @@ render_comparison_below :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	}
 }
 
-// render_exploration is what a search by sound opens beside its results.
+// render_exploration is what a search by sound opens beside its results. The map
+// appears in the room the results leave; the comparison comes in from the right.
 render_exploration :: proc(app: ^App, ctx: ^ui.UI, w: Workspace) {
-	if ui.row(ctx, key="exploration", width=w.chart+w.compare, height=-1, clip=true, label="exploration") {
-		if ui.column(ctx, key="chart-pane", width=w.chart, height=-1, clip=true) {
-			if w.beside {
-				render_sound_map(app, ctx, w.chart_full, w.body)
-			} else {
-				below := min(COMPARE_BELOW_HEIGHT*text_scale(ctx.runtime), w.body*0.45)
-				render_sound_map(app, ctx, w.chart_full, w.body-below-1)
-				rule(ctx, "comparison-rule")
-				render_comparison_below(app, ctx, w.chart_full, below)
-			}
-		}
+	if ui.column(ctx, key="chart-pane", width=w.chart, height=-1, clip=true) {
+		_ = ui.motion_presence(ctx, ui.current_container(ctx))
 		if w.beside {
-			if ui.column(ctx, key="comparison-pane", width=w.compare, height=-1, clip=true) {
-				render_comparison(app, ctx, w.compare_full, w.body)
-			}
+			render_sound_map(app, ctx, w.chart, w.body)
+		} else {
+			below := min(COMPARE_BELOW_HEIGHT*text_scale(ctx.runtime), w.body*0.45)
+			render_sound_map(app, ctx, w.chart, w.body-below-1)
+			rule(ctx, "comparison-rule")
+			render_comparison_below(app, ctx, w.chart, below)
+		}
+	}
+	if w.beside {
+		if ui.column(ctx, key="comparison-pane", width=w.compare, height=-1, clip=true) {
+			_ = ui.motion_presence(ctx, ui.current_container(ctx), {w.compare, 0})
+			render_comparison(app, ctx, w.compare, w.body)
 		}
 	}
 }

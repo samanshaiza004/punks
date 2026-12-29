@@ -518,10 +518,21 @@ test_program_drag_moves_the_playhead_and_not_the_peaks :: proc(t: ^testing.T) {
 	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+0.7*info.bounds.w, y), testui.Status.Ok)
 }
 
+// moving says whether anything on screen still is. Punks itself does not know.
+moving :: proc(f: ^Library_Fixture) -> bool { return alicorn.motion_activity(f.h.runtime).active_owners > 0 }
+
+// kept counts the nodes that still hold a place or an entrance to move from.
+kept :: proc(f: ^Library_Fixture) -> (count: int) {
+	for _, owner in f.h.runtime.motion_owners { if owner.has_translation { count += 1 } }
+	return
+}
+
+exits :: proc(f: ^Library_Fixture) -> int { return alicorn.motion_exit_stats(f.h.runtime).active }
+
 // settle lets the workspace finish its change.
 settle :: proc(t: ^testing.T, f: ^Library_Fixture, loc := #caller_location) {
 	for _ in 0..<60 {
-		if !shifting(&f.app) { return }
+		if !moving(f) { return }
 		testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok, loc=loc)
 	}
 	testing.expect(t, false, "the workspace never settled", loc=loc)
@@ -536,8 +547,13 @@ explore :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) -> bool {
 	return until(t, f, "results", similar_listed)
 }
 
-deck_bounds :: proc(f: ^Library_Fixture) -> alicorn.Rect {
+deck_node :: proc(f: ^Library_Fixture) -> alicorn.Node_ID {
 	node, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("audition-deck"), .Container)
+	return node
+}
+
+deck_bounds :: proc(f: ^Library_Fixture) -> alicorn.Rect {
+	node := deck_node(f)
 	info, _ := alicorn.node_info(f.h.runtime, node)
 	return info.bounds
 }
@@ -552,19 +568,24 @@ test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing
 	if !explore(t, &f, "bright.wav") { return }
 
 	// Every frame of the change keeps the deck where it was.
-	testing.expect(t, shifting(&f.app), "the change takes time")
-	last := f.app.workspace.list
-	for f.app.shift.at < 0.6 {
+	// The folders are gone from the program at once, and leave the screen after.
+	rt := f.h.runtime
+	_, sidebar := alicorn.node_by_key(rt, alicorn.key_string("library-sidebar"), .Container)
+	testing.expect(t, !sidebar && f.app.folder_node == 0, "the folders take no input")
+	testing.expect(t, moving(&f) && exits(&f) > 0, "the change takes time")
+	for _ in 0..<5 {
 		if !testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok) { return }
+		testing.expect_value(t, f.h.last_turn.descriptions, 0)
 		testing.expect_value(t, deck_bounds(&f), deck)
-		testing.expectf(t, f.app.workspace.list <= last, "the results only narrow: %v after %v", f.app.workspace.list, last)
-		last = f.app.workspace.list
+		for command in rt.display {
+			if command.owner == deck_node(&f) { testing.expect(t, command.translation == {} && command.opacity == 1, "the deck stays") }
+		}
 	}
-	// Turned back half way, it returns from where it is.
-	halfway := f.app.shift.at
+	testing.expect(t, moving(&f), "it is half way")
+	// Turned back half way, the folders return from where they are.
 	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
 	if !until(t, &f, "the folder returns", browsing) { return }
-	testing.expectf(t, f.app.shift.at <= halfway && f.app.shift.at > 0 && f.app.shift.target == 0, "at %v after %v", f.app.shift.at, halfway)
+	testing.expect(t, exits(&f) > 0, "the map and the comparison leave in turn")
 	settle(t, &f)
 	testing.expect_value(t, deck_bounds(&f), deck)
 	testing.expect_value(t, f.app.state.selected.name, "bright.wav")
@@ -577,10 +598,50 @@ test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing
 	testing.expect(t, f.app.folder_node == 0, "the folders are folded away")
 	testing.expect_value(t, len(f.app.sound_map.points), f.app.state.total)
 	testing.expect_value(t, deck_bounds(&f), deck)
-	// At rest it asks for no more frames.
+	// At rest it asks for no more frames, and holds nothing of what left.
+	testing.expect(t, alicorn.motion_exit_stats(rt).resources == 0 && kept(&f) == 0, "no exit or motion is kept")
 	builds := f.app.builds
 	testing.expect_value(t, testui.advance_time(&f.h, 500*time.Millisecond), testui.Status.Ok)
 	testing.expect(t, f.app.builds <= builds+1, "the settled workspace is quiet")
+}
+
+// A match can be followed to its new rank, and what the filters leave out goes.
+@(test)
+test_program_rows_move_to_their_new_place :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	rt := f.h.runtime
+	places :: proc(f: ^Library_Fixture) -> map[string]f32 {
+		found := make(map[string]f32, allocator=context.temp_allocator)
+		for row in f.app.window.entries {
+			node, ok := alicorn.node_by_key(f.h.runtime, alicorn.key_string(row.id), .Button)
+			if !ok { continue }
+			info, _ := alicorn.node_info(f.h.runtime, node)
+			y := info.bounds.y
+			if owner, moved := f.h.runtime.motion_owners[node]; moved { y += owner.presented_translation[1] }
+			found[strings.clone(row.id, context.temp_allocator)] = y
+		}
+		return found
+	}
+	for part in ([]string{"Attack", "Tail", "Overall"}) {
+		before, order := places(&f), make([dynamic]string, context.temp_allocator)
+		for row in f.app.window.entries { append(&order, strings.clone(row.id, context.temp_allocator)) }
+		expect_click(t, &f, part)
+		if !until(t, &f, "the ranking answers", similar_listed) { return }
+		changed := len(order) != len(f.app.window.entries)
+		for row, index in f.app.window.entries { changed ||= index < len(order) && order[index] != row.id }
+		after := places(&f)
+		for id, y in before {
+			if now, stays := after[id]; stays { testing.expectf(t, abs(now-y) < ROW_HEIGHT, "%s: %s jumped from %v to %v", part, id, y, now) }
+		}
+		testing.expect(t, !changed || moving(&f), "a new ranking moves the rows")
+		settle(t, &f)
+	}
+	testing.expect(t, kept(&f) == 0 && !moving(&f), "and leaves nothing running")
 }
 
 @(test)
@@ -591,7 +652,7 @@ test_program_similar_workspace_snaps_for_reduced_motion :: proc(t: ^testing.T) {
 	if !until(t, &f, "the folder lists", browsing) { return }
 	_ = alicorn.style_root_accessibility_set(f.h.runtime, alicorn.Accessibility_Appearance_Preferences{reduce_motion=true})
 	if !explore(t, &f, "bright.wav") { return }
-	testing.expect(t, !shifting(&f.app) && f.app.shift.at == 1, "no frames in between")
+	testing.expect(t, !moving(&f) && exits(&f) == 0, "no frames in between")
 }
 
 @(test)
@@ -621,12 +682,15 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	if !until(t, &f, "it is chosen", proc(app: ^App) -> bool { return app.state.selected_index >= 0 }) { return }
 	testing.expect_value(t, f.app.state.selected.name, name)
 
+	pane, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("chart-pane"), .Container)
 	select_row_by_name(t, &f, "low one.wav")
 	expect_click(t, &f, "Find similar")
 	if !until(t, &f, "it is the reference", proc(app: ^App) -> bool {
 		return similar_listed(app) && path_basename(app.state.similar.reference) == "low one.wav"
 	}) { return }
-	testing.expect(t, f.app.state.similar.can_go_back && !shifting(&f.app), "the workspace stays open")
+	// Only rows come and go. The map and the comparison are the same ones.
+	still, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("chart-pane"), .Container)
+	testing.expect(t, f.app.state.similar.can_go_back && pane != 0 && still == pane, "the workspace stays open")
 	testing.expect_value(t, testui.press_key(&f.h, .Left, alt=true), testui.Status.Ok)
 	if !until(t, &f, "the first reference returns", proc(app: ^App) -> bool {
 		return similar_listed(app) && path_basename(app.state.similar.reference) == "bright.wav"

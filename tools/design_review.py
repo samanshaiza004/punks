@@ -99,8 +99,10 @@ SCENES = {
     "similar-ask": ("Drum kits", INDEX + AWAY, {}),
     "similar": ("Drum kits", SIMILAR + AWAY, {}),
     "similar-attack": ("Drum kits", SIMILAR + click("Attack") + REPLAY + FIRST + AWAY, {}),
-    # Half way between the two workspaces.
-    "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "100"], {"varies": True}),
+    # Part of the way through each change. Alicorn moves these, not Punks.
+    "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "70"], {"varies": True, "running": True}),
+    "similar-closing": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location") + ["--advance", "70"], {"varies": True, "running": True}),
+    "similar-reranking": ("Drum kits", SIMILAR + click("Attack") + wait("Tom 01 - Low.wav") + ["--advance", "60"], {"varies": True, "running": True}),
     # From match to match: the second reference, with the first behind it.
     "similar-again": ("Drum kits", SIMILAR + click("Find similar") + REPLAY + FIRST + AWAY, {}),
     "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
@@ -175,6 +177,8 @@ def capture(exe, fixture, work, out, job, renderer):
     command += ["--capture", os.path.join(destination, "frame"), "--size", size]
     if text_scale != 1.0:
         command += ["--text-scale", str(text_scale)]
+    if options.get("running"):
+        command += ["--motion", "running"]
     command += steps
     started = time.monotonic()
     try:

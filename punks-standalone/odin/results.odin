@@ -91,11 +91,12 @@ punks_entry_button :: proc(
 		style=ui.layout_style(.Row, width=-1, height=ROW_HEIGHT, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
 		state=alicorn.Button_State{selected=selected},
 		content_style=alicorn.button_content_style(.Start, .Center, padding_x=ROW_PADDING, padding_y=0),
-		variant=.Quiet,
+		variant=.Toolbar,
 	)
 	if id == 0 {
 		return false
 	}
+	_ = ui.motion_presence(ctx, id)
 	states: alicorn.Semantic_States
 	if selected { states = alicorn.semantic_states_add(states, .Selected) }
 	_ = alicorn.semantic_collection_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
@@ -203,6 +204,10 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			app.list_node = list.scroll.id
 			first, last := list.first, list.last
 			rows := results_list(app, ctx, list.scroll.id, first, last)
+			// A sound keeps its row while its rank changes, so it can be followed.
+			_ = ui.motion_continuity(ctx, list.content, .Slide)
+			if app.similar_shown != app.state.similar.listed { _ = ui.motion_cut(ctx, list.content) }
+			app.similar_shown = app.state.similar.listed
 			for position := first; position < last; position += 1 {
 				local := position-app.window.offset
 				if local >= 0 && local < len(app.window.entries) &&
