@@ -10,15 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$AlicornRoot = Join-Path $RepoRoot 'vendor/alicorn'
-$AliKitRoot = Join-Path $RepoRoot 'vendor/alicorn-kit'
-$AlicornTools = Join-Path $AlicornRoot 'tools'
-# Also loads common.ps1.
-. (Join-Path $AlicornTools 'app_tools.ps1')
-
-Initialize-AlicornMsvcEnvironment
-$Odin = Resolve-AlicornOdin -Requested $Odin
-$AccessKit = Get-AlicornAccessKit
+$AlicornBuild = Join-Path $RepoRoot 'vendor/alicorn/tools/build.ps1'
 
 $Profile = 'debug'
 $CargoArgs = @('build', '-p', 'punks-caliber')
@@ -43,15 +35,6 @@ try {
         }
     }
 
-    $OdinRoot = Split-Path -Parent $Odin
-    $SDLRuntime = Join-Path $OdinRoot 'vendor/sdl3/SDL3.dll'
-    if (-not (Test-Path -LiteralPath $SDLRuntime -PathType Leaf)) {
-        throw "SDL3.dll was not found at '$SDLRuntime'. Use a complete Odin distribution with vendor/sdl3."
-    }
-    if ((Get-Item -LiteralPath $SDLRuntime).Length -lt 100000) {
-        throw "SDL3.dll at '$SDLRuntime' appears to be a Git LFS pointer, not a runtime."
-    }
-
     if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
         $OutputDirectory = Join-Path $RepoRoot "target/windows-x86_64/$Profile"
     } elseif (-not [IO.Path]::IsPathRooted($OutputDirectory)) {
@@ -59,55 +42,42 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $Executable = Join-Path $OutputDirectory 'punks.exe'
-    $PreviousLib = $env:LIB
-    if ([string]::IsNullOrWhiteSpace($PreviousLib)) {
-        $env:LIB = $CargoOutput
-    } else {
-        $env:LIB = "$CargoOutput;$PreviousLib"
+    $OdinArgs = @("-collection:alikit=$(Join-Path $RepoRoot 'vendor/alicorn-kit')", "-extra-linker-flags:/LIBPATH:`"$CargoOutput`"")
+    if ($Capture) { $OdinArgs += '-define:ALICORN_CAPTURE=true' }
+    if (-not $Release) { $OdinArgs += @('-debug', "-pdb-name:$(Join-Path $OutputDirectory 'punks.pdb')") }
+    $Json = & $AlicornBuild -PrintConfig -WebGPU -Release:$Release -Odin $Odin -OdinArgs $OdinArgs
+    $Config = $Json | Out-String | ConvertFrom-Json
+    if ($Config.schemaVersion -ne 1) { throw "Unsupported Alicorn build contract schemaVersion '$($Config.schemaVersion)'." }
+    $Odin = $Config.odin.executable
+    $Arguments = @($Config.odin.compilerArguments)
+    foreach ($File in $Config.runtimeFiles) {
+        if (-not $File.source) { throw "Alicorn needs $($File.name), which was not found." }
+        Copy-Item -LiteralPath $File.source -Destination (Join-Path $OutputDirectory $File.name) -Force
     }
-    $BuildArgs = @(
-        'build',
-        'punks-standalone/odin',
-        "-collection:alicorn=$AlicornRoot",
-        "-collection:alikit=$AliKitRoot"
-    )
-    # The static wgpu-native and AccessKit libraries define the same Rust
-    # symbols, so WebGPU uses Odin's shared runtime.
-    $BuildArgs += @($AccessKit.CompilerArguments) + '-define:WGPU_SHARED=true'
-    if ($Capture) { $BuildArgs += '-define:ALICORN_CAPTURE=true' }
-    $BuildArgs += "-out:$Executable"
-    if ($Release) {
-        $BuildArgs += '-o:speed'
-    } else {
-        $BuildArgs += @('-debug', "-pdb-name:$(Join-Path $OutputDirectory 'punks.pdb')")
-    }
-    try {
-        & $Odin @BuildArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Odin failed to build the Punks native frontend (exit $LASTEXITCODE)."
-        }
-        if ($TestUi) {
-            Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
-            Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
-            Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
-            & $Odin test punks-standalone/odin "-collection:alicorn=$AlicornRoot" "-collection:alikit=$AliKitRoot" @($AccessKit.CompilerArguments) '-define:WGPU_SHARED=true' "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
-            if ($LASTEXITCODE -ne 0) { throw "Punks UI regression tests failed (exit $LASTEXITCODE)." }
-        }
-    } finally {
-        if ([string]::IsNullOrWhiteSpace($PreviousLib)) {
-            Remove-Item Env:LIB -ErrorAction SilentlyContinue
-        } else {
-            $env:LIB = $PreviousLib
-        }
-    }
-
-    Copy-Item -LiteralPath $SDLRuntime -Destination (Join-Path $OutputDirectory 'SDL3.dll') -Force
     Copy-Item -LiteralPath $CaliberRuntime -Destination (Join-Path $OutputDirectory 'punks_caliber.dll') -Force
-    Stage-AlicornWgpuRuntime -Odin $Odin -Executable $Executable
+    $LicenseDirectory = Join-Path $OutputDirectory 'licenses'
+    New-Item -ItemType Directory -Force -Path $LicenseDirectory | Out-Null
+    foreach ($Notice in $Config.licenses) {
+        if (-not $Notice.source) { throw "The $($Notice.component) notice was not found." }
+        Copy-Item -LiteralPath $Notice.source -Destination (Join-Path $LicenseDirectory $Notice.name) -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'LICENSE') -Destination (Join-Path $LicenseDirectory 'Punks-LICENSE.txt') -Force
+    foreach ($Name in 'LICENSE-APACHE', 'LICENSE-MIT') {
+        Copy-Item -LiteralPath (Join-Path $RepoRoot "vendor/caliber/$Name") -Destination (Join-Path $LicenseDirectory "Caliber-$Name.txt") -Force
+    }
+    Copy-Item -LiteralPath (Join-Path $RepoRoot 'vendor/alicorn-kit/LICENSE') -Destination (Join-Path $LicenseDirectory 'AliKit-LICENSE.txt') -Force
+    & $Odin build punks-standalone/odin @Arguments "-out:$Executable"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Odin failed to build the Punks native frontend (exit $LASTEXITCODE)."
+    }
+    if ($TestUi) {
+        & $Odin test punks-standalone/odin @Arguments "-out:$(Join-Path $OutputDirectory 'punks-ui-tests.exe')"
+        if ($LASTEXITCODE -ne 0) { throw "Punks UI regression tests failed (exit $LASTEXITCODE)." }
+    }
 
     Write-Host "Built runnable Windows x64 folder: $OutputDirectory"
     Write-Host "Executable: $Executable"
-    Write-Host 'Runtime files: SDL3.dll, wgpu_native.dll, punks_caliber.dll'
+    Write-Host "Runtime files: $((@($Config.runtimeFiles.name) + 'punks_caliber.dll') -join ', ')"
 } finally {
     Pop-Location
 }
