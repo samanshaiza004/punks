@@ -4,7 +4,7 @@ The listening deck uses signed min/max peaks rather than symmetric magnitude
 bars. Prepared playback windows provide a 512-pair overview. The background
 full-source analyzer retains 65,536 pairs in its versioned cache, giving the
 waveform more detail as the visible time range narrows. Older 512-pair cache
-entries are recomputed. A bounded GPU geometry surface draws up to 512 visible
+entries are recomputed. A described canvas (`ui.canvas`) draws up to 512 visible
 envelope columns (roughly one per 1.5 logical units), aggregating only the
 source buckets inside the current view. Positive-only samples stay above the
 center; negative excursions stay below it. The combined channel envelope
@@ -19,8 +19,9 @@ small independent surface. Caliber publishes a changed waveform resource only
 when source identity, axis, or peak resolution changes, not on ordinary
 position or volume publications.
 
-A second GPU surface draws progress and the playhead. Peak geometry changes only
-when the waveform resource, allocated size, or theme changes. Ordinary playback
+A second canvas draws progress and the playhead. Both are described with the rest
+of the deck. Alicorn compares the commands, so peak geometry changes only when the
+peaks, visible range, size or theme changes, and Punks keeps no copy of any of them. Ordinary playback
 state publications still request an application description at the existing
 backend cadence; this stage does not claim to eliminate those builds. Repeated
 playhead updates do not replace the peak payload or upload another peak mesh.

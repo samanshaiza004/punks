@@ -6,7 +6,6 @@ import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
 WAVEFORM_HEIGHT :: 100
-WAVEFORM_BARS :: 512
 
 audition_playback_progress :: proc(playback: Playback) -> (fraction: f32, available: bool) {
 	if playback.status != "playing" && playback.status != "paused" { return }
