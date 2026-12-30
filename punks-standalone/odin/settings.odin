@@ -101,8 +101,7 @@ render_pin :: proc(app: ^App, ctx: ^ui.UI) {
 	tip := "Unpin (Ctrl+Shift+P)" if app.pinned else "Keep on top (Ctrl+Shift+P)"
 	unavailable := app.pin_refused && !app.pinned
 	if unavailable { tip = PIN_REFUSED }
-	if key_button(app, ctx, "Always on top", "window-pin", 32, 30, {glyph=.Pinned if app.pinned else .Pin,
-		quiet=true, bare=true, toggle=true, held=app.pinned, disabled=unavailable, tip=tip}) {
+	if key_button(app, ctx, "Always on top", "window-pin", 32, 30, {glyph=.Pinned if app.pinned else .Pin, held=app.pinned, disabled=unavailable, tip=tip, kind=.Switch}, MARK) {
 		pin_toggle(app)
 	}
 }
@@ -146,8 +145,7 @@ settings_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Po
 render_settings_gear :: proc(app: ^App, ctx: ^ui.UI) {
 	// It also closes what it opened, so the drawer needs no key for that.
 	name := "Close settings" if app.settings_open else "Settings"
-	if key_button(app, ctx, name, "settings-gear", 32, 30, {glyph=.Gear, quiet=true, bare=true, held=app.settings_open,
-		tip=fmt.tprintf("%s (Ctrl+,)", name)}) {
+	if key_button(app, ctx, name, "settings-gear", 32, 30, {glyph=.Gear, held=app.settings_open, tip=fmt.tprintf("%s (Ctrl+,)", name)}, MARK) {
 		settings_toggle(app, ctx.runtime)
 	}
 }
@@ -175,17 +173,16 @@ render_settings :: proc(app: ^App, ctx: ^ui.UI) {
 	_ = alicorn.position_child(ctx, scrim, alicorn.positioned(0, top))
 
 	drawer: alicorn.Node_ID
-	if ui.panel(ctx, key="settings-drawer", width=width, height=height, clip=true, fill=ui.rgb(BODY), label="Settings") {
+	if ui.panel(ctx, key="settings-drawer", width=width, height=height, clip=true, fill=ui.rgb(BODY), shadow={offset={-7, 0}, softness=5, color={0, 0, 0, 0.55}}, label="Settings") {
 		drawer = ui.current_container(ctx)
 		_ = ui.motion_presence(ctx, drawer, {width, 0})
 		if ui.row(ctx, key="settings-heading", height=48*scale, gap=8, align=.Center, clip=true) {
-			_ = ui.text(ctx, "", key="settings-heading-inset", style=ui.layout_style(width=padding-8))
+			space(ctx, "settings-heading-inset", width=padding-8)
 			if app.settings_unreadable {
-				if key_button(app, ctx, "Back to settings", "settings-back", 32, 32, {glyph=.Back, quiet=true, tip="Back to settings"}) { settings_report(app, false) }
+				if key_button(app, ctx, "Back to settings", "settings-back", 32, 32, {glyph=.Back, tip="Back to settings"}, SOFT) { settings_report(app, false) }
 			}
-			_ = ui.text(ctx, "Files that could not be read" if app.settings_unreadable else "Settings", key="settings-title", size=SIZE_NAME, style=ui.layout_style(grow=1),
-				text_style=alicorn.Text_Style{font_weight=700, overflow=.Ellipsis})
-			_ = ui.text(ctx, "", key="settings-heading-end", style=ui.layout_style(width=0))
+			_ = say(ctx, .Title, "Files that could not be read" if app.settings_unreadable else "Settings", "settings-title", grow=1)
+			space(ctx, "settings-heading-end", width=0)
 		}
 		rule(ctx, "settings-heading-rule")
 		if app.settings_unreadable {
@@ -221,19 +218,13 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 
 	settings_title(ctx, "LIST", "settings-list", scale)
 	if ui.row(ctx, key="settings-density", height=(GROUP_KEY_HEIGHT+8)*scale, gap=10, align=.Center) {
-		_ = ui.text(ctx, "Rows", key="settings-density-label", size=SIZE_CONTROL, style=ui.layout_style(grow=1))
+		_ = say(ctx, .Body, "Rows", "settings-density-label", grow=1)
 		key_width := min(88*scale, (width-50*scale)/3)
-		if ui.panel(ctx, key="settings-density-group", width=group_width(3, key_width), height=GROUP_KEY_HEIGHT*scale+2*GROUP_PADDING,
-			padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
-			if ui.row(ctx, key="settings-density-keys", height=GROUP_KEY_HEIGHT*scale) {
-				for choice in ([3][2]string{{"Compact", "compact"}, {"Comfortable", "comfortable"}, {"Spacious", "spacious"}}) {
-					held := s.density == choice[1]
-					if key_button(app, ctx, choice[0], choice[1], key_width, GROUP_KEY_HEIGHT*scale,
-						{label=choice[0], held=held, radio=true, quiet=true}) && !held {
-						s.density, changed = choice[1], true
-					}
-				}
-			}
+		densities := [3]string{"compact", "comfortable", "spacious"}
+		keys := [3]Segment{{label="Compact"}, {label="Comfortable"}, {label="Spacious"}}
+		for &k, i in keys { k.key, k.held = densities[i], s.density == densities[i] }
+		if pressed, _, ok := segments(app, ctx, "settings-density-group", keys[:], key_width, GROUP_KEY_HEIGHT*scale, .Choice); ok {
+			s.density, changed = densities[pressed], true
 		}
 	}
 	changed |= settings_check(ctx, "Waveforms", &s.show_waveforms)
@@ -298,12 +289,11 @@ shortcuts := [?]struct{ does, keys: string }{
 @(private="file")
 settings_title :: proc(ctx: ^ui.UI, text, key: string, scale: f32, first := false) {
 	if !first {
-		_ = ui.text(ctx, "", key=fmt.tprintf("%s-space", key), style=ui.layout_style(height=12))
+		space(ctx, fmt.tprintf("%s-space", key), height=12)
 		rule(ctx, fmt.tprintf("%s-rule", key))
-		_ = ui.text(ctx, "", key=fmt.tprintf("%s-inset", key), style=ui.layout_style(height=8))
+		space(ctx, fmt.tprintf("%s-inset", key), height=8)
 	}
-	_ = ui.text(ctx, text, key=key, size=SIZE_META, style=ui.layout_style(height=24*scale), font=.Monospace,
-		text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700}, color=ui.rgb(INK))
+	_ = say(ctx, .Figure, text, key, height=24*scale, weight=700, color=INK)
 }
 
 @(private="file")
@@ -313,31 +303,24 @@ settings_check :: proc(ctx: ^ui.UI, label: string, value: ^bool, disabled := fal
 
 @(private="file")
 settings_note :: proc(ctx: ^ui.UI, text, key: string) {
-	_ = ui.text(ctx, text, key=key, size=SIZE_META, color=ui.rgb(SETTINGS_QUIET), style=ui.layout_style(width=-1))
+	_ = say(ctx, .Note, text, key, width=-1, color=SETTINGS_QUIET, wraps=true)
 }
 
 @(private="file")
 settings_fact :: proc(ctx: ^ui.UI, name, value, key: string, scale: f32) {
 	if ui.row(ctx, key=key, height=28*scale, gap=12, align=.Center, clip=true) {
-		_ = ui.text(ctx, name, key="fact-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		_ = ui.text(ctx, value, key="fact-value", size=SIZE_META, font=.Monospace, color=ui.rgb(SETTINGS_QUIET),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		_ = say(ctx, .Body, name, "fact-name", grow=1)
+		_ = say(ctx, .Figure, value, "fact-value", color=SETTINGS_QUIET)
 	}
 }
 
 // settings_row is a fact that leads somewhere.
 @(private="file")
 settings_row :: proc(ctx: ^ui.UI, name, value, key: string, scale: f32) -> bool {
-	id, pressed := alicorn.button_begin(ctx, "", key=alicorn.key_string(key),
-		style=ui.layout_style(.Row, width=-1, height=28*scale, gap=12, align=.Center, clip=true),
-		content_style=alicorn.button_content_style(.Start, .Center, padding_x=0, padding_y=0), variant=.Default)
-	if id == 0 { return false }
-	_ = alicorn.semantic_description(ctx, .Button, fmt.tprintf("%s, %s", name, value), actions=alicorn.semantic_actions_add({}, .Press))
-	_ = alicorn.tooltip(ctx, "Show these files")
-	_ = ui.text(ctx, name, key="row-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1), decorative=true,
-		text_style=alicorn.Text_Style{overflow=.Ellipsis})
-	_ = ui.text(ctx, value, key="row-value", size=SIZE_META, font=.Monospace, color=ui.rgb(PLAY), decorative=true)
+	open, pressed := link_begin(ctx, fmt.tprintf("%s, %s", name, value), key, "Show these files", 28*scale)
+	if !open { return false }
+	_ = say(ctx, .Body, name, "row-name", grow=1, decorative=true)
+	_ = say(ctx, .Figure, value, "row-value", color=PLAY, decorative=true)
 	alicorn.button_end(ctx)
 	return pressed
 }
@@ -346,8 +329,7 @@ settings_row :: proc(ctx: ^ui.UI, name, value, key: string, scale: f32) -> bool 
 @(private="file")
 settings_shortcut :: proc(ctx: ^ui.UI, name, keys, key: string, scale: f32) {
 	if ui.row(ctx, key=key, height=28*scale, gap=6, align=.Center, clip=true) {
-		_ = ui.text(ctx, name, key="shortcut-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		_ = say(ctx, .Body, name, "shortcut-name", grow=1)
 		rest := keys
 		for i := 0; len(rest) > 0; i += 1 {
 			cap := rest
@@ -355,7 +337,7 @@ settings_shortcut :: proc(ctx: ^ui.UI, name, keys, key: string, scale: f32) {
 			width := max(22*scale, text_width(ctx.runtime, cap, SIZE_LABEL*scale, 400, .Monospace)+12)
 			if ui.panel(ctx, key=fmt.tprintf("shortcut-cap-%d", i), width=width, height=20*scale, radius=3,
 				fill=ui.rgb(KEY), stroke=ui.border(1, ui.rgb(RULE)), align=.Center, justify=.Center, label="shortcut-cap") {
-				_ = ui.text(ctx, cap, key="shortcut-key", size=SIZE_LABEL, font=.Monospace, color=ui.rgb(SETTINGS_QUIET))
+				_ = say(ctx, .Tick, cap, "shortcut-key", color=SETTINGS_QUIET)
 			}
 		}
 	}
@@ -376,17 +358,11 @@ settings_files :: proc(app: ^App, ctx: ^ui.UI, scale: f32) {
 	}
 	settings_note(ctx, "These may be damaged, or in a form Punks does not play. Nothing was changed.", "settings-files-about")
 	for file in report.unreadable {
-		id, pressed := alicorn.button_begin(ctx, "", key=alicorn.key_string(file.path),
-			style=ui.layout_style(.Column, width=-1, height=44*scale, gap=2, clip=true),
-			content_style=alicorn.button_content_style(.Start, .Center, padding_x=0, padding_y=0), variant=.Default)
-		if id == 0 { continue }
 		name := path_basename(file.path)
-		_ = alicorn.semantic_description(ctx, .Button, name, description=file.why, actions=alicorn.semantic_actions_add({}, .Press))
-		_ = alicorn.tooltip(ctx, file.path)
-		_ = ui.text(ctx, name, key="file-name", size=SIZE_CONTROL, style=ui.layout_style(width=-1), decorative=true,
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		_ = ui.text(ctx, file.why, key="file-why", size=SIZE_META, color=ui.rgb(SETTINGS_QUIET), style=ui.layout_style(width=-1), decorative=true,
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		open, pressed := link_begin(ctx, name, file.path, file.path, 44*scale, stacked=true, about=file.why)
+		if !open { continue }
+		_ = say(ctx, .Body, name, "file-name", width=-1, decorative=true)
+		_ = say(ctx, .Note, file.why, "file-why", width=-1, color=SETTINGS_QUIET, decorative=true)
 		alicorn.button_end(ctx)
 		if pressed {
 			separator := `\` if strings.contains(report.library, `\`) else "/"

@@ -24,7 +24,7 @@ App :: struct {
 	worker: ^thread.Thread,
 	waker: ui.Application_Waker,
 	search: ui.Text_Buffer,
-	theme, row_theme, list_theme: alicorn.Style_Theme_ID,
+	theme, list_theme: alicorn.Style_Theme_ID,
 	glyphs: [Glyph][Glyph_Ink]alicorn.Image_Handle,
 	title_bar_lit: bool,
 	viewport_width: int,

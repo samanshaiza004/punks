@@ -142,12 +142,10 @@ render_breadcrumbs :: proc(app: ^App, ctx: ^ui.UI, shown: int, available: f32) {
 		if exploring {
 			if crumb(app, ctx, "Favorites", 0xB000, crumb_width("Favorites", scale), false) { close_similar(app) }
 		} else {
-			_ = ui.text(ctx, "Favorites", key="location-favorites", size=SIZE_CONTROL,
-				style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+			_ = say(ctx, .Strong, "Favorites", "location-favorites", grow=1)
 		}
 	} else if count == 0 {
-		_ = ui.text(ctx, "Choose a folder to start browsing", size=SIZE_CONTROL, color=ui.rgb(INK_2),
-			style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		_ = say(ctx, .Body, "Choose a folder to start browsing", "location-none", grow=1, color=INK_2)
 	} else {
 		// The root, an ellipsis for what is left out, and the last few.
 		first := max(0, count-shown)
@@ -171,8 +169,7 @@ render_breadcrumbs :: proc(app: ^App, ctx: ^ui.UI, shown: int, available: f32) {
 	}
 	if exploring {
 		slash(ctx, 0xA7FF)
-		_ = ui.text(ctx, similar_crumb(app), key="location-similar", size=SIZE_CONTROL,
-			style=ui.layout_style(width=crumb_width(similar_crumb(app), scale)), text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		_ = say(ctx, .Strong, similar_crumb(app), "location-similar", width=crumb_width(similar_crumb(app), scale))
 	}
 }
 
@@ -208,7 +205,7 @@ render_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 			}
 			if ui.row(ctx, key="search-toolbar", grow=1, height=height, gap=8, align=.Center, justify=.End if exploring else .Start, clip=true, label="search-toolbar") {
 				if exploring {
-					if width >= 860*scale { _ = panel_label(ctx, "MATCH", "similar-match-label") }
+					if width >= 860*scale { _ = say(ctx, .Heading, "MATCH", "similar-match-label") }
 					similar_choices(app, ctx, scale)
 					toolbar_count(app, ctx)
 				} else {
@@ -245,7 +242,7 @@ render_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 }
 
 toolbar_inset :: proc(ctx: ^ui.UI, key: string) {
-	_ = ui.text(ctx, "", key=key, style=ui.layout_style(width=2))
+	space(ctx, key, width=2)
 }
 
 // The arrows go through folders, or through the references of a search by sound.
@@ -259,14 +256,13 @@ toolbar_arrows :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 		forward_tip = "Next reference (Alt+Right)"
 		back, forward = true, app.state.similar.can_go_forward
 	}
-	if key_button(app, ctx, "Back", "navigate-back", 32, height, {glyph=.Back, quiet=true, disabled=!back, tip=back_tip}) {
+	if key_button(app, ctx, "Back", "navigate-back", 32, height, {glyph=.Back, disabled=!back, tip=back_tip}, SOFT) {
 		go_through_history(app, false)
 	}
-	if key_button(app, ctx, "Forward", "navigate-forward", 32, height, {glyph=.Forward, quiet=true, disabled=!forward, tip=forward_tip}) {
+	if key_button(app, ctx, "Forward", "navigate-forward", 32, height, {glyph=.Forward, disabled=!forward, tip=forward_tip}, SOFT) {
 		go_through_history(app, true)
 	}
-	if key_button(app, ctx, "Up", "navigate-up", 32, height,
-		{glyph=.Up, quiet=true, disabled=exploring || !app.state.can_navigate_up, tip="Up one folder"}) {
+	if key_button(app, ctx, "Up", "navigate-up", 32, height, {glyph=.Up, disabled=exploring || !app.state.can_navigate_up, tip="Up one folder"}, SOFT) {
 		send(app, Command{op="up"})
 	}
 }
@@ -278,15 +274,14 @@ toolbar_count :: proc(app: ^App, ctx: ^ui.UI) {
 	plural := "es" if app.state.similar.listed else "s"
 	message := similar_message(app) if app.state.similar.listed else ""
 	if len(message) == 0 { message = fmt.tprintf("%s %s%s", grouped(count), thing, "" if count == 1 else plural) }
-	_ = ui.text(ctx, message, key="result-count", size=SIZE_META, font=.Monospace,
-		color=ui.rgb(INK_2), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+	_ = say(ctx, .Figure, message, "result-count")
 	if app.state.similar.listed { _ = alicorn.tooltip(ctx, fmt.tprintf("From %s, closest first", app.state.similar.library)) }
 }
 
 toolbar_open :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 	// With no folder yet, the results area offers it instead.
 	if len(app.state.breadcrumbs) == 0 { return }
-	if key_button(app, ctx, "Open folder", "open-folder", 100*text_scale(ctx.runtime), height, {label="Open folder", quiet=true}) {
+	if key_button(app, ctx, "Open folder", "open-folder", 100*text_scale(ctx.runtime), height, {label="Open folder"}, SOFT) {
 		open_folder(app, ui.window_of(ctx))
 	}
 }
@@ -311,10 +306,9 @@ toolbar_search :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 			hint := alicorn.container_begin(ctx, .Container, key="search-hint",
 				style=ui.layout_style(.Row, height=height, padding=8, gap=6, align=.Center, clip=true))
 			_ = ui.icon(ctx, .Search, key=alicorn.key_string("search-hint-icon"), size=14)
-			_ = ui.text(ctx, "Search favorites" if app.state.favorites_listed else "Search this folder…", key="search-hint-text", size=SIZE_CONTROL, color=ui.rgb(INK_2),
-				decorative=true, style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+			_ = say(ctx, .Body, "Search favorites" if app.state.favorites_listed else "Search this folder…", "search-hint-text", grow=1, color=INK_2, decorative=true)
 			if app.viewport_width >= 860 {
-				_ = ui.text(ctx, "Ctrl+F", key="search-hint-key", size=SIZE_LABEL, font=.Monospace, color=ui.rgb(EDGE), decorative=true)
+				_ = say(ctx, .Tick, "Ctrl+F", "search-hint-key", color=EDGE, decorative=true)
 			}
 			alicorn.container_end(ctx)
 			_ = alicorn.grid_cell(ctx, hint, 0, 0)
@@ -360,8 +354,7 @@ render_favorites_item :: proc(app: ^App, ctx: ^ui.UI) {
 			content_style=alicorn.button_content_style(.Start, .Center, padding_x=6, padding_y=0)) {
 			send(app, Command{op="close_favorites" if listed else "show_favorites"})
 		}
-		_ = ui.text(ctx, fmt.tprintf("%d", app.state.favorite_count), key="sidebar-favorite-count", size=SIZE_META,
-			font=.Monospace, color=ui.rgb(INK_2))
+		_ = say(ctx, .Figure, fmt.tprintf("%d", app.state.favorite_count), "sidebar-favorite-count")
 	}
 }
 
@@ -379,18 +372,17 @@ render_sidebar :: proc(app: ^App, ctx: ^ui.UI) {
 	) {
 		render_favorites_item(app, ctx)
 		rule(ctx, "sidebar-favorites-rule")
-		_ = panel_label(ctx, "LIBRARY", "sidebar-library-label")
+		_ = say(ctx, .Heading, "LIBRARY", "sidebar-library-label")
 		location := "No folder selected"
 		if len(app.state.breadcrumbs) > 0 {
 			location = app.state.breadcrumbs[len(app.state.breadcrumbs)-1]
 		}
-		_ = ui.text(ctx, location, key="sidebar-location", size=SIZE_FOLDER+0.5, style=ui.layout_style(width=-1),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		_ = say(ctx, .Strong, location, "sidebar-location", size=SIZE_FOLDER+0.5)
 		rule(ctx, "sidebar-rule", RULE)
-		_ = panel_label(ctx, "FOLDERS", "sidebar-folders-label")
+		_ = say(ctx, .Heading, "FOLDERS", "sidebar-folders-label")
 		if len(app.state.breadcrumbs) == 0 {
 			app.folder_node = 0
-			_ = ui.text(ctx, "Open a sample folder to browse its subfolders.", size=SIZE_CONTROL, color=ui.rgb(INK_2))
+			_ = say(ctx, .Body, "Open a sample folder to browse its subfolders.", "sidebar-empty", color=INK_2, wraps=true)
 		} else {
 			// Folder names are navigation: smaller than the results they lead to.
 			scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{

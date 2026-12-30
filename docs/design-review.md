@@ -19,6 +19,10 @@ Each capture writes `frame.png`, `tree.json` and `metrics.json`; a run adds
 lists it and exits with status 1. At 360 pixels wide a failure can be the
 finding: a control that cannot be reached.
 
+`--extra` passes more options to every capture and takes each scene at one size, to
+review other conditions: `--extra " --scale 2"`, `--extra " --contrast increased"` or
+`--extra " --transparency reduced"` (the space keeps Python from reading an option).
+
 The `required` matrix is every scene at 1100x760, plus library, selected,
 similar and filters at 360x720, 800x600, 1920x1080 and 1100x760 with text at 1.5. `full` adds
 960x720 and 1280x800.
@@ -35,6 +39,7 @@ and a few stable keys; update the table when a redesign renames one.
 | `folder` | A folder of drum sounds |
 | `selected` | A sound selected, played to its end |
 | `playing` | A loop mid-playback (differs between runs) |
+| `played` | A loop heard to its middle |
 | `search` | Filename search with duplicate names |
 | `no-results` | A search that matches nothing |
 | `similar-ask` | Search by sound in a folder not indexed yet |

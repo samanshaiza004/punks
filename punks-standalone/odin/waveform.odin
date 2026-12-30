@@ -132,13 +132,7 @@ format_audio_time :: proc(seconds: f64) -> string {
 	return fmt.tprintf("%d:%02d.%02d", centiseconds/6000, (centiseconds/100)%60, centiseconds%100)
 }
 
-// A zoom key beside the waveform.
-waveform_zoom_key :: proc(app: ^App, ctx: ^ui.UI, name, key, label, help: string, disabled: bool, zoom: f32, height: f32) {
-	if key_button(app, ctx, name, key, ZOOM_KEY_WIDTH, height, {label=label, disabled=disabled, quiet=true, tip=help}) {
-		waveform_zoom_to(app, zoom)
-	}
-}
-
+WAVE_FADE :: 0.035
 ZOOM_KEY_WIDTH :: 30
 WAVEFORM_ZOOM_WIDTH :: 3*ZOOM_KEY_WIDTH+2*GROUP_PADDING
 
@@ -178,23 +172,21 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			if len(placeholder) > 0 {
 				// Keyed by its words: a centred grid cell keeps the width it first
 				// measured, so changed text in the same node is clipped or invisible.
-				placeholder_id := ui.text(ctx, placeholder, key=alicorn.key_string(placeholder), size=SIZE_CONTROL,
-					style=ui.layout_style(height=24*layout.text_scale), text_style=alicorn.Text_Style{overflow=.Ellipsis},
-					color=ui.rgb(DANGER if view.deck == .Load_Failed else INK_2))
+				placeholder_id := say(ctx, .Body, placeholder, placeholder, height=24*layout.text_scale, color=DANGER if view.deck == .Load_Failed else INK_2)
 				if view.deck == .Load_Failed { _ = alicorn.tooltip(ctx, placeholder) }
 				_ = alicorn.grid_cell(ctx, placeholder_id, 0, 0, align_x=.Center, align_y=.Center)
 			}
 			alicorn.grid_end(ctx)
 		}
 		zoom_height := GROUP_KEY_HEIGHT*layout.text_scale
-		if ui.panel(ctx, key="waveform-zoom-group", width=WAVEFORM_ZOOM_WIDTH, height=zoom_height+2*GROUP_PADDING,
-			padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
-		if ui.row(ctx, key="waveform-zoom-controls", height=zoom_height, align=.Center, clip=true) {
-			fitted := !ready || zoom <= 1.001
-			waveform_zoom_key(app, ctx, "Zoom out", "waveform-zoom-out", "−", "Zoom out", fitted, zoom/1.25, zoom_height)
-			waveform_zoom_key(app, ctx, "Fit waveform", "waveform-zoom-fit", "Fit", "Fit the entire recording", fitted, 1, zoom_height)
-			waveform_zoom_key(app, ctx, "Zoom in", "waveform-zoom-in", "+", "Zoom in", !ready || zoom >= 127.999, zoom*1.25, zoom_height)
+		fitted := !ready || zoom <= 1.001
+		keys := [?]Segment{
+			{label="−", name="Zoom out", key="waveform-zoom-out", tip="Zoom out", disabled=fitted},
+			{label="Fit", name="Fit waveform", key="waveform-zoom-fit", tip="Fit the entire recording", disabled=fitted},
+			{label="+", name="Zoom in", key="waveform-zoom-in", tip="Zoom in", disabled=!ready || zoom >= 127.999},
 		}
+		if pressed, _, ok := segments(app, ctx, "waveform-zoom-group", keys[:], ZOOM_KEY_WIDTH, zoom_height, .Action); ok {
+			waveform_zoom_to(app, [3]f32{zoom/1.25, 1, zoom*1.25}[pressed])
 		}
 	}
 	render_time_axis(app, ctx, layout)
@@ -212,8 +204,7 @@ render_time_axis :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	start, duration := waveform_visible_interval(app)
 	ready := waveform_ready(app)
 	mark :: proc(ctx: ^ui.UI, key, value: string, width: f32) {
-		_ = ui.text(ctx, value, key=key, size=SIZE_LABEL, font=.Monospace, style=ui.layout_style(width=width),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+		_ = say(ctx, .Tick, value, key, width=width)
 	}
 	from, zoomed, to := "", "", ""
 	if ready {
@@ -228,8 +219,7 @@ render_time_axis :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			mark(ctx, "waveform-middle-time", zoomed, 60*scale)
 		}
 		if ui.row(ctx, key="waveform-axis-end", width=60*scale, height=layout.axis, justify=.End, clip=true) {
-			_ = ui.text(ctx, to, key="waveform-end-time", size=SIZE_LABEL, font=.Monospace,
-				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+			_ = say(ctx, .Tick, to, "waveform-end-time")
 		}
 		if ui.panel(ctx, key="waveform-axis-inset", width=WAVEFORM_ZOOM_WIDTH, height=1, fill=CLEAR) {}
 	}
@@ -246,7 +236,13 @@ waveform_peaks :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alic
 	ui.line(&c, {0, 0.5}, {1, 0.5}, {accent.r, accent.g, accent.b, 0.2})
 	if ready {
 		start, span := waveform_view_fraction(app)
+		// An end fades where the sound goes on past it.
+		before, after := start > 0.0005, start+span < 0.9995
+		if before { ui.canvas_gradient_push(&c, {0, 0}, {WAVE_FADE, 0}, {{1, 1, 1, 0}, {1, 1, 1, 1}}) }
+		if after { ui.canvas_gradient_push(&c, {1, 0}, {1-WAVE_FADE, 0}, {{1, 1, 1, 0}, {1, 1, 1, 1}}) }
 		ui.canvas_waveform(&c, app.waveform.peaks, start, span, accent, 1.25)
+		if after { ui.canvas_gradient_pop(&c) }
+		if before { ui.canvas_gradient_pop(&c) }
 	}
 	ui.canvas_inset_pop(&c)
 	return c.node
@@ -260,7 +256,10 @@ waveform_playhead :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> a
 	x := f32((waveform_position(app)-start)/duration)
 	if x >= 0 && x <= 1 {
 		ui.canvas_inset_push(&c, 8, 4)
-		ui.rectangle(&c, {0, 0, x, 1}, {accent.r, accent.g, accent.b, 0.12})
+		// What was heard is tinted, most of all just behind the playhead.
+		ui.canvas_gradient_push(&c, {0, 0}, {x, 0}, {{1, 1, 1, 0.35}, {1, 1, 1, 0.5}, {1, 1, 1, 1.0}})
+		ui.rectangle(&c, {0, 0, x, 1}, {accent.r, accent.g, accent.b, 0.20})
+		ui.canvas_gradient_pop(&c)
 		ui.line(&c, {x, 0}, {x, 1}, accent, 2)
 		ui.canvas_inset_pop(&c)
 		ui.canvas_inset_push(&c, 8, 5)

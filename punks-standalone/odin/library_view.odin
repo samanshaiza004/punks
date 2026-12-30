@@ -107,23 +107,22 @@ render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
 	scale := text_scale(ctx.runtime)
 	height := status_height(app, ctx.runtime)
 	if ui.row(ctx, key="status-row", height=height, gap=10, align=.Center, clip=true) {
-		_ = ui.text(ctx, "", key="status-inset", style=ui.layout_style(width=0))
-		_ = ui.text(ctx, message, size=SIZE_META, key="application-status",
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+		space(ctx, "status-inset", width=0)
+		_ = say(ctx, .Note, message, "application-status")
 		if len(offer) > 0 {
 			updates := app.state.indexing.indexed
 			width := 62*scale if updates else min(text_width(ctx.runtime, offer, SIZE_CONTROL*scale, 600)+16, f32(app.viewport_width)-24)
-			if key_button(app, ctx, "Update index" if updates else offer, "update-index", width, height-2, {label=offer, quiet=!updates, tip=INDEX_TIP}) {
+			if key_button(app, ctx, "Update index" if updates else offer, "update-index", width, height-2, {label=offer, tip=INDEX_TIP}, SOLID if updates else SOFT) {
 				send(app, Command{op="index_sounds"})
 			}
 		}
-		_ = ui.text(ctx, "", key="status-space", style=ui.layout_style(width=0, grow=1))
+		space(ctx, "status-space", width=0, grow=1)
 		// Not an error: browsing and search work without a device.
 		if len(view.notice) > 0 {
 			_ = ui.box(ctx, key="audio-notice-lamp", size=8, radius=4, fill=CLEAR, stroke=ui.border(2, ui.rgb(DANGER)))
-			_ = ui.text(ctx, "Audio output unavailable", size=SIZE_META, key="audio-notice", color=ui.rgb(INK_2))
+			_ = say(ctx, .Note, "Audio output unavailable", "audio-notice")
 			_ = alicorn.tooltip(ctx, view.notice)
 		}
-		_ = ui.text(ctx, "", key="status-end", style=ui.layout_style(width=0))
+		space(ctx, "status-end", width=0)
 	}
 }

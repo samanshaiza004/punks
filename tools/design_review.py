@@ -78,6 +78,7 @@ INDEX = arrowed(2) + press("s") + wait("Index sounds")
 REPLAY = click("Play reference") + wait("Pause") + wait("Start")
 # The advance finishes the change to the workspace of similar sounds. B then plays
 # the closest match, which is chosen already.
+EXTRA = [] # more options for every capture, from --extra
 OPEN = ["--advance", "300"]
 FIRST = press("b") + wait("Pause") + wait("Start")
 SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
@@ -109,6 +110,7 @@ SCENES = {
     "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
     "settings": ("Session picks", arrowed(1) + click("Settings") + ["--advance", "400"] + AWAY, {}),
     "settings-indexed": ("Drum kits", SIMILAR + click("Settings") + ["--advance", "400"] + AWAY, {}),
+    "played": ("Session picks", heard("90 BPM Break Loop.wav") + click("Waveform position") + AWAY, {}),
     "waveform-zoomed": ("Session picks", heard("Bass - Round.wav") + click("Zoom in") * 12 + AWAY, {}),
     "filter-chips": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + wait("Bass - Round.wav") + click("Filters") + AWAY, {}),
     "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
@@ -185,7 +187,7 @@ def capture(exe, fixture, work, out, job, renderer):
         command += ["--text-scale", str(text_scale)]
     if options.get("running"):
         command += ["--motion", "running"]
-    command += steps
+    command += EXTRA + steps
     started = time.monotonic()
     try:
         run = subprocess.run(command, capture_output=True, timeout=TIMEOUT, cwd=ROOT)
@@ -492,11 +494,13 @@ def main():
     parser.add_argument("--matrix", choices=["required", "full"], default="required")
     parser.add_argument("--exe")
     parser.add_argument("--out", help="output folder (default out/design-review)")
+    parser.add_argument("--extra", default="", help='more capture options, as in "--scale 2 --contrast increased"')
     parser.add_argument("--label", default="")
     parser.add_argument("--renderer", choices=["sdl-gpu"], help="the previous renderer, for comparison")
     parser.add_argument("--repeat", type=int, default=1, help="2 captures twice and reports differences")
     parser.add_argument("--compare", nargs=2, metavar=("BASE_DIR", "CANDIDATE_DIR"))
     args = parser.parse_args()
+    EXTRA.extend(args.extra.split())
 
     if args.compare:
         base, candidate = map(os.path.abspath, args.compare)
@@ -508,7 +512,7 @@ def main():
         parser.error(f"unknown scene {', '.join(unknown)}")
     exe = os.path.abspath(args.exe) if args.exe else find_exe()
     out = os.path.abspath(args.out or os.path.join(ROOT, "out", "design-review"))
-    jobs = plan(names, args.matrix)
+    jobs = [(name, *BASE) for name in names] if args.extra else plan(names, args.matrix)
     results = run(exe, out, jobs, args.label, args.renderer)
     failed = any(r["problem"] for r in results)
 

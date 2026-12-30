@@ -375,8 +375,12 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				if far := math.sqrt(way.x*way.x+way.y*way.y); far > 2*MAP_RING+4 {
 					step := way*(MAP_RING/far)
 					from, to := a.at+step, b.at-step
-					ink := ui.rgb(INK)
-					ui.line(&c, {from.x, from.y}, {to.x, to.y}, {ink.r, ink.g, ink.b, 0.35}, 1)
+					// White at A and orange at B, like their rings.
+					from_a, to_b := ui.rgb(FOCUS), ui.rgb(CAND)
+					from_a.a = 0.55
+					ui.canvas_gradient_push(&c, {from.x, from.y}, {to.x, to.y}, {from_a, to_b})
+					ui.line(&c, {from.x, from.y}, {to.x, to.y}, ui.rgb(FOCUS), 1.5)
+					ui.canvas_gradient_pop(&c)
 				}
 			}
 			status := app.state.playback.status
@@ -389,6 +393,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				if playing { ring_draw(c, place.at, MAP_RING+5, ui.rgb(PLAY), 1.5) }
 			}
 			if a.shown {
+				ui.glow(&c, {a.at.x, a.at.y}, 3.2*MAP_RING, {1, 1, 1, 0.10})
 				reference := app.state.similar.reference
 				marker(&c, a, shape.levels, ui.rgb(FOCUS), len(heard) > 0 && heard == reference)
 				labels[label_count] = map_label(ctx, fmt.tprintf("A  %s", path_basename(reference)), "map-label-a", a.at, side, width, a_lower)
@@ -435,15 +440,12 @@ map_zoom_keys :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 	view := &app.map_view
 	zoom := map_zoom(view^)
 	key_height := GROUP_KEY_HEIGHT*scale
-	group: alicorn.Node_ID
-	if ui.panel(ctx, key="map-zoom-group", width=WAVEFORM_ZOOM_WIDTH, height=key_height+2*GROUP_PADDING,
-		padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=ui.rgb(BODY)) {
-		group = ui.current_container(ctx)
-		if ui.row(ctx, key="map-zoom-keys", height=key_height, align=.Center, clip=true) {
-			if key_button(app, ctx, "Zoom the map out", "map-zoom-out", ZOOM_KEY_WIDTH, key_height, {label="−", quiet=true, disabled=zoom <= MAP_ZOOM_LEAST, tip="Zoom out (wheel down, or −)"}) { map_zoom_to(view, zoom/1.4) }
-			if key_button(app, ctx, "Fit the map", "map-zoom-fit", ZOOM_KEY_WIDTH, key_height, {label="Fit", quiet=true, disabled=map_fitted(view^), tip="Show all the matches again (0, or double-click)"}) { view^ = {} }
-			if key_button(app, ctx, "Zoom the map in", "map-zoom-in", ZOOM_KEY_WIDTH, key_height, {label="+", quiet=true, disabled=zoom >= MAP_ZOOM_MOST, tip="Zoom in (wheel up, or +); drag to move"}) { map_zoom_to(view, zoom*1.4) }
-		}
+	keys := [?]Segment{
+		{label="−", name="Zoom the map out", key="map-zoom-out", tip="Zoom out (wheel down, or −)", disabled=zoom <= MAP_ZOOM_LEAST},
+		{label="Fit", name="Fit the map", key="map-zoom-fit", tip="Show all the matches again (0, or double-click)", disabled=map_fitted(view^)},
+		{label="+", name="Zoom the map in", key="map-zoom-in", tip="Zoom in (wheel up, or +); drag to move", disabled=zoom >= MAP_ZOOM_MOST},
 	}
+	pressed, group, ok := segments(app, ctx, "map-zoom-group", keys[:], ZOOM_KEY_WIDTH, key_height, .Action, ui.rgb(BODY))
+	if ok { if pressed == 1 { view^ = {} } else { map_zoom_to(view, zoom/1.4 if pressed == 0 else zoom*1.4) } }
 	_ = alicorn.position_child(ctx, group, alicorn.positioned(width-WAVEFORM_ZOOM_WIDTH-8, 8))
 }

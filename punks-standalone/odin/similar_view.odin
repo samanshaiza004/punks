@@ -310,14 +310,12 @@ similar_text :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 		name := path_basename(similar.reference)
 		// A narrow strip has room for the name only; the A says what it is.
 		if main_width(app) >= 560*text_scale(ctx.runtime) { name = fmt.tprintf("Sounds like %s", name) }
-		_ = ui.text(ctx, name, key="similar-reference", size=SIZE_ROW,
-			style=ui.layout_style(width=-1), text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		_ = say(ctx, .Row, name, "similar-reference", width=-1, weight=700)
 		_ = alicorn.tooltip(ctx, similar.reference)
 		message := similar_message(app)
 		if len(message) == 0 { message = fmt.tprintf("Closest first, from %s", folder_label(similar.library)) }
-		color := ui.rgb(DANGER if similar.status == "failed" else INK_2)
-		_ = ui.text(ctx, message, key="similar-strip-message", size=SIZE_META, color=color,
-			style=ui.layout_style(width=-1), text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		color := DANGER if similar.status == "failed" else INK_2
+		_ = say(ctx, .Note, message, "similar-strip-message", color=color)
 		_ = alicorn.tooltip(ctx, message)
 		indexing := app.state.indexing
 		if similar.status == "not_indexed" && indexing.active && indexing.total > 0 {
@@ -337,27 +335,20 @@ similar_choices :: proc(app: ^App, ctx: ^ui.UI, scale: f32) {
 	similar := app.state.similar
 	if similar.status == "not_indexed" {
 		if !app.state.indexing.active {
-			if key_button(app, ctx, "Index sounds", "similar-index", 112*scale, 32, {label="Index sounds",
-				tip=fmt.tprintf("Analyze the sounds in %s once. Your files are not changed; the index is kept in a .punks folder.", similar.library)}) {
+			if key_button(app, ctx, "Index sounds", "similar-index", 112*scale, 32, {label="Index sounds", tip=fmt.tprintf("Analyze the sounds in %s once. Your files are not changed; the index is kept in a .punks folder.", similar.library)}) {
 				send(app, Command{op="index_sounds"})
 			}
 		}
 	} else if similar.status != "failed" {
-		if ui.panel(ctx, key="similar-parts-group", width=group_width(3, 66*scale), height=GROUP_KEY_HEIGHT*scale+2*GROUP_PADDING,
-			padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
-			if ui.row(ctx, key="similar-parts", height=GROUP_KEY_HEIGHT*scale) {
-				similar_part_button(app, ctx, scale, "Overall", "all", "Match the whole sound")
-				similar_part_button(app, ctx, scale, "Attack", "attack", "Match only how it starts")
-				similar_part_button(app, ctx, scale, "Tail", "tail", "Match only how it fades")
-			}
+		keys := [?]Segment{
+			{label="Overall", key="all", tip="Match the whole sound"},
+			{label="Attack", key="attack", tip="Match only how it starts"},
+			{label="Tail", key="tail", tip="Match only how it fades"},
 		}
-	}
-}
-
-similar_part_button :: proc(app: ^App, ctx: ^ui.UI, scale: f32, label, part, help: string) {
-	selected := app.state.similar.part == part
-	if key_button(app, ctx, label, part, 66*scale, GROUP_KEY_HEIGHT*scale, {label=label, held=selected, radio=true, quiet=true, tip=help}) && !selected {
-		// The backend keeps the reference when no path is given.
-		send(app, Command{op="find_similar", part=part})
+		for &k in keys { k.held = similar.part == k.key }
+		if pressed, _, ok := segments(app, ctx, "similar-parts-group", keys[:], 66*scale, GROUP_KEY_HEIGHT*scale, .Choice); ok {
+			// The backend keeps the reference when no path is given.
+			send(app, Command{op="find_similar", part=keys[pressed].key})
+		}
 	}
 }

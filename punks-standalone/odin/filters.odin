@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:slice"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -36,8 +37,7 @@ filter_send :: proc(app: ^App, ctx: ^ui.UI, kinds: []string, min_seconds, max_se
 filters_key :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 	if len(app.state.breadcrumbs) == 0 && !app.state.favorites_listed { return }
 	tip := "Hide the filters" if app.filters_open else "Show only some lengths or kinds of file"
-	if key_button(app, ctx, "Filters", "filters", 72*text_scale(ctx.runtime), height,
-		{label="Filters", held=filtering(app), tip=tip}) {
+	if key_button(app, ctx, "Filters", "filters", 72*text_scale(ctx.runtime), height, {label="Filters", held=filtering(app), tip=tip}) {
 		app.filters_open = !app.filters_open
 	}
 }
@@ -85,8 +85,7 @@ filter_chips :: proc(app: ^App, ctx: ^ui.UI) {
 		toolbar_inset(ctx, "filter-chips-start")
 		chip :: proc(app: ^App, ctx: ^ui.UI, what: string, scale: f32) -> bool {
 			label := fmt.tprintf("%s  ×", what)
-			return key_button(app, ctx, fmt.tprintf("Remove the filter %s", what), what, text_width(ctx.runtime, label, SIZE_CONTROL*scale, 600)+18,
-				GROUP_KEY_HEIGHT*scale, {label=label, tip="Drop this filter"})
+			return key_button(app, ctx, fmt.tprintf("Remove the filter %s", what), what, text_width(ctx.runtime, label, SIZE_CONTROL*scale, 600)+18, GROUP_KEY_HEIGHT*scale, {label=label, tip="Drop this filter"})
 		}
 		for choice in length_choices {
 			if choice.min+choice.max == 0 || choice.min != filter.min_seconds || choice.max != filter.max_seconds { continue }
@@ -104,19 +103,15 @@ filter_chips :: proc(app: ^App, ctx: ^ui.UI) {
 
 filter_lengths :: proc(app: ^App, ctx: ^ui.UI, scale, width: f32, labels: bool) {
 	filter := app.state.filter
-	if labels { _ = panel_label(ctx, "LENGTH", "filter-length-label") }
+	if labels { _ = say(ctx, .Heading, "LENGTH", "filter-length-label") }
 	key_width := min(FILTER_LENGTH_WIDTH*scale, (width-32)/len(length_choices))
-	if ui.panel(ctx, key="filter-lengths-group", width=group_width(len(length_choices), key_width),
-		height=GROUP_KEY_HEIGHT*scale+2*GROUP_PADDING, padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
-		if ui.row(ctx, key="filter-lengths", height=GROUP_KEY_HEIGHT*scale) {
-			for choice in length_choices {
-				held := choice.min == filter.min_seconds && choice.max == filter.max_seconds
-				if key_button(app, ctx, choice.label if choice.max+choice.min > 0 else "Any length", choice.label, key_width, GROUP_KEY_HEIGHT*scale,
-					{label=choice.label, held=held, radio=true, quiet=true}) && !held {
-					filter_send(app, ctx, filter.kinds, choice.min, choice.max)
-				}
-			}
-		}
+	keys: [len(length_choices)]Segment
+	for choice, i in length_choices {
+		keys[i] = {label=choice.label, name="" if choice.max+choice.min > 0 else "Any length",
+			held=choice.min == filter.min_seconds && choice.max == filter.max_seconds}
+	}
+	if pressed, _, ok := segments(app, ctx, "filter-lengths-group", keys[:], key_width, GROUP_KEY_HEIGHT*scale, .Choice); ok {
+		filter_send(app, ctx, filter.kinds, length_choices[pressed].min, length_choices[pressed].max)
 	}
 }
 
@@ -125,30 +120,21 @@ filter_kinds :: proc(app: ^App, ctx: ^ui.UI, scale, width: f32, labels: bool) {
 	filter := app.state.filter
 	count := len(filter.available)
 	if count == 0 { return }
-	if labels { _ = panel_label(ctx, "TYPE", "filter-kind-label") }
+	if labels { _ = say(ctx, .Heading, "TYPE", "filter-kind-label") }
 	key_width := min(FILTER_KIND_WIDTH*scale, (width-32-(72*scale if filtering(app) else 0))/f32(count))
-	if ui.panel(ctx, key="filter-kinds-group", width=group_width(count, key_width),
-		height=GROUP_KEY_HEIGHT*scale+2*GROUP_PADDING, padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR) {
-		if ui.row(ctx, key="filter-kinds", height=GROUP_KEY_HEIGHT*scale) {
-			for kind in filter.available {
-				others := make([dynamic]string, 0, count, context.temp_allocator)
-				held := false
-				for chosen in filter.kinds {
-					if chosen == kind { held = true } else { append(&others, chosen) }
-				}
-				if key_button(app, ctx, kind, kind, key_width, GROUP_KEY_HEIGHT*scale,
-					{label=kind, held=held, toggle=true, quiet=true}) {
-					if !held { append(&others, kind) }
-					filter_send(app, ctx, others[:], filter.min_seconds, filter.max_seconds)
-				}
-			}
-		}
+	keys := make([]Segment, count, context.temp_allocator)
+	for kind, i in filter.available { keys[i] = {label=kind, held=slice.contains(filter.kinds, kind)} }
+	if pressed, _, ok := segments(app, ctx, "filter-kinds-group", keys, key_width, GROUP_KEY_HEIGHT*scale, .Switch); ok {
+		kept := make([dynamic]string, 0, count, context.temp_allocator)
+		for kind in filter.kinds { if kind != keys[pressed].label { append(&kept, kind) } }
+		if !keys[pressed].held { append(&kept, keys[pressed].label) }
+		filter_send(app, ctx, kept[:], filter.min_seconds, filter.max_seconds)
 	}
 }
 
 filter_clear :: proc(app: ^App, ctx: ^ui.UI, scale: f32) {
 	if !filtering(app) { return }
-	if key_button(app, ctx, "Clear", "filters-clear", 58*scale, GROUP_KEY_HEIGHT*scale, {label="Clear", quiet=true, tip="Show every sound again"}) {
+	if key_button(app, ctx, "Clear", "filters-clear", 58*scale, GROUP_KEY_HEIGHT*scale, {label="Clear", tip="Show every sound again"}, SOFT) {
 		filter_send(app, ctx, nil, 0, 0)
 	}
 }

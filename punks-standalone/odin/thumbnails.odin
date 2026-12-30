@@ -27,7 +27,7 @@ THUMBNAIL_PITCH :: 3
 render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height, played, pointed: f32) {
 	levels, ok := thumbnail_levels(entry.thumbnail)
 	if !ok {
-		_ = ui.text(ctx, "", key="thumbnail-none", style=ui.layout_style(width=width, height=height))
+		space(ctx, "thumbnail-none", width=width, height=height)
 		return
 	}
 	if c := ui.canvas(ctx, "thumbnail", width=width, height=height); c.open {

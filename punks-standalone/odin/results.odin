@@ -124,9 +124,8 @@ folder_column :: proc(app: ^App, item: Entry) -> string {
 
 // cell is one column of a row or of the headings. Numbers are in the mono face,
 // padded so that they align on the right.
-result_cell :: proc(ctx: ^ui.UI, value, key: string, width: f32, color: alicorn.Color, font := alicorn.Font_Role.UI) {
-	_ = ui.text(ctx, value, key=key, size=SIZE_META, font=font, style=ui.layout_style(width=width),
-		text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=color)
+result_cell :: proc(ctx: ^ui.UI, value, key: string, width: f32, color: u32, voice := Voice.Note) {
+	_ = say(ctx, voice, value, key, width=width, color=color)
 }
 
 punks_entry_button :: proc(
@@ -146,7 +145,7 @@ punks_entry_button :: proc(
 		style=ui.layout_style(.Row, width=-1, height=height, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
 		state=alicorn.Button_State{selected=selected},
 		content_style=alicorn.button_content_style(.Start, .Center, padding_x=ROW_PADDING, padding_y=0),
-		variant=.Toolbar,
+		variant=ROW,
 	)
 	if id == 0 {
 		return false
@@ -166,8 +165,7 @@ punks_entry_button :: proc(
 		edge := ui.box(ctx, key="entry-edge", width=3, height=height, fill=ui.rgb(PLAY if selected else HOVER))
 		_ = alicorn.position_child(ctx, edge, alicorn.positioned(-ROW_PADDING, -ROW_PADDING))
 	}
-	ink := ui.rgb(FOCUS if selected else INK)
-	quiet := ui.rgb(INK_2)
+	ink := FOCUS if selected else INK
 	status := app.state.playback.status
 	heard := (status == "playing" || status == "paused") && app.state.playback.file == item.path
 	if ui.row(ctx, key="entry-lead", width=columns.lead_width, height=16, align=.Center, justify=.End) {
@@ -176,7 +174,7 @@ punks_entry_button :: proc(
 			lamp := ui.rgb(PLAY)
 			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else CLEAR, stroke=ui.border(2, lamp))
 		} else if columns.ranked {
-			_ = ui.text(ctx, fmt.tprintf("%d", position+1), key="entry-index", size=SIZE_LABEL, font=.Monospace, color=quiet)
+			_ = say(ctx, .Tick, fmt.tprintf("%d", position+1), "entry-index")
 		}
 	}
 	if item.directory {
@@ -188,26 +186,24 @@ punks_entry_button :: proc(
 		_ = alicorn.image(ctx, app.glyphs[glyph][.Play if item.favorite else .Off], key=alicorn.key_string("entry-star"),
 			style=ui.layout_style(width=STAR_WIDTH, height=STAR_WIDTH))
 	}
-	_ = ui.text(ctx, item.name, key="entry-name", size=SIZE_ROW,
-		style=ui.layout_style(width=-1, grow=1),
-		text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=600 if selected else 400}, color=ink)
+	_ = say(ctx, .Row, item.name, "entry-name", grow=1, weight=600 if selected else 0, color=ink)
 	if columns.shape {
 		played, pointed := f32(-1), f32(-1)
 		if heard && item.seconds > 0 { played = clamp(f32(app.state.playback.position/item.seconds), 0, 1) }
 		if app.shape_hover.row == punks_row_semantic_id(item.id) { pointed = app.shape_hover.fraction }
 		render_thumbnail(ctx, item, columns.shape_width, height-8, played, pointed)
 	}
-	if columns.folder { result_cell(ctx, folder_column(app, item), "entry-folder", columns.folder_width, quiet) }
+	if columns.folder { result_cell(ctx, folder_column(app, item), "entry-folder", columns.folder_width, INK_2) }
 	if columns.kind {
-		result_cell(ctx, "folder" if item.directory else item.format, "entry-format", columns.format_width, quiet, .Monospace)
+		result_cell(ctx, "folder" if item.directory else item.format, "entry-format", columns.format_width, INK_2, .Figure)
 	}
 	if columns.size {
-		result_cell(ctx, "" if item.directory else format_bytes(item.size), "entry-size", columns.size_width, quiet, .Monospace)
+		result_cell(ctx, "" if item.directory else format_bytes(item.size), "entry-size", columns.size_width, INK_2, .Figure)
 	}
 	if columns.length {
 		// A similar sound's length is that of its sounding part.
 		seconds := item.active_ms/1000 if app.state.similar.listed else item.seconds
-		result_cell(ctx, fmt.tprintf("%7s", format_length(seconds)), "entry-duration", columns.length_width, ink, .Monospace)
+		result_cell(ctx, fmt.tprintf("%7s", format_length(seconds)), "entry-duration", columns.length_width, ink, .Figure)
 	}
 	alicorn.button_end(ctx)
 	return activated
@@ -274,7 +270,6 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 			_ = ui.motion_continuity(ctx, list.content, .Slide)
 			if app.similar_shown != app.state.similar.listed { _ = ui.motion_cut(ctx, list.content) }
 			app.similar_shown = app.state.similar.listed
-			colors := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.row_theme})
 			for position := first; position < last; position += 1 {
 				local := position-app.window.offset
 				if local >= 0 && local < len(app.window.entries) &&
@@ -302,7 +297,6 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 					_ = ui.text(ctx, "Loading…", key=alicorn.key_u64(u64(position)), style=ui.layout_style(height=row_height(app)), color=ui.rgb(INK_2))
 				}
 			}
-			alicorn.style_environment_pop(ctx, colors)
 			outside_window := first < app.window.offset || last > app.window.offset+len(app.window.entries)
 			if app.state.ready && last > first && outside_window {
 				offset := max(0, first-8)
@@ -336,9 +330,8 @@ render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
 	if app.state.similar.listed { message = "No similar sounds here" }
 	scale := text_scale(ctx.runtime)
 	if ui.column(ctx, key="results-empty", height=-1, grow=1, padding=16, gap=12, align=.Center, justify=.Center, clip=true) {
-		_ = ui.text(ctx, message, key="results-empty-message", size=SIZE_ROW, color=ui.rgb(INK_2),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		if first && key_button(app, ctx, "Open folder", "open-folder", 132*scale, 36*scale, {label="Open folder", held=true}) {
+		_ = say(ctx, .Row, message, "results-empty-message", color=INK_2)
+		if first && key_button(app, ctx, "Open folder", "open-folder", 132*scale, 36*scale, {label="Open folder"}, LIT) {
 			open_folder(app, ui.window_of(ctx))
 		}
 		if searched && key_button(app, ctx, "Clear search", "clear-search", 132*scale, 32*scale, {label="Clear search"}) {
@@ -354,13 +347,13 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 	if ui.row(ctx, key="results-column-headings", height=24*text_scale(ctx.runtime), padding=ROW_PADDING, gap=ROW_GAP,
 		align=.Center, clip=true, label="results-column-headings") {
 		heading :: proc(ctx: ^ui.UI, value, key: string, width: f32) {
-			_ = panel_label(ctx, value, key, ui.layout_style(width=width))
+			_ = say(ctx, .Heading, value, key, width=width)
 		}
 		if ui.row(ctx, key="results-heading-lead", width=columns.lead_width, height=16*text_scale(ctx.runtime), align=.Center, justify=.End) {
-			if columns.ranked { _ = panel_label(ctx, "#", "results-heading-index") }
+			if columns.ranked { _ = say(ctx, .Heading, "#", "results-heading-index") }
 		}
-		_ = ui.text(ctx, "", key="results-heading-star", style=ui.layout_style(width=STAR_WIDTH))
-		_ = panel_label(ctx, "NAME", "results-heading-name", ui.layout_style(grow=1))
+		space(ctx, "results-heading-star", width=STAR_WIDTH)
+		_ = say(ctx, .Heading, "NAME", "results-heading-name", grow=1)
 		if columns.shape { heading(ctx, "WAVEFORM" if columns.shape_width >= 80 else "WAVE", "results-heading-shape", columns.shape_width) }
 		if columns.folder { heading(ctx, "FOLDER", "results-heading-folder", columns.folder_width) }
 		if columns.kind {
@@ -370,7 +363,7 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 		if columns.length { heading(ctx, " LENGTH", "results-heading-length", columns.length_width) }
 		// The rows give up this much to the scrollbar; the row gap is part of it.
 		if app.list_scrollbar {
-			_ = ui.text(ctx, "", key="results-heading-scrollbar", style=ui.layout_style(width=max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP)))
+			space(ctx, "results-heading-scrollbar", width=max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP))
 		}
 	}
 }

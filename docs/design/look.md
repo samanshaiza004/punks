@@ -45,6 +45,19 @@ workspace. The tabs and the deck stay in reach, and every change applies at once
 Escape, the gear, or a press beside the drawer closes it. It holds only settings that
 do something.
 
+## Vocabulary
+
+`styles.odin` holds what the interface is made of. `voices` is the table of text styles
+and `say` writes in one. A key has one of six looks (`SOLID`, `LIT`, `SOFT`, `MARK`,
+`ROW`, `LINK`), whose states are all in `punks_theme`. `segments` is a control made of
+keys that share an outline, and `link_begin` opens a row that leads somewhere.
+
+Effects are few, and each was compared with a flat version first: the ends of a zoomed
+waveform fade where the sound goes on, the heard part is tinted most at the playhead, a
+faint light marks A on the map, the line from A to B takes the color of each, and the
+settings cast a shadow. With increased contrast or reduced transparency all are flat.
+A waveform colored by amplitude was tried and dropped: quiet sounds became dim.
+
 ## Palette
 
 Contrast is on body / paper / key. `test_palette_contrast` checks the constants
@@ -56,7 +69,7 @@ in `appearance.odin`.
 | Ink | ECEBE6 | text, reference A | 15.3 / 16.3 / 13.4 |
 | Ink 2 | A6A8AA | metadata, labels | 7.7 / 8.2 / 6.7 |
 | Orange | FF6A2B | playing, playhead, main keys, open tab, B | 6.4 / 6.8 / 5.6 |
-| Chosen row | 2E1E16 | under white, with an orange edge | |
+| Chosen row | 2E1A12, 14 % orange on paper | under white, with an orange edge | |
 | On orange | 160803 | text on orange | 6.9 on orange |
 | Mint | 9FFFC0 | recorded sound | 15.3 / 16.2 / 13.3 |
 | Edge | 73777C | control boundaries | 4.1 / 4.3 / 3.5 |

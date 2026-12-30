@@ -52,7 +52,7 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	} else if result.action == .Close && result.item_index >= 0 && result.item_index < len(app.state.tabs) {
 		send(app, Command{op="tab_close", tab_id=app.state.tabs[result.item_index].id})
 	}
-	if key_button(app, ctx, "New tab", "punks-new-tab", 32, 30, {label="+", quiet=true, tip="New tab"}) {
+	if key_button(app, ctx, "New tab", "punks-new-tab", 32, 30, {label="+", tip="New tab"}, SOFT) {
 		send(app, Command{op="tab_new"})
 	}
 }
@@ -138,19 +138,18 @@ render_title_row :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		// A narrow window keeps the room for its tabs.
 		if app.viewport_width >= 520 {
 			if ui.row(ctx, key="identity", width=104*text_scale(rt), height=height, gap=2, align=.Center, clip=true) {
-				_ = ui.text(ctx, "", key="identity-inset", style=ui.layout_style(width=8))
-				_ = ui.text(ctx, "punks", key="identity-name", size=SIZE_IDENTITY,
-					text_style=alicorn.Text_Style{font_weight=800, slant=.Italic})
+				space(ctx, "identity-inset", width=8)
+				_ = say(ctx, .Brand, "punks", "identity-name")
 				if ui.column(ctx, key="identity-dot", width=8, height=20, justify=.End) {
 					_ = ui.box(ctx, key="identity-lamp", size=7, radius=3.5, fill=ui.rgb(PLAY))
 				}
 			}
 		}
 		render_tab_strip(app, rt, ctx)
-		_ = ui.text(ctx, "", key="title-end", style=ui.layout_style(grow=1))
+		space(ctx, "title-end", grow=1)
 		render_pin(app, ctx)
 		render_settings_gear(app, ctx)
-		_ = ui.text(ctx, "", key="title-inset", style=ui.layout_style(width=0))
+		space(ctx, "title-inset", width=0)
 	}
 }
 

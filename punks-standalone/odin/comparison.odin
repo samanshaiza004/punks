@@ -75,13 +75,12 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 	if ui.row(ctx, key="side-heading", height=max(28, 24*scale), gap=8, align=.Center, clip=true) {
 		badge(ctx, side.letter, "side-badge", side.color, scale)
 		name := side.name if len(side.name) > 0 else "Choose a match"
-		_ = ui.text(ctx, name, key="side-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700}, color=ui.rgb(INK if len(side.name) > 0 else INK_2))
+		_ = say(ctx, .Strong, name, "side-name", grow=1, color=INK if len(side.name) > 0 else INK_2)
 		_ = alicorn.tooltip(ctx, side.path if len(side.path) > 0 else name)
 		if usable && key_button(app, ctx, "Use B as reference", "side-use", 44*scale, 28, {label="Use", disabled=len(side.path) == 0, tip="Use B as the reference (R)"}) {
 			use_match(app)
 		}
-		if key_button(app, ctx, side.play, "side-play", 32, 28, {glyph=.Play, quiet=true, disabled=len(side.path) == 0, tip=side.play}) {
+		if key_button(app, ctx, side.play, "side-play", 32, 28, {glyph=.Play, disabled=len(side.path) == 0, tip=side.play}, SOFT) {
 			send(app, Command{op="play_file", path=side.path})
 		}
 	}
@@ -103,23 +102,18 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 render_side_axis :: proc(ctx: ^ui.UI, longest: f64) {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key="side-axis", height=16*scale, align=.Center, clip=true) {
-		_ = ui.text(ctx, "0", key="side-axis-start", size=SIZE_LABEL, font=.Monospace, color=ui.rgb(INK_2), style=ui.layout_style(grow=1))
-		_ = ui.text(ctx, format_length(longest), key="side-axis-end", size=SIZE_LABEL, font=.Monospace, color=ui.rgb(INK_2))
+		_ = say(ctx, .Tick, "0", "side-axis-start", grow=1)
+		_ = say(ctx, .Tick, format_length(longest), "side-axis-end")
 	}
 }
 
 render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string) {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key=key, height=22*scale, gap=6, align=.Center, clip=true) {
-		cell :: proc(ctx: ^ui.UI, value, key: string, width: f32, color: u32, font := alicorn.Font_Role.Monospace) {
-			_ = ui.text(ctx, value, key=key, size=SIZE_META, font=font, color=ui.rgb(color), style=ui.layout_style(width=width),
-				text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		}
-		_ = ui.text(ctx, name, key="measure-name", size=SIZE_META, color=ui.rgb(INK_2), style=ui.layout_style(grow=1),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		cell(ctx, a, "measure-a", 56*scale, INK)
-		cell(ctx, b, "measure-b", 56*scale, INK)
-		cell(ctx, difference, "measure-difference", 56*scale, INK, .UI)
+		_ = say(ctx, .Note, name, "measure-name", grow=1)
+		_ = say(ctx, .Figure, a, "measure-a", width=56*scale, color=INK)
+		_ = say(ctx, .Figure, b, "measure-b", width=56*scale, color=INK)
+		_ = say(ctx, .Note, difference, "measure-difference", width=56*scale, color=INK)
 	}
 }
 
@@ -151,18 +145,17 @@ render_match_actions :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32, rows: in
 		if key_button(app, ctx, "Use B as reference", "match-use", width-38, height, {label="Use B as reference", disabled=none, tip="Find sounds like B; Back returns to A (R)"}) {
 			use_match(app)
 		}
-		if key_button(app, ctx, "Remove B from favorites" if b.favorite else "Add B to favorites", "match-favorite", 32, height,
-			{glyph=.Star if b.favorite else .Star_Outline, quiet=true, disabled=none, tip="Favorite (F)"}) {
+		if key_button(app, ctx, "Remove B from favorites" if b.favorite else "Add B to favorites", "match-favorite", 32, height, {glyph=.Star if b.favorite else .Star_Outline, disabled=none, tip="Favorite (F)"}, SOFT) {
 			send(app, Command{op="favorite", path=b.path, after=!b.favorite})
 		}
 	}
 	if rows < 2 { return }
 	if ui.row(ctx, key="match-actions-more", height=height, gap=6, align=.Center, clip=true) {
 		half := (width-6)/2
-		if key_button(app, ctx, "Show B in its folder", "match-reveal", half, height, {label="Show in folder", quiet=true, disabled=none, tip="Leave the similar sounds for the folder B is in"}) {
+		if key_button(app, ctx, "Show B in its folder", "match-reveal", half, height, {label="Show in folder", disabled=none, tip="Leave the similar sounds for the folder B is in"}, SOFT) {
 			reveal(app, b.path)
 		}
-		if key_button(app, ctx, "Copy the path of B", "match-copy", half, height, {label="Copy path", quiet=true, disabled=none}) {
+		if key_button(app, ctx, "Copy the path of B", "match-copy", half, height, {label="Copy path", disabled=none}, SOFT) {
 			_ = ui.clipboard_set(ctx, b.path)
 		}
 	}

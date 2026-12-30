@@ -41,19 +41,14 @@ render_ab :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	similar := app.state.similar
 	width := AB_KEY_WIDTH*layout.text_scale
 	height := layout.header-2*GROUP_PADDING
-	if ui.panel(ctx, key="deck-ab", width=2*width+2*GROUP_PADDING, height=layout.header,
-		padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=CLEAR, label="deck-ab") {
-		if ui.row(ctx, key="deck-ab-keys", height=height) {
-			if key_button(app, ctx, "Listen to A", "deck-a", width, height, {label="A", radio=true, quiet=true,
-				held=similar.listed && signal == .Reference, disabled=!similar.listed, tip="Play the reference (A)"}) {
-				send(app, Command{op="play_file", path=similar.reference})
-			}
-			candidate := app.state.selected
-			if key_button(app, ctx, "Listen to B", "deck-b", width, height, {label="B", radio=true, quiet=true,
-				held=signal == .Candidate, disabled=!similar.listed || len(candidate.path) == 0, tip="Play the chosen match (B)"}) {
-				send(app, Command{op="play_file", path=candidate.path})
-			}
-		}
+	candidate := app.state.selected
+	keys := [?]Segment{
+		{label="A", name="Listen to A", key="deck-a", held=similar.listed && signal == .Reference, disabled=!similar.listed, tip="Play the reference (A)"},
+		{label="B", name="Listen to B", key="deck-b", held=signal == .Candidate, disabled=!similar.listed || len(candidate.path) == 0, tip="Play the chosen match (B)"},
+	}
+	// The one that plays starts again.
+	if pressed, _, ok := segments(app, ctx, "deck-ab", keys[:], width, height, .Choice, again=true); ok {
+		send(app, Command{op="play_file", path=similar.reference if pressed == 0 else candidate.path})
 	}
 }
 
@@ -89,8 +84,7 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		}
 		_ = ui.motion(ctx, indicator, ui.Motion_Target{opacity=lamp_opacity, has_opacity=true}, intent)
 		render_ab(app, ctx, layout)
-		_ = ui.text(ctx, name, key="audition-track-name", size=SIZE_NAME,
-			style=ui.layout_style(grow=1), text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700})
+		_ = say(ctx, .Title, name, "audition-track-name", grow=1)
 		_ = alicorn.tooltip(ctx, source if len(source) > 0 else name)
 		metadata := ""
 		if source == app.state.selected.path && len(app.state.selected.format) > 0 {
@@ -100,9 +94,7 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			}
 		}
 		if !layout.stacked {
-			_ = ui.text(ctx, metadata, key="audition-track-metadata", size=SIZE_META, font=.Monospace,
-				style=ui.layout_style(width=184*layout.text_scale),
-				text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+			_ = say(ctx, .Figure, metadata, "audition-track-metadata", width=184*layout.text_scale)
 			if len(metadata) > 0 { _ = alicorn.tooltip(ctx, metadata) }
 		}
 		// One key for both ways, in one place and size. It says which way the
@@ -110,12 +102,10 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		narrow := layout.stacked
 		width := (104 if narrow else 144)*layout.text_scale
 		if exploring_wanted(app) {
-			if key_button(app, ctx, "Back to library", "audition-find-similar", width, layout.header,
-				{glyph=.Back, label="Library" if narrow else "Back to library", tip="Back to where you were (S or Esc)"}) {
+			if key_button(app, ctx, "Back to library", "audition-find-similar", width, layout.header, {glyph=.Back, label="Library" if narrow else "Back to library", tip="Back to where you were (S or Esc)"}) {
 				close_similar(app)
 			}
-		} else if key_button(app, ctx, "Find similar", "audition-find-similar", width, layout.header,
-			{glyph=nil if narrow else Maybe(Glyph)(.Similar), label="Find similar", disabled=!can_find_similar(app), tip="Find sounds like this one (S)"}) {
+		} else if key_button(app, ctx, "Find similar", "audition-find-similar", width, layout.header, {glyph=nil if narrow else Maybe(Glyph)(.Similar), label="Find similar", disabled=!can_find_similar(app), tip="Find sounds like this one (S)"}) {
 			toggle_similar(app)
 		}
 	}
@@ -139,7 +129,7 @@ render_transport :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		} else if status == "paused" {
 			disabled = false
 		}
-		if key_button(app, ctx, name, "audition-start-pause", width*1.4, height, {glyph=glyph, lit=!disabled, disabled=disabled, tip="Pause (Space)" if playing else "Play (Space)"}) {
+		if key_button(app, ctx, name, "audition-start-pause", width*1.4, height, {glyph=glyph, disabled=disabled, tip="Pause (Space)" if playing else "Play (Space)"}, LIT if !disabled else SOLID) {
 			toggle_playback(app)
 		}
 		if key_button(app, ctx, "Stop", "audition-stop", width, height, {glyph=.Stop, disabled=status == "idle", tip="Stop"}) {
@@ -157,8 +147,7 @@ render_transport :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 
 render_loop :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	s := settings_now(app)
-	if key_button(app, ctx, "Loop", "audition-loop", width, height, {glyph=.Loop, quiet=true, toggle=true,
-		held=s.loop_preview, tip="Play again from the start at the end"}) {
+	if key_button(app, ctx, "Loop", "audition-loop", width, height, {glyph=.Loop, held=s.loop_preview, tip="Play again from the start at the end", kind=.Switch}, SOFT) {
 		s.loop_preview = !s.loop_preview
 		settings_send(app, s)
 	}
@@ -167,9 +156,7 @@ render_loop :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 render_time_window :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.panel(ctx, key="audition-time-window", width=layout.time_width, height=layout.transport,
 		fill=ui.rgb(PAPER), radius=KEY_RADIUS, align=.Center, justify=.Center, clip=true, label="audition-time-window") {
-		_ = ui.text(ctx, layout.time, key="waveform-current-time", size=layout.time_size, font=.Monospace,
-			style=ui.layout_style(width=layout.time_width-2*TIME_PADDING),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK))
+		_ = say(ctx, .Figure, layout.time, "waveform-current-time", width=layout.time_width-2*TIME_PADDING, size=layout.time_size, color=INK)
 		duration := app.state.playback.duration if waveform_ready(app) else 0
 		position := waveform_position(app) if waveform_ready(app) else 0
 		_ = alicorn.tooltip(ctx, fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration)))
@@ -180,17 +167,13 @@ render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.row(ctx, key="audition-volume-row", height=layout.volume, grow=1, gap=8, align=.Center, justify=.End,
 		clip=true, label="audition-volume-row") {
 		if !layout.stacked { render_loop(app, ctx, 32, max(28, layout.volume-2)) }
-		_ = ui.text(ctx, audition_deck_label(app_audition_view(app).deck), key="waveform-status", size=SIZE_META,
-			style=ui.layout_style(width=0, grow=1), font=.Monospace,
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
-		_ = panel_label(ctx, "VOL", "audition-volume-label", ui.layout_style(width=24*layout.text_scale))
+		_ = say(ctx, .Figure, audition_deck_label(app_audition_view(app).deck), "waveform-status", width=0, grow=1)
+		_ = say(ctx, .Heading, "VOL", "audition-volume-label", width=24*layout.text_scale)
 		volume := app.state.volume
 		if ui.slider_f32(ctx, "Volume", &volume, 0, 1, step=0.01, key=alicorn.key_string("audition-volume"),
 			height=22, width=layout.volume_width) {
 			send(app, Command{op="volume", value=volume})
 		}
-		_ = ui.text(ctx, fmt.tprintf("%3.0f%%", f64(volume*100)), key="audition-volume-value", size=SIZE_META,
-			font=.Monospace, style=ui.layout_style(width=36*layout.text_scale),
-			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))
+		_ = say(ctx, .Figure, fmt.tprintf("%3.0f%%", f64(volume*100)), "audition-volume-value", width=36*layout.text_scale)
 	}
 }
