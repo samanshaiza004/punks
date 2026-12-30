@@ -460,27 +460,28 @@ impl Library {
     ///
     /// SQLite's default (`synchronous = FULL`) fsyncs every commit while still
     /// holding the write lock: tens to hundreds of milliseconds on a hard disk.
-    /// A worker claiming in a loop then owns the lock almost continuously, and
+    /// A worker claiming and storing in a loop then owns the lock almost continuously, and
     /// since SQLite's busy handler is a sleep-and-retry poll rather than a
     /// queue, the other connections can miss every gap until they time out with
     /// "database is locked".
     ///
-    /// A claim needs no such durability. `NORMAL` in WAL mode is still atomic,
-    /// isolated and corruption-safe; only a power cut can undo the commit, which
-    /// puts the job back to pending, as [`Library::reset_running_jobs`] would.
-    /// Everything else (tags, overrides, results) keeps the `FULL` default.
-    fn claim_without_fsync<T>(
+    /// An analysis job needs no such durability. `NORMAL` in WAL mode is still
+    /// atomic, isolated and corruption-safe; only a power cut can undo the commit.
+    /// A claim is then pending again, as [`Library::reset_running_jobs`] would
+    /// make it. A result is lost together with its job's `done`, and is measured
+    /// again. What a person entered (tags, overrides) keeps the `FULL` default.
+    fn without_fsync<T>(
         &mut self,
-        claim: impl FnOnce(&mut Self) -> Result<T, LibraryError>,
+        write: impl FnOnce(&mut Self) -> Result<T, LibraryError>,
     ) -> Result<T, LibraryError> {
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
-        let result = claim(self);
+        let result = write(self);
         self.conn.pragma_update(None, "synchronous", "FULL")?;
         result
     }
 
     pub fn claim_next_pending(&mut self) -> Result<Option<PathBuf>, LibraryError> {
-        self.claim_without_fsync(Self::claim_next_pending_tx)
+        self.without_fsync(Self::claim_next_pending_tx)
     }
 
     fn claim_next_pending_tx(&mut self) -> Result<Option<PathBuf>, LibraryError> {
@@ -504,7 +505,7 @@ impl Library {
         let Some(asset_id) = self.asset_id_for(abs_path)? else {
             return Ok(None);
         };
-        let updated = self.claim_without_fsync(|lib| {
+        let updated = self.without_fsync(|lib| {
             Ok(lib.conn.execute(
                 "UPDATE analysis_jobs SET status = 'running', started_at = unixepoch(),
                    finished_at = NULL, duration_ms = NULL, error = NULL,
@@ -544,6 +545,15 @@ impl Library {
         facts: &[(&str, Fact)],
         duration_ms: u32,
     ) -> Result<(), LibraryError> {
+        self.without_fsync(|lib| lib.store_analysis_tx(abs_path, facts, duration_ms))
+    }
+
+    fn store_analysis_tx(
+        &mut self,
+        abs_path: &Path,
+        facts: &[(&str, Fact)],
+        duration_ms: u32,
+    ) -> Result<(), LibraryError> {
         let asset_id = self.ensure_asset(abs_path)?;
         let tx = self.conn.transaction()?;
         for (metric, fact) in facts {
@@ -577,6 +587,10 @@ impl Library {
     }
 
     pub fn fail_analysis(&mut self, abs_path: &Path, err: &str) -> Result<(), LibraryError> {
+        self.without_fsync(|lib| lib.fail_analysis_tx(abs_path, err))
+    }
+
+    fn fail_analysis_tx(&self, abs_path: &Path, err: &str) -> Result<(), LibraryError> {
         let asset_id = self.ensure_asset(abs_path)?;
         self.conn.execute(
             "INSERT INTO analysis_jobs(asset_id, status, pipeline_version, error, finished_at)
@@ -1123,7 +1137,7 @@ mod claim_durability_tests {
     }
 
     #[test]
-    fn only_claims_skip_the_commit_fsync() {
+    fn only_analysis_jobs_skip_the_commit_fsync() {
         let root = std::env::temp_dir().join(format!("punks-claim-sync-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("kick.wav");
@@ -1133,7 +1147,7 @@ mod claim_durability_tests {
         lib.enqueue_all(1).unwrap();
         assert_eq!(synchronous(&lib), FULL);
 
-        let during = lib.claim_without_fsync(|lib| Ok(synchronous(lib))).unwrap();
+        let during = lib.without_fsync(|lib| Ok(synchronous(lib))).unwrap();
         assert_eq!(during, NORMAL);
 
         assert!(lib.claim_next_pending().unwrap().is_some());
@@ -1143,9 +1157,14 @@ mod claim_durability_tests {
         lib.reset_running_jobs().unwrap();
         assert!(lib.claim_path(&file).unwrap().is_some());
         assert_eq!(synchronous(&lib), FULL);
+        lib.store_analysis(&file, &[("bpm", Fact::Real(90.0))], 3)
+            .unwrap();
+        assert_eq!(synchronous(&lib), FULL);
+        lib.fail_analysis(&file, "unreadable").unwrap();
+        assert_eq!(synchronous(&lib), FULL);
 
         let failed: Result<(), _> =
-            lib.claim_without_fsync(|_| Err(LibraryError::Db("claim failed".into())));
+            lib.without_fsync(|_| Err(LibraryError::Db("claim failed".into())));
         assert!(failed.is_err());
         assert_eq!(synchronous(&lib), FULL);
 
