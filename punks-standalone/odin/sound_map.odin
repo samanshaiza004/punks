@@ -416,24 +416,15 @@ map_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_E
 	return true
 }
 
+// glyph_draw is the shape of a sound as a few bars about its point.
 @(private="file")
-glyph_draw :: proc(c: ^ui.Canvas, at: [2]f32, levels: []u8, color: ui.Color, thickness: f32) {
-	step := MAP_GLYPH.x/f32(len(levels))
-	for level, i in levels {
-		x := at.x-MAP_GLYPH.x/2+(f32(i)+0.5)*step
-		half := max(1, f32(level)/255*MAP_GLYPH.y/2)
-		ui.line(c, {x, at.y-half}, {x, at.y+half}, color, thickness)
-	}
-}
-
-@(private="file")
-ring_draw :: proc(c: ^ui.Canvas, at: [2]f32, radius: f32, color: ui.Color, thickness: f32) {
-	points: [33]ui.Canvas_Point
-	for &p, i in points {
-		turn := f32(i)/32*math.TAU
-		p = {at.x+math.cos(turn)*radius, at.y+math.sin(turn)*radius}
-	}
-	ui.polyline(c, points[:], color, thickness)
+glyph_draw :: proc(c: ^ui.Canvas, at: [2]f32, levels: []u8, color: ui.Color) {
+	peaks := make([][2]i16, len(levels), context.temp_allocator)
+	// The quietest is a dot, so that the shape keeps its width.
+	for level, i in levels { reach := max(i16(level)*128, 32767/10); peaks[i] = {-reach, reach} }
+	ui.canvas_transform_push(c, {at.x-MAP_GLYPH.x/2, at.y-MAP_GLYPH.y/2}, {MAP_GLYPH.x, MAP_GLYPH.y})
+	ui.canvas_waveform(c, peaks, 0, 1, color, 2, .Bars)
+	ui.canvas_transform_pop(c)
 }
 
 // MAP_SAME is how near A and B must be to be drawn as one marker with two rings.
@@ -462,7 +453,7 @@ spread_draw :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, size: [2]f32) ->
 	paper.a = 0.96
 	line.a = 0.35
 	ui.circle(c, {s.middle.x, s.middle.y}, reach, paper)
-	ring_draw(c, s.middle, reach, line, 1)
+	ui.ring(c, {s.middle.x, s.middle.y}, reach, line, 1)
 	spots := map_spread_spots(app, s, size)
 	for spot, i in spots[:s.count] {
 		p := app.sound_map.points[s.members[i]]
@@ -471,17 +462,17 @@ spread_draw :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, size: [2]f32) ->
 	}
 	if shape := app.state.similar.reference_shape; len(shape.levels) > 0 {
 		a := map_place(app.map_view, range, shape, size)
-		if d := a.at-s.middle; a.shown && d.x*d.x+d.y*d.y < reach*reach { ring_draw(c, a.at, MAP_DOT+3, ui.rgb(FOCUS), 2) }
+		if d := a.at-s.middle; a.shown && d.x*d.x+d.y*d.y < reach*reach { ui.ring(c, {a.at.x, a.at.y}, MAP_DOT+3, ui.rgb(FOCUS), 2) }
 	}
 	for spot, i in spots[:s.count] {
 		p := app.sound_map.points[s.members[i]]
 		true_place := map_place(app.map_view, range, map_shape_of(p), size).at
 		ui.circle(c, {true_place.x, true_place.y}, MAP_DOT, ui.rgb(WAVE))
 		ui.circle(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(PAPER))
-		glyph_draw(c, spot, p.levels, ui.rgb(WAVE), 2)
-		if i64(p.index) == app.state.selected_index { ring_draw(c, spot, MAP_RING-2, ui.rgb(CAND), 2) }
+		glyph_draw(c, spot, p.levels, ui.rgb(WAVE))
+		if i64(p.index) == app.state.selected_index { ui.ring(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(CAND), 2) }
 		if p.index == app.map_hover {
-			ring_draw(c, spot, MAP_RING-2, ui.rgb(HOVER), 1.5)
+			ui.ring(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(HOVER), 1.5)
 			at, name, over = spot, p.name, true
 		}
 	}
@@ -518,8 +509,7 @@ beyond_draw :: proc(c: ^ui.Canvas, at, way: [2]f32, color: ui.Color) {
 	across := [2]f32{way.y, -way.x}*3
 	back := to-way*4
 	ui.line(c, {from.x, from.y}, {to.x, to.y}, color, 1.5)
-	ui.line(c, {back.x+across.x, back.y+across.y}, {to.x, to.y}, color, 1.5)
-	ui.line(c, {back.x-across.x, back.y-across.y}, {to.x, to.y}, color, 1.5)
+	ui.polyline(c, {{back.x+across.x, back.y+across.y}, {to.x, to.y}, {back.x-across.x, back.y-across.y}}, color, 1.5)
 }
 
 format_ms :: proc(ms: f64) -> string {
@@ -541,6 +531,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	range, ranged := map_range(app)
 	labels: [3]Map_Label
 	label_count := 0
+	chosen, hovered := -1, -1
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
 		_ = alicorn.semantic_description(ctx, .Group, "Map of similar sounds", description="The list has the same sounds, closest first")
 		// From here on positions are logical units.
@@ -548,7 +539,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		grid := ui.rgb(0x33373B)
 		for y := map_from(size).y; y <= height-map_to(size).y+1; y += 32 {
 			for x := f32(MAP_MARGIN); x <= width-MAP_MARGIN+1; x += 32 {
-				ui.rectangle(&c, {x-0.75, y-0.75, 1.5, 1.5}, grid)
+				ui.circle(&c, {x, y}, 0.85, grid)
 			}
 		}
 		if ranged {
@@ -556,11 +547,10 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			wave := ui.rgb(WAVE)
 			// Closest first: a sound gets its shape where nothing closer has.
 			taken := make([dynamic][2]f32, 0, 64, context.temp_allocator)
-			chosen, hovered := -1, -1
 			for p, i in app.sound_map.points {
 				place := map_place(view, range, map_shape_of(p), size)
 				at := place.at
-				if i64(p.index) == app.state.selected_index && map_current(app) { chosen = i; continue }
+				if i64(p.index) == app.state.selected_index && map_current(app) { chosen = i } // and its marker is drawn over it
 				if p.index == app.map_hover { hovered = i }
 				if !place.shown { continue }
 				wave.a = 1-0.55*f32(i)/f32(max(1, len(app.sound_map.points)-1))
@@ -575,15 +565,25 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				}
 				if free {
 					append(&taken, at)
-					glyph_draw(&c, at, p.levels, wave, 2)
+					glyph_draw(&c, at, p.levels, wave)
 				} else {
 					ui.circle(&c, {at.x, at.y}, MAP_DOT, wave)
 				}
 			}
-			if hovered >= 0 && !app.map_spread.open {
+		}
+		ui.canvas_transform_pop(&c)
+	}
+	// What the pointer and the selection change is drawn over the sounds, on its own,
+	// so that the sounds stay as they are.
+	if c := ui.canvas(ctx, "sound-map-marks", width=width, height=height); c.open {
+		_ = alicorn.position_child(ctx, c.node, alicorn.positioned(0, 0))
+		ui.canvas_transform_push(&c, {0, 0}, {1/width, 1/height})
+		if ranged {
+			view := app.map_view
+			if hovered >= 0 && hovered != chosen && !app.map_spread.open {
 				p := app.sound_map.points[hovered]
 				if place := map_place(view, range, map_shape_of(p), size); place.shown {
-					ring_draw(&c, place.at, MAP_RING, ui.rgb(HOVER), 1.5)
+					ui.ring(&c, {place.at.x, place.at.y}, MAP_RING, ui.rgb(HOVER), 1.5)
 					labels[label_count] = map_label(ctx, p.name, "map-label-hover", place.at, .Above, width)
 					label_count += 1
 				}
@@ -628,9 +628,9 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				ui.circle(c, {place.at.x, place.at.y}, ring, ui.rgb(PAPER))
 			}
 			rings :: proc(c: ^ui.Canvas, place: Map_Place, ring: f32, color: ui.Color, playing: bool, playing_ring: f32) {
-				ring_draw(c, place.at, ring, color, 2.5)
+				ui.ring(c, {place.at.x, place.at.y}, ring, color, 2.5)
 				if place.beyond != {} { beyond_draw(c, place.at+place.beyond*ring, place.beyond, color) }
-				if playing { ring_draw(c, place.at, playing_ring, ui.rgb(PLAY), 1.5) }
+				if playing { ui.ring(c, {place.at.x, place.at.y}, playing_ring, ui.rgb(PLAY), 1.5) }
 			}
 			outer := f32(MAP_RING+10 if same else MAP_RING+5)
 			if a.shown {
@@ -641,9 +641,9 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			if a.shown && !same {
 				ink := ui.rgb(WAVE)
 				if together { ink.a = 0.4 }
-				glyph_draw(&c, a.at, shape.levels, ink, 2)
+				glyph_draw(&c, a.at, shape.levels, ink)
 			}
-			if b.shown { glyph_draw(&c, b.at, app.sound_map.points[chosen].levels, ui.rgb(WAVE), 2) }
+			if b.shown { glyph_draw(&c, b.at, app.sound_map.points[chosen].levels, ui.rgb(WAVE)) }
 			if a.shown {
 				reference := app.state.similar.reference
 				rings(&c, a, MAP_RING, ui.rgb(FOCUS), len(heard) > 0 && heard == reference, outer)

@@ -13,7 +13,7 @@ THUMBNAIL_MOST :: 480
 // A very wide list: names stop here, and waveforms take the rest up to one bar
 // for every level there is.
 NAME_MOST :: 600
-THUMBNAIL_WIDEST :: THUMBNAIL_BUCKETS*THUMBNAIL_PITCH
+THUMBNAIL_WIDEST :: THUMBNAIL_BUCKETS*3 // a bar of two and a gap of one
 ROW_PADDING :: 8
 ROW_GAP :: 12
 INDEX_WIDTH :: 26 // a rank, where the list is ranked

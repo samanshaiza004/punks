@@ -18,9 +18,6 @@ thumbnail_levels :: proc(text: string) -> (levels: [THUMBNAIL_BUCKETS]u8, ok: bo
 	return levels, true
 }
 
-// One bar in this many whole units, so that all are drawn equally thick.
-THUMBNAIL_PITCH :: 3
-
 // render_thumbnail takes width by height whether or not there is anything to
 // draw yet, so a thumbnail arriving moves nothing. played and pointed are places
 // along it, or negative.
@@ -35,16 +32,19 @@ render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height, played, point
 		if played >= 0 { ui.rectangle(&c, {0, 0, played, 1}, {play.r, play.g, play.b, 0.16}) }
 		// Silence is this line alone, which tells it from a quiet sound.
 		ui.line(&c, {0, 0.5}, {1, 0.5}, {wave.r, wave.g, wave.b, 0.28})
-		count := clamp(int(width/THUMBNAIL_PITCH), 12, THUMBNAIL_BUCKETS)
-		for bar in 0..<count {
-			from, to := bar*THUMBNAIL_BUCKETS/count, max((bar+1)*THUMBNAIL_BUCKETS/count, bar*THUMBNAIL_BUCKETS/count+1)
-			loudest := u8(0)
-			for level in levels[from:to] { loudest = max(loudest, level) }
-			if loudest == 0 { continue }
+		peaks: [THUMBNAIL_BUCKETS][2]i16
+		first, last := THUMBNAIL_BUCKETS, 0
+		for level, i in levels {
+			if level == 0 { continue }
+			first, last = min(first, i), i+1
 			// Lifted a little, or the tail of a drum would be no taller than the line.
-			half := max(1.2/height, math.pow(f32(loudest)/255, 0.7)*0.48)
-			x := (f32(bar)*THUMBNAIL_PITCH+1)/width
-			ui.line(&c, {x, 0.5-half}, {x, 0.5+half}, wave, 2)
+			reach := i16(max(2.4/height, math.pow(f32(level)/255, 0.7)*0.96)*32767)
+			peaks[i] = {-reach, reach}
+		}
+		if last > first {
+			ui.canvas_transform_push(&c, {f32(first)/THUMBNAIL_BUCKETS, 0}, {f32(last-first)/THUMBNAIL_BUCKETS, 1})
+			ui.canvas_waveform(&c, peaks[first:last], 0, 1, wave, 2, .Bars)
+			ui.canvas_transform_pop(&c)
 		}
 		if played >= 0 { ui.line(&c, {played, 0}, {played, 1}, play, 2) }
 		if pointed >= 0 { ui.line(&c, {pointed, 0}, {pointed, 1}, ink, 1) }

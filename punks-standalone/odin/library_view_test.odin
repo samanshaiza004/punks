@@ -66,6 +66,15 @@ canvas_node :: proc(rt: ^alicorn.Runtime, key: string) -> alicorn.Node_ID {
 	return node
 }
 
+// canvas_drawn is the vertices of a canvas, in its own logical units.
+canvas_drawn :: proc(rt: ^alicorn.Runtime, key: string) -> []alicorn.GPU_Surface_Drawing_Vertex {
+	drawing, found := rt.gpu_surface_drawings[canvas_node(rt, key)]
+	return drawing.vertices[:] if found else nil
+}
+
+// The well behind the waveform and the line of silence, six vertices each.
+WAVEFORM_EMPTY :: 12
+
 @(test)
 test_workspace_geometry_survives_resize :: proc(t: ^testing.T) {
 	app := layout_test_app()
@@ -234,14 +243,14 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 			if phase == 4 {
 				status, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-status"), .Text)
 				testing.expect(t, rt.nodes[status].text == "Seeking" &&
-					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_rectangles) > 100,
+					len(canvas_drawn(&rt, "waveform-peaks")) > WAVEFORM_EMPTY,
 					"a pending decode within the same source should keep its waveform and reserved Seeking status")
 			}
 			if phase == 6 {
 				name, _ := alicorn.node_by_key(&rt, alicorn.key_string("audition-track-name"), .Text)
 				testing.expect(t, rt.nodes[name].text == path_basename(other_file) && !waveform_ready(&app) &&
-					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_rectangles) == 1 &&
-					len(rt.nodes[canvas_node(&rt, "waveform-playhead")].surface_segments) == 0,
+					len(canvas_drawn(&rt, "waveform-peaks")) == WAVEFORM_EMPTY &&
+					len(canvas_drawn(&rt, "waveform-playhead")) == 0,
 					"loading a different source must show its placeholder rather than the old recording's peaks or playhead")
 			}
 			testing.expect(t, rt.diagnostic == "",
@@ -362,11 +371,14 @@ test_waveform_retains_signed_geometry_and_updates_only_the_playhead :: proc(t: ^
 	testing.expect(t, peak_ok && head_ok && seek_ok && peak_info.bounds == head_info.bounds &&
 		peak_info.bounds == seek_info.bounds, "the painted waveform, playhead and seek hit region must coincide")
 	if !peak_ok || !head_ok { return }
-	// The first one is the well behind the waveform.
-	columns := rt.nodes[peaks_node].surface_rectangles
-	width := int((peak_info.bounds.w-16)*rt.nodes[peaks_node].surface_dpi_scale+0.01)
-	if !testing.expectf(t, len(columns) == width+1, "one column for each of %d pixels: %d", width, len(columns)-1) { return }
-	testing.expect(t, columns[2].bounds.y+columns[2].bounds.h < peak_info.bounds.h/2,
+	drawn := canvas_drawn(&rt, "waveform-peaks")
+	if !testing.expect(t, len(drawn) > WAVEFORM_EMPTY, "the waveform is drawn") { return }
+	left, right, lowest := f32(1e9), f32(0), f32(0)
+	for v in drawn[WAVEFORM_EMPTY:] {
+		left, right, lowest = min(left, v.position.x), max(right, v.position.x), max(lowest, v.position.y)
+	}
+	testing.expectf(t, abs(left-8) < 0.7 && abs(right-(peak_info.bounds.w-8)) < 0.7, "it fills the width: %v to %v of %v", left, right, peak_info.bounds.w)
+	testing.expect(t, lowest < peak_info.bounds.h/2,
 		"a positive-only source must stay above the center, preserving its signed envelope")
 	peaks, _ := alicorn.gpu_surface_context(&rt, peaks_node)
 	head, _ := alicorn.gpu_surface_context(&rt, head_node)
