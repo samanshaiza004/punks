@@ -58,7 +58,8 @@ rejected.
 | `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
 | `close_similar` | — | Return to the listing the search covered. |
 | `reveal` | `path` | Open the folder of a file with the file selected. |
-| `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `show_waveforms`, `show_size`. The state publishes them as `settings`. |
+| `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `show_waveforms`, `show_size`, `always_on_top`. The state publishes them as `settings`. |
+| `index_report` | `after` | Read what the index of the current library holds into `indexing.report`, also when it was made earlier. With `after`, the report also lists the files that could not be read. |
 | `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
 Every command may include `tab_id`. Commands targeting the active browsing view
@@ -92,9 +93,10 @@ is still loaded: playback is `loading` and then `idle`, the waveform is publishe
 as usual, and `seek` does nothing.
 State carries a `waveform` immutable resource reference plus `waveform_file`,
 `waveform_start`, and `waveform_duration`. Peak arrays are not repeated in state
-publications. The waveform resource contains `v`, `analysis_version` (2),
+publications. The waveform resource contains `v`, `analysis_version` (4),
 `channel_policy` (`combined_envelope`), `file`, `start`, `duration`, and up to
-512 signed 16-bit min/max pairs. Its handle remains stable across position and
+65,536 signed 16-bit min/max pairs. A file with fewer frames has one pair for each
+frame, both ends equal, so that the frontend can draw the samples themselves. Its handle remains stable across position and
 volume updates. The frontend validates its identity and source interval before
 adoption; the source interval can describe a prepared window or the full file.
 
@@ -117,7 +119,9 @@ listed sound whose shape is known, closest first, under the `listing_revision` i
 belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
-last finished one in `report`, including what it left out. `indexed` is whether the
+last finished one in `report`, including what it left out. `report.unreadable` is
+empty until `index_report` asks for it; then it has the `path`, relative to the
+library, and the reason (`why`) of as many of the `failed` files as fit in 24 KiB. `indexed` is whether the
 current library has an index. `indexing.stale_files`
 counts the files of the current library that are new, changed or removed since it
 was indexed, and is 0 without an index. It is looked up in the background after
@@ -133,7 +137,7 @@ sounds also carry their `folder` within the library and `active_ms`, the length 
 the sounding part.
 
 Rows of the entry window that are files may carry `seconds`, the length of the
-whole file, and `thumbnail`, 320 hex digits: the peak amplitude of 160 equal
+whole file, and `thumbnail`, 960 hex digits: the peak amplitude of 480 equal
 stretches of the whole file, two digits each, `ff` being full scale. `thumbnail`
 is absent while it is being computed and empty when there is none to draw: the
 file is longer than 30 seconds (`seconds` still given) or cannot be read (no

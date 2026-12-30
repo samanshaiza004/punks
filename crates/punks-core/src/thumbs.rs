@@ -16,7 +16,7 @@ use lru::LruCache;
 
 use crate::worker::{WakeCallback, Workers};
 
-pub const BUCKETS: usize = 160;
+pub const BUCKETS: usize = 480;
 /// Longer files get a length and no waveform.
 pub const MAX_SECONDS: f64 = 30.0;
 const CAPACITY: usize = 4096;

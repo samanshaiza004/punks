@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -14,14 +15,23 @@ Settings :: struct {
 	preview_on_click, preview_on_keys: bool,
 	loop_preview: bool,
 	show_waveforms, show_size: bool,
+	always_on_top: bool,
 }
 
 DEFAULT_SETTINGS :: Settings{
 	restore_session=true, density="comfortable", preview_on_click=true, preview_on_keys=true, show_waveforms=true,
 }
 
-SETTINGS_WIDTH :: 380
-SETTINGS_PADDING :: 16
+// settings_width is about a third of an ordinary window, all of a narrow one, and
+// never so wide that a name and its value drift apart.
+settings_width :: proc(available, scale: f32) -> f32 {
+	return f32(int(min(available, clamp(available*0.30, 380, 520)*min(scale, 1.3))))
+}
+
+// Secondary words here are read, not glanced at, so they are lighter than elsewhere.
+SETTINGS_QUIET :: u32(0xBDBFC0)
+
+settings_padding :: proc(width: f32) -> f32 { return clamp(width*0.055, 16, 28) }
 
 settings_now :: proc(app: ^App) -> Settings {
 	if app.settings_request > app.state.last_request_id { return app.settings_sent }
@@ -65,8 +75,47 @@ settings_motion :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	}
 }
 
+// pin_after_frame has the window follow the setting. What the controls show is
+// what the window did, not what was asked of it.
+pin_after_frame :: proc(app: ^App, window: ui.Application_Context) {
+	wanted := settings_now(app).always_on_top
+	if wanted == app.pinned || app.pin_refused { return }
+	if ui.set_primary_window_always_on_top(window, wanted) {
+		app.pinned = wanted
+	} else {
+		app.pin_refused = true
+	}
+	ui.invalidate(window, "the window was put above others, or could not be")
+}
+
+pin_toggle :: proc(app: ^App) {
+	s := settings_now(app)
+	s.always_on_top = !app.pinned
+	app.pin_refused = false
+	settings_send(app, s)
+}
+
+PIN_REFUSED :: "This system can't keep Punks on top"
+
+render_pin :: proc(app: ^App, ctx: ^ui.UI) {
+	tip := "Unpin (Ctrl+Shift+P)" if app.pinned else "Keep on top (Ctrl+Shift+P)"
+	unavailable := app.pin_refused && !app.pinned
+	if unavailable { tip = PIN_REFUSED }
+	if key_button(app, ctx, "Always on top", "window-pin", 32, 30, {glyph=.Pinned if app.pinned else .Pin,
+		quiet=true, bare=true, toggle=true, held=app.pinned, disabled=unavailable, tip=tip}) {
+		pin_toggle(app)
+	}
+}
+
+// settings_report asks for what the index left out, with the files or without.
+settings_report :: proc(app: ^App, files: bool) {
+	app.settings_unreadable = files
+	send(app, Command{op="index_report", after=files})
+}
+
 settings_toggle :: proc(app: ^App, rt: ^alicorn.Runtime, from_keyboard := false) {
 	app.settings_open = !app.settings_open
+	if app.settings_open || app.settings_unreadable { settings_report(app, false) }
 	if app.settings_open {
 		app.settings_focus = from_keyboard
 		return
@@ -83,7 +132,7 @@ settings_after_frame :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	settings_motion(app, rt)
 	if !app.settings_focus { return }
 	app.settings_focus = false
-	if close, found := alicorn.node_by_key(rt, alicorn.key_string("settings-close"), .Button); found { _ = alicorn.focus(rt, close) }
+	if first, found := alicorn.node_by_key(rt, alicorn.key_string(SETTINGS_FIRST), .Checkbox); found { _ = alicorn.focus(rt, first) }
 }
 
 // settings_pointer closes the drawer when the dimmed part is pressed.
@@ -95,10 +144,12 @@ settings_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Po
 }
 
 render_settings_gear :: proc(app: ^App, ctx: ^ui.UI) {
-	id, pressed := alicorn.icon_button(ctx, "Settings", .Settings, key=alicorn.key_string("settings-gear"),
-		style=ui.layout_style(width=32, height=30), variant=.Default, selected=app.settings_open)
-	_ = alicorn.tooltip(ctx, "Settings (Ctrl+,)")
-	if id != 0 && pressed { settings_toggle(app, ctx.runtime) }
+	// It also closes what it opened, so the drawer needs no key for that.
+	name := "Close settings" if app.settings_open else "Settings"
+	if key_button(app, ctx, name, "settings-gear", 32, 30, {glyph=.Gear, quiet=true, bare=true, held=app.settings_open,
+		tip=fmt.tprintf("%s (Ctrl+,)", name)}) {
+		settings_toggle(app, ctx.runtime)
+	}
 }
 
 // render_settings slides over the workspace and leaves the tabs and the deck as
@@ -110,10 +161,11 @@ render_settings :: proc(app: ^App, ctx: ^ui.UI) {
 	bounds := ui.viewport_bounds(ctx)
 	top := title_height(rt)+2
 	height := max(80, bounds.h-top-1-audition_layout(app, ctx).height-1-status_height(app, rt))
-	width := min(SETTINGS_WIDTH*min(scale, 1.3), bounds.w)
+	width := settings_width(bounds.w, scale)
+	padding := settings_padding(width)
 	app.settings_left = bounds.w-width
 
-	dim := ui.box(ctx, key="settings-dim", width=bounds.w, height=height, fill=ui.Color{0, 0, 0, 0.42})
+	dim := ui.box(ctx, key="settings-dim", width=bounds.w, height=height, fill=ui.Color{0, 0, 0, 0.28})
 	_ = ui.motion_presence(ctx, dim)
 	_ = alicorn.position_child(ctx, dim, alicorn.positioned(0, top))
 	// It takes every press between the tabs and the deck that no control of the
@@ -127,22 +179,27 @@ render_settings :: proc(app: ^App, ctx: ^ui.UI) {
 		drawer = ui.current_container(ctx)
 		_ = ui.motion_presence(ctx, drawer, {width, 0})
 		if ui.row(ctx, key="settings-heading", height=48*scale, gap=8, align=.Center, clip=true) {
-			_ = ui.text(ctx, "", key="settings-heading-inset", style=ui.layout_style(width=SETTINGS_PADDING-8))
-			_ = ui.text(ctx, "Settings", key="settings-title", size=SIZE_NAME, style=ui.layout_style(grow=1),
-				text_style=alicorn.Text_Style{font_weight=700, overflow=.Ellipsis})
-			if ui.icon_button(ctx, "Close settings", .Close, key="settings-close", style=ui.layout_style(width=32, height=32), variant=.Default) {
-				settings_toggle(app, rt)
+			_ = ui.text(ctx, "", key="settings-heading-inset", style=ui.layout_style(width=padding-8))
+			if app.settings_unreadable {
+				if key_button(app, ctx, "Back to settings", "settings-back", 32, 32, {glyph=.Back, quiet=true, tip="Back to settings"}) { settings_report(app, false) }
 			}
-			_ = alicorn.tooltip(ctx, "Close (Esc)")
+			_ = ui.text(ctx, "Files that could not be read" if app.settings_unreadable else "Settings", key="settings-title", size=SIZE_NAME, style=ui.layout_style(grow=1),
+				text_style=alicorn.Text_Style{font_weight=700, overflow=.Ellipsis})
 			_ = ui.text(ctx, "", key="settings-heading-end", style=ui.layout_style(width=0))
 		}
 		rule(ctx, "settings-heading-rule")
-		if ui.scroll_column(ctx, "Settings list", key="settings-scroll") {
-			if ui.column(ctx, key="settings-body", padding=SETTINGS_PADDING, gap=6) { settings_groups(app, ctx, width-2*SETTINGS_PADDING-alicorn.SCROLLBAR_THICKNESS, scale) }
+		if app.settings_unreadable {
+			if ui.scroll_column(ctx, "Files that could not be read", key="settings-files-scroll") {
+				if ui.column(ctx, key="settings-files", padding=padding, gap=2) { settings_files(app, ctx, scale) }
+			}
+		} else if ui.scroll_column(ctx, "Settings list", key="settings-scroll") {
+			if ui.column(ctx, key="settings-body", padding=padding, gap=4) { settings_groups(app, ctx, width-2*padding-alicorn.SCROLLBAR_THICKNESS, scale) }
 		}
 	}
 	_ = alicorn.position_child(ctx, drawer, alicorn.positioned(app.settings_left, top))
 }
+
+SETTINGS_FIRST :: "Open the last tabs at startup"
 
 @(private="file")
 settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
@@ -150,7 +207,11 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 	changed := false
 
 	settings_title(ctx, "GENERAL", "settings-general", scale, first=true)
-	changed |= settings_check(ctx, "Open the last tabs at startup", &s.restore_session)
+	changed |= settings_check(ctx, SETTINGS_FIRST, &s.restore_session)
+	pinned := app.pinned
+	unavailable := app.pin_refused && !app.pinned
+	if settings_check(ctx, "Always on top", &pinned, disabled=unavailable) { pin_toggle(app) }
+	if unavailable { settings_note(ctx, PIN_REFUSED, "settings-pin-refused") }
 	changed |= settings_check(ctx, "Reduce motion", &s.reduce_motion)
 
 	settings_title(ctx, "AUDITION", "settings-audition", scale)
@@ -188,7 +249,16 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 		settings_fact(ctx, "Library", place, "settings-library-name", scale)
 		status := library_status(app)
 		settings_fact(ctx, "Index", status.short, "settings-library-status", scale)
-		if summary := index_summary(app); len(summary) > 0 { settings_note(ctx, summary, "settings-library-report") }
+		if report := indexing.report; library_reported(app) {
+			settings_fact(ctx, "Indexed", grouped(report.sounds), "settings-report-sounds", scale)
+			settings_fact(ctx, "Longer than 4 seconds", grouped(report.too_long), "settings-report-long", scale)
+			settings_fact(ctx, "Silent or unusable", grouped(report.skipped), "settings-report-skipped", scale)
+			if report.failed == 0 {
+				settings_fact(ctx, "Could not be read", "0", "settings-report-failed", scale)
+			} else if settings_row(ctx, "Could not be read", fmt.tprintf("%s  ›", grouped(report.failed)), "settings-report-failed", scale) {
+				settings_report(app, true)
+			}
+		}
 		if !indexing.active && (!indexing.indexed || indexing.stale_files > 0) {
 			label := "Update index" if indexing.indexed else "Index this library"
 			if key_button(app, ctx, label, "settings-index", 148*scale, 32*scale, {label=label, tip=INDEX_TIP}) {
@@ -198,7 +268,7 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 	}
 
 	settings_title(ctx, "SHORTCUTS", "settings-shortcuts", scale)
-	for shortcut, i in shortcuts { settings_fact(ctx, shortcut.does, shortcut.keys, fmt.tprintf("settings-shortcut-%d", i), scale) }
+	for shortcut, i in shortcuts { settings_shortcut(ctx, shortcut.does, shortcut.keys, fmt.tprintf("settings-shortcut-%d", i), scale) }
 
 	settings_title(ctx, "ABOUT", "settings-about", scale)
 	settings_note(ctx, "Punks, a sample browser. Your files are never changed. The index is kept in a .punks folder inside the library.", "settings-about-text")
@@ -218,34 +288,121 @@ shortcuts := [?]struct{ does, keys: string }{
 	{"Back and forward", "Alt+Left  Alt+Right"},
 	{"Search names", "Ctrl+F"},
 	{"Open a folder", "Ctrl+O"},
+	{"Zoom the map or the waveform", "+  −"},
+	{"Zoom to fit", "0"},
+	{"Always on top", "Ctrl+Shift+P"},
 	{"Settings", "Ctrl+,"},
 	{"Close or clear", "Esc"},
 }
 
 @(private="file")
 settings_title :: proc(ctx: ^ui.UI, text, key: string, scale: f32, first := false) {
-	if !first { _ = ui.text(ctx, "", key=fmt.tprintf("%s-space", key), style=ui.layout_style(height=10)) }
-	_ = panel_label(ctx, text, key, ui.layout_style(height=20*scale))
+	if !first {
+		_ = ui.text(ctx, "", key=fmt.tprintf("%s-space", key), style=ui.layout_style(height=12))
+		rule(ctx, fmt.tprintf("%s-rule", key))
+		_ = ui.text(ctx, "", key=fmt.tprintf("%s-inset", key), style=ui.layout_style(height=8))
+	}
+	_ = ui.text(ctx, text, key=key, size=SIZE_META, style=ui.layout_style(height=24*scale), font=.Monospace,
+		text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=700}, color=ui.rgb(INK))
 }
 
 @(private="file")
-settings_check :: proc(ctx: ^ui.UI, label: string, value: ^bool) -> bool {
-	return ui.checkbox(ctx, label, value, key=alicorn.key_string(label), height=30*text_scale(ctx.runtime))
+settings_check :: proc(ctx: ^ui.UI, label: string, value: ^bool, disabled := false) -> bool {
+	return ui.checkbox(ctx, label, value, key=alicorn.key_string(label), height=34*text_scale(ctx.runtime), disabled=disabled)
 }
 
 @(private="file")
 settings_note :: proc(ctx: ^ui.UI, text, key: string) {
-	_ = ui.text(ctx, text, key=key, size=SIZE_META, color=ui.rgb(INK_2), style=ui.layout_style(width=-1))
+	_ = ui.text(ctx, text, key=key, size=SIZE_META, color=ui.rgb(SETTINGS_QUIET), style=ui.layout_style(width=-1))
 }
 
 @(private="file")
 settings_fact :: proc(ctx: ^ui.UI, name, value, key: string, scale: f32) {
-	if ui.row(ctx, key=key, height=24*scale, gap=12, align=.Center, clip=true) {
+	if ui.row(ctx, key=key, height=28*scale, gap=12, align=.Center, clip=true) {
 		_ = ui.text(ctx, name, key="fact-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
 			text_style=alicorn.Text_Style{overflow=.Ellipsis})
-		_ = ui.text(ctx, value, key="fact-value", size=SIZE_META, font=.Monospace, color=ui.rgb(INK_2),
+		_ = ui.text(ctx, value, key="fact-value", size=SIZE_META, font=.Monospace, color=ui.rgb(SETTINGS_QUIET),
 			text_style=alicorn.Text_Style{overflow=.Ellipsis})
 	}
+}
+
+// settings_row is a fact that leads somewhere.
+@(private="file")
+settings_row :: proc(ctx: ^ui.UI, name, value, key: string, scale: f32) -> bool {
+	id, pressed := alicorn.button_begin(ctx, "", key=alicorn.key_string(key),
+		style=ui.layout_style(.Row, width=-1, height=28*scale, gap=12, align=.Center, clip=true),
+		content_style=alicorn.button_content_style(.Start, .Center, padding_x=0, padding_y=0), variant=.Default)
+	if id == 0 { return false }
+	_ = alicorn.semantic_description(ctx, .Button, fmt.tprintf("%s, %s", name, value), actions=alicorn.semantic_actions_add({}, .Press))
+	_ = alicorn.tooltip(ctx, "Show these files")
+	_ = ui.text(ctx, name, key="row-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1), decorative=true,
+		text_style=alicorn.Text_Style{overflow=.Ellipsis})
+	_ = ui.text(ctx, value, key="row-value", size=SIZE_META, font=.Monospace, color=ui.rgb(PLAY), decorative=true)
+	alicorn.button_end(ctx)
+	return pressed
+}
+
+// settings_shortcut shows keys as caps; two ways to do one thing are two caps.
+@(private="file")
+settings_shortcut :: proc(ctx: ^ui.UI, name, keys, key: string, scale: f32) {
+	if ui.row(ctx, key=key, height=28*scale, gap=6, align=.Center, clip=true) {
+		_ = ui.text(ctx, name, key="shortcut-name", size=SIZE_CONTROL, style=ui.layout_style(grow=1),
+			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		rest := keys
+		for i := 0; len(rest) > 0; i += 1 {
+			cap := rest
+			if at := strings.index(rest, "  "); at >= 0 { cap, rest = rest[:at], rest[at+2:] } else { rest = "" }
+			width := max(22*scale, text_width(ctx.runtime, cap, SIZE_LABEL*scale, 400, .Monospace)+12)
+			if ui.panel(ctx, key=fmt.tprintf("shortcut-cap-%d", i), width=width, height=20*scale, radius=3,
+				fill=ui.rgb(KEY), stroke=ui.border(1, ui.rgb(RULE)), align=.Center, justify=.Center, label="shortcut-cap") {
+				_ = ui.text(ctx, cap, key="shortcut-key", size=SIZE_LABEL, font=.Monospace, color=ui.rgb(SETTINGS_QUIET))
+			}
+		}
+	}
+}
+
+// settings_files lists what the index could not read. A press shows the file in
+// its folder.
+@(private="file")
+settings_files :: proc(app: ^App, ctx: ^ui.UI, scale: f32) {
+	report := app.state.indexing.report
+	if !library_reported(app) || report.failed == 0 {
+		settings_note(ctx, "Every file could be read.", "settings-files-none")
+		return
+	}
+	if len(report.unreadable) == 0 {
+		settings_note(ctx, "Looking…", "settings-files-wait")
+		return
+	}
+	settings_note(ctx, "These may be damaged, or in a form Punks does not play. Nothing was changed.", "settings-files-about")
+	for file in report.unreadable {
+		id, pressed := alicorn.button_begin(ctx, "", key=alicorn.key_string(file.path),
+			style=ui.layout_style(.Column, width=-1, height=44*scale, gap=2, clip=true),
+			content_style=alicorn.button_content_style(.Start, .Center, padding_x=0, padding_y=0), variant=.Default)
+		if id == 0 { continue }
+		name := path_basename(file.path)
+		_ = alicorn.semantic_description(ctx, .Button, name, description=file.why, actions=alicorn.semantic_actions_add({}, .Press))
+		_ = alicorn.tooltip(ctx, file.path)
+		_ = ui.text(ctx, name, key="file-name", size=SIZE_CONTROL, style=ui.layout_style(width=-1), decorative=true,
+			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		_ = ui.text(ctx, file.why, key="file-why", size=SIZE_META, color=ui.rgb(SETTINGS_QUIET), style=ui.layout_style(width=-1), decorative=true,
+			text_style=alicorn.Text_Style{overflow=.Ellipsis})
+		alicorn.button_end(ctx)
+		if pressed {
+			separator := `\` if strings.contains(report.library, `\`) else "/"
+			reveal(app, strings.concatenate({strings.trim_right(report.library, `/\`), separator, file.path}, context.temp_allocator))
+			settings_toggle(app, ctx.runtime)
+		}
+	}
+	if more := report.failed-len(report.unreadable); more > 0 {
+		settings_note(ctx, fmt.tprintf("And %s more", grouped(more)), "settings-files-more")
+	}
+}
+
+// library_reported is whether the report is about the library that is open.
+library_reported :: proc(app: ^App) -> bool {
+	library := app.state.indexing.report.library
+	return len(library) > 0 && strings.has_prefix(app.state.directory, library)
 }
 
 // Library_Status is what the index of the library is like. offer names the one
@@ -266,7 +423,7 @@ library_status :: proc(app: ^App) -> Library_Status {
 	if stale := indexing.stale_files; stale > 0 {
 		return {fmt.tprintf("%s new or changed sound%s", grouped(stale), "" if stale == 1 else "s"), fmt.tprintf("%s to update", grouped(stale)), "Update"}
 	}
-	if failed := indexing.report.failed; failed > 0 {
+	if failed := indexing.report.failed; failed > 0 && library_reported(app) {
 		return {fmt.tprintf("%s sound%s couldn't be indexed", grouped(failed), "" if failed == 1 else "s"), "Up to date", ""}
 	}
 	return {"Library up to date", "Up to date", ""}

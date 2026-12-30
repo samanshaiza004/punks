@@ -234,13 +234,13 @@ test_audition_slots_stay_stable_across_loading_seeking_and_errors :: proc(t: ^te
 			if phase == 4 {
 				status, _ := alicorn.node_by_key(&rt, alicorn.key_string("waveform-status"), .Text)
 				testing.expect(t, rt.nodes[status].text == "Seeking" &&
-					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_segments) > 2,
+					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_rectangles) > 100,
 					"a pending decode within the same source should keep its waveform and reserved Seeking status")
 			}
 			if phase == 6 {
 				name, _ := alicorn.node_by_key(&rt, alicorn.key_string("audition-track-name"), .Text)
 				testing.expect(t, rt.nodes[name].text == path_basename(other_file) && !waveform_ready(&app) &&
-					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_segments) == 1 &&
+					len(rt.nodes[canvas_node(&rt, "waveform-peaks")].surface_rectangles) == 1 &&
 					len(rt.nodes[canvas_node(&rt, "waveform-playhead")].surface_segments) == 0,
 					"loading a different source must show its placeholder rather than the old recording's peaks or playhead")
 			}
@@ -362,10 +362,11 @@ test_waveform_retains_signed_geometry_and_updates_only_the_playhead :: proc(t: ^
 	testing.expect(t, peak_ok && head_ok && seek_ok && peak_info.bounds == head_info.bounds &&
 		peak_info.bounds == seek_info.bounds, "the painted waveform, playhead and seek hit region must coincide")
 	if !peak_ok || !head_ok { return }
-	segments := rt.nodes[peaks_node].surface_segments
-	testing.expect(t, len(segments) > 64 && len(segments) <= 514,
-		"detail should adapt to width, using the bounded 512-peak envelope instead of 64 widgets")
-	testing.expect(t, segments[2].start.y < peak_info.bounds.h/2 && segments[2].end.y < peak_info.bounds.h/2,
+	// The first one is the well behind the waveform.
+	columns := rt.nodes[peaks_node].surface_rectangles
+	width := int((peak_info.bounds.w-16)*rt.nodes[peaks_node].surface_dpi_scale+0.01)
+	if !testing.expectf(t, len(columns) == width+1, "one column for each of %d pixels: %d", width, len(columns)-1) { return }
+	testing.expect(t, columns[2].bounds.y+columns[2].bounds.h < peak_info.bounds.h/2,
 		"a positive-only source must stay above the center, preserving its signed envelope")
 	peaks, _ := alicorn.gpu_surface_context(&rt, peaks_node)
 	head, _ := alicorn.gpu_surface_context(&rt, head_node)

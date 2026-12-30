@@ -50,8 +50,8 @@ SIZE_LABEL    :: 11
 SIZE_FOLDER   :: 13.5
 SIZE_TIME     :: 17 // the figures in the time window
 
-Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline, Loop, Similar }
-Glyph_Ink :: enum { Ink, Off, On_Play, Play }
+Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline, Loop, Similar, Pin, Pinned, Gear }
+Glyph_Ink :: enum { Ink, Quiet, Off, On_Play, Play }
 GLYPH_SIZE :: 14
 
 punks_styles_ensure :: proc(app: ^App, rt: ^alicorn.Runtime) {
@@ -60,7 +60,7 @@ punks_styles_ensure :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	app.row_theme = alicorn.style_theme_register(rt, row_theme())
 	app.list_theme = alicorn.style_theme_register(rt, list_theme())
 	for glyph in Glyph {
-		for color, ink in ([Glyph_Ink]u32{.Ink=INK, .Off=INK_OFF, .On_Play=ON_PLAY, .Play=PLAY}) {
+		for color, ink in ([Glyph_Ink]u32{.Ink=INK, .Quiet=INK_2, .Off=INK_OFF, .On_Play=ON_PLAY, .Play=PLAY}) {
 			app.glyphs[glyph][ink] = glyph_image(rt, glyph, color)
 		}
 	}
@@ -191,6 +191,20 @@ glyph_image :: proc(rt: ^alicorn.Runtime, glyph: Glyph, hex: u32) -> alicorn.Ima
 				if abs(x-bar[0]) <= 0.055 && abs(y-0.5) <= bar[1] { return true }
 			}
 			return false
+		case .Pin, .Pinned:
+			// A pushpin leaning to the right: head, neck, collar and needle.
+			across, along := (x-0.5+y-0.5)*0.7071, (y-0.5-x+0.5)*0.7071
+			across = abs(across)
+			if along >= -0.50 && along <= -0.38 { return across <= 0.25 }
+			if along > -0.38 && along < 0 { return across <= 0.17 && (glyph == .Pinned || across >= 0.08) }
+			if along >= 0 && along <= 0.11 { return across <= 0.31 }
+			return along > 0.11 && along <= 0.54 && across <= 0.045
+		case .Gear:
+			dx, dy := x-0.5, y-0.5
+			distance := math.sqrt(dx*dx+dy*dy)
+			if distance <= 0.115 { return true }
+			if distance >= 0.25 && distance <= 0.36 { return true }
+			return distance > 0.36 && distance <= 0.49 && math.cos(8*math.atan2(dy, dx)) > 0.15
 		case .Up: return (y >= 0.10 && y <= 0.52 && abs(x-0.5) <= y-0.10) || (abs(x-0.5) <= 0.10 && y >= 0.50 && y <= 0.90)
 		}
 		return false
@@ -230,6 +244,9 @@ Key_Face :: struct {
 	toggle: bool,
 	// A secondary action: a word or symbol without the key around it.
 	quiet: bool,
+	// A symbol alone, which takes the play color itself when held and is
+	// subdued otherwise.
+	bare: bool,
 	tip: string,
 }
 
@@ -237,10 +254,10 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 	variant := alicorn.Button_Variant.Toolbar
 	if face.lit { variant = .Primary }
 	// A quiet key rests in the color of the body and shades like any key.
-	if face.quiet && !face.held { variant = .Default }
+	if face.quiet && (face.bare || !face.held) { variant = .Default }
 	id, activated := alicorn.button_begin(ctx, "", key=alicorn.key_string(key),
 		style=ui.layout_style(.Column, width=width, height=height),
-		state=alicorn.Button_State{disabled=face.disabled, selected=face.held},
+		state=alicorn.Button_State{disabled=face.disabled, selected=face.held && !face.bare},
 		content_style=alicorn.button_content_style(.Center, .Center, padding_x=0, padding_y=0),
 		variant=variant)
 	if id == 0 { return false }
@@ -265,7 +282,7 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 	// Before the children: a tooltip belongs to the node just described.
 	if len(face.tip) > 0 { _ = alicorn.tooltip(ctx, face.tip) }
 
-	inverted := face.lit || face.held
+	inverted := (face.lit || face.held) && !face.bare
 	edge := ui.rgb(EDGE)
 	if face.disabled { edge = ui.rgb(RULE) }
 	if inverted { edge = ui.rgb(PLAY) }
@@ -279,10 +296,12 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 			glyph, drawn := face.glyph.?
 			if drawn {
 				ink := Glyph_Ink.Ink
+				if face.bare { ink = .Play if face.held else .Quiet }
 				if face.disabled { ink = .Off }
 				if inverted { ink = .On_Play }
+				size := f32(17 if face.bare else GLYPH_SIZE)
 				_ = alicorn.image(ctx, app.glyphs[glyph][ink], key=alicorn.key_string("key-glyph"),
-					style=ui.layout_style(width=GLYPH_SIZE, height=GLYPH_SIZE))
+					style=ui.layout_style(width=size, height=size))
 			}
 			if len(face.label) > 0 {
 				color := ui.rgb(INK)

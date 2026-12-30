@@ -149,7 +149,18 @@ render_transport :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		if key_button(app, ctx, "Next", "audition-next", width, height, {glyph=.Next, disabled=app.state.total == 0, tip="Next sound (Down)"}) {
 			send(app, Command{op="step", delta=1, audition=true})
 		}
+		// It belongs with these keys, so in a narrow window it stays among them.
+		if layout.stacked { render_loop(app, ctx, width, height) }
 		render_time_window(app, ctx, layout)
+	}
+}
+
+render_loop :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
+	s := settings_now(app)
+	if key_button(app, ctx, "Loop", "audition-loop", width, height, {glyph=.Loop, quiet=true, toggle=true,
+		held=s.loop_preview, tip="Play again from the start at the end"}) {
+		s.loop_preview = !s.loop_preview
+		settings_send(app, s)
 	}
 }
 
@@ -168,12 +179,7 @@ render_time_window :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.row(ctx, key="audition-volume-row", height=layout.volume, grow=1, gap=8, align=.Center, justify=.End,
 		clip=true, label="audition-volume-row") {
-		loops := settings_now(app)
-		if key_button(app, ctx, "Loop", "audition-loop", 32, max(28, layout.volume-2), {glyph=.Loop, quiet=true, toggle=true,
-			held=loops.loop_preview, tip="Play again from the start at the end"}) {
-			loops.loop_preview = !loops.loop_preview
-			settings_send(app, loops)
-		}
+		if !layout.stacked { render_loop(app, ctx, 32, max(28, layout.volume-2)) }
 		_ = ui.text(ctx, audition_deck_label(app_audition_view(app).deck), key="waveform-status", size=SIZE_META,
 			style=ui.layout_style(width=0, grow=1), font=.Monospace,
 			text_style=alicorn.Text_Style{overflow=.Ellipsis}, color=ui.rgb(INK_2))

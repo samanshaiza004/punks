@@ -247,6 +247,24 @@ pub fn index(
     Ok((summary, report))
 }
 
+/// What the index at `root` holds and what it left out, as [`index`] last
+/// reported it. Opens no sound, but reads the whole index.
+pub fn report(root: &Path) -> Result<IndexReport, SimilarityError> {
+    if !SimilarityStore::exists(root) {
+        return Err(SimilarityError::NotIndexed(root.to_path_buf()));
+    }
+    let contents = Library::open(root)?.contents()?;
+    let held = Held::of(&contents, &SimilarityStore::open(root)?.known(GENERATION)?);
+    Ok(IndexReport {
+        files: contents.len(),
+        sounds: held.sounds,
+        analyzed: 0,
+        skipped: held.skipped,
+        failed: held.failed,
+        seconds: 0.0,
+    })
+}
+
 /// What the index holds of a library's files.
 struct Held {
     sounds: usize,

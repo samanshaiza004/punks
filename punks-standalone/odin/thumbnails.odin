@@ -9,7 +9,7 @@ import ui "alicorn:ui"
 // about its middle. Every thumbnail spans its whole file, so the shapes compare
 // and the length beside them says how long each is.
 
-THUMBNAIL_BUCKETS :: 160
+THUMBNAIL_BUCKETS :: 480
 
 thumbnail_levels :: proc(text: string) -> (levels: [THUMBNAIL_BUCKETS]u8, ok: bool) {
 	if len(text) != 2*THUMBNAIL_BUCKETS { return }

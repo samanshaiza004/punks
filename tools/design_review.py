@@ -108,6 +108,8 @@ SCENES = {
     "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
     "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
     "settings": ("Session picks", arrowed(1) + click("Settings") + ["--advance", "400"] + AWAY, {}),
+    "settings-indexed": ("Drum kits", SIMILAR + click("Settings") + ["--advance", "400"] + AWAY, {}),
+    "waveform-zoomed": ("Session picks", heard("Bass - Round.wav") + click("Zoom in") * 12 + AWAY, {}),
     "filter-chips": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + wait("Bass - Round.wav") + click("Filters") + AWAY, {}),
     "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
     "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + press("Down") + wait("Pause") + wait("Start") + AWAY, {}),
@@ -128,9 +130,9 @@ SCENES = {
 }
 
 BASE = ("1100x760", 1.0)
-REQUIRED = [("360x720", 1.0), ("800x600", 1.0), ("1920x1080", 1.0), ("1100x760", 1.5)]
+REQUIRED = [("360x720", 1.0), ("800x600", 1.0), ("1920x1080", 1.0), ("2560x1440", 1.0), ("1100x760", 1.5)]
 FULL = [("960x720", 1.0), ("1280x800", 1.0)]
-VARIED_SCENES = ("library", "selected", "similar", "filters")
+VARIED_SCENES = ("library", "selected", "similar", "filters", "settings")
 
 
 def variant_id(scene, size, text_scale):

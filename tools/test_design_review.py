@@ -76,8 +76,8 @@ class Metrics(unittest.TestCase):
 class Plan(unittest.TestCase):
     def test_required_matrix(self):
         jobs = review.plan(list(review.SCENES), "required")
-        self.assertEqual(len(jobs), len(review.SCENES) + 3 * 4)
-        self.assertEqual(len(review.plan(["library"], "full")), 7)
+        self.assertEqual(len(jobs), len(review.SCENES) + len(review.VARIED_SCENES) * len(review.REQUIRED))
+        self.assertEqual(len(review.plan(["library"], "full")), 1 + len(review.REQUIRED) + len(review.FULL))
         self.assertEqual(len({review.variant_id(*job) for job in jobs}), len(jobs))
 
 

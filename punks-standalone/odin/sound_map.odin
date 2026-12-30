@@ -200,6 +200,10 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 			if near { hover = point.index }
 			if event.kind == .Down && primary {
 				view.pressed, view.press, view.press_center = true, {event.x, event.y}, view.center
+				if !near && event.click_count == 2 {
+					view^ = {}
+					ui.invalidate(window, "the map was fitted")
+				}
 				if near {
 					send(app, Command{op="select", id=point.id, index=point.index,
 						listing_revision=app.sound_map.listing_revision, audition=settings_now(app).preview_on_click})
@@ -214,6 +218,7 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 	}
 }
 
+// map_scroll zooms about the pointer: a wheel turned away from the person goes in.
 map_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_Event) -> bool {
 	if !app.state.similar.listed { return false }
 	rt := ui.runtime_of(window)
@@ -226,7 +231,7 @@ map_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_E
 	if abs(delta) < 0.001 { return true }
 	factor := 1+min(abs(delta)*0.18, 0.6)
 	at := ([2]f32{event.x-b.x, event.y-b.y}-MAP_MARGIN)/map_inner({b.w, b.h})
-	map_zoom_to(&app.map_view, map_zoom(app.map_view)*(factor if delta < 0 else 1/factor), at)
+	map_zoom_to(&app.map_view, map_zoom(app.map_view)*(factor if delta > 0 else 1/factor), at)
 	ui.invalidate(window, "the map was zoomed")
 	return true
 }
@@ -435,9 +440,9 @@ map_zoom_keys :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 		padding=GROUP_PADDING, radius=KEY_RADIUS, stroke=group_outline(), fill=ui.rgb(BODY)) {
 		group = ui.current_container(ctx)
 		if ui.row(ctx, key="map-zoom-keys", height=key_height, align=.Center, clip=true) {
-			if key_button(app, ctx, "Zoom the map out", "map-zoom-out", ZOOM_KEY_WIDTH, key_height, {label="−", quiet=true, disabled=zoom <= MAP_ZOOM_LEAST, tip="Zoom out (wheel)"}) { map_zoom_to(view, zoom/1.4) }
-			if key_button(app, ctx, "Fit the map", "map-zoom-fit", ZOOM_KEY_WIDTH, key_height, {label="Fit", quiet=true, disabled=map_fitted(view^), tip="Show all the matches again"}) { view^ = {} }
-			if key_button(app, ctx, "Zoom the map in", "map-zoom-in", ZOOM_KEY_WIDTH, key_height, {label="+", quiet=true, disabled=zoom >= MAP_ZOOM_MOST, tip="Zoom in (wheel); drag to move"}) { map_zoom_to(view, zoom*1.4) }
+			if key_button(app, ctx, "Zoom the map out", "map-zoom-out", ZOOM_KEY_WIDTH, key_height, {label="−", quiet=true, disabled=zoom <= MAP_ZOOM_LEAST, tip="Zoom out (wheel down, or −)"}) { map_zoom_to(view, zoom/1.4) }
+			if key_button(app, ctx, "Fit the map", "map-zoom-fit", ZOOM_KEY_WIDTH, key_height, {label="Fit", quiet=true, disabled=map_fitted(view^), tip="Show all the matches again (0, or double-click)"}) { view^ = {} }
+			if key_button(app, ctx, "Zoom the map in", "map-zoom-in", ZOOM_KEY_WIDTH, key_height, {label="+", quiet=true, disabled=zoom >= MAP_ZOOM_MOST, tip="Zoom in (wheel up, or +); drag to move"}) { map_zoom_to(view, zoom*1.4) }
 		}
 	}
 	_ = alicorn.position_child(ctx, group, alicorn.positioned(width-WAVEFORM_ZOOM_WIDTH-8, 8))

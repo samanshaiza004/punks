@@ -11,6 +11,7 @@ import "core:testing"
 import "core:time"
 import alicorn "alicorn:runtime"
 import "alicorn:testui"
+import ui "alicorn:ui"
 
 // These run the whole program against the real backend, on files they create.
 
@@ -167,7 +168,8 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	expect_shown(t, &f, "3 matches")
 	testing.expect_value(t, alicorn.focused_node(f.h.runtime), f.app.list_node)
 	// The status line itself is showing that this session has no audio.
-	testing.expect_value(t, index_summary(&f.app), "3 sounds indexed, 1 longer than 4 seconds left out")
+	report := f.app.state.indexing.report
+	testing.expect(t, library_reported(&f.app) && report.sounds == 3 && report.too_long == 1 && report.failed == 0, "the report says what was left out")
 
 	expect_click(t, &f, "Attack")
 	until(t, &f, "another part", proc(app: ^App) -> bool { return similar_listed(app) && app.state.similar.part == "attack" })
@@ -958,8 +960,8 @@ test_program_settings_open_over_the_workspace_and_apply_at_once :: proc(t: ^test
 		alicorn.invalidate_root(f.h.runtime, "the settings opened")
 		testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
 	}
-	close, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string("settings-close"), .Button)
-	testing.expect(t, f.app.settings_open && close != 0 && alicorn.focused_node(f.h.runtime) == close, "the drawer has the keyboard")
+	first, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string(SETTINGS_FIRST), .Checkbox)
+	testing.expect(t, f.app.settings_open && first != 0 && alicorn.focused_node(f.h.runtime) == first, "the drawer has the keyboard")
 	expect_click(t, &f, "Compact")
 	until(t, &f, "rows shrink", proc(app: ^App) -> bool { return app.state.settings.density == "compact" })
 	testing.expect_value(t, row_height(&f.app), 28)
@@ -989,4 +991,137 @@ test_map_fits_most_sounds_and_zooms_about_the_pointer :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(moved.x-at.x) < 0.5 && abs(moved.y-at.y) < 0.5, "%v moved to %v", at, moved)
 	along := (moved.x-MAP_MARGIN)/map_inner(size).x
 	testing.expect(t, abs(map_value(view, range.attack, along, 0)-5) < 0.05, "the axis says what is there")
+}
+
+wheel :: proc(f: ^Library_Fixture, at: [2]f32, turn: f32, control := false) -> testui.Status {
+	return testui.step(&f.h, testui.Input{kind=.Scroll, scroll={x=at.x, y=at.y, delta_y=turn, ticks_y=int(turn), modifiers={control=control}}})
+}
+
+// The test driver has no + or 0 key, so this is what their bindings run.
+zoom_key :: proc(f: ^Library_Fixture, command: alicorn.Action_ID) {
+	on_command(&f.app, ui.Application_Context(f.h.runtime), command)
+	_ = testui.refresh(&f.h)
+}
+
+// Alicorn's delta_y is positive for a wheel turned away from the person, which
+// its own tests check against SDL. That goes in, here and on the map.
+@(test)
+test_program_wheel_up_zooms_in :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Down), testui.Status.Ok)
+	testing.expect_value(t, testui.press_key(&f.h, .Down), testui.Status.Ok)
+	if !until(t, &f, "a waveform", waveform_ready) { return }
+	seek, _ := alicorn.node_info(f.h.runtime, waveform_seek_node(f.h.runtime))
+	b := seek.bounds
+	level :: proc(f: ^Library_Fixture) -> f32 { return waveform_zoom_level(&f.app.waveform_view) }
+	testing.expect_value(t, wheel(&f, {b.x+b.w*0.25, b.y+b.h/2}, 1, control=true), testui.Status.Ok)
+	near := level(&f)
+	testing.expectf(t, near > 1, "up goes in: %v", near)
+	start, span := waveform_view_fraction(&f.app)
+	testing.expect(t, abs(start+span*0.25-0.25) < 0.01, "what is under the pointer stays there")
+	testing.expect_value(t, wheel(&f, {b.x+b.w*0.25, b.y+b.h/2}, -1, control=true), testui.Status.Ok)
+	testing.expect(t, level(&f) < near, "down goes out")
+	zoom_key(&f, COMMAND_ZOOM_IN)
+	testing.expect(t, level(&f) > 1, "+ goes in")
+	zoom_key(&f, COMMAND_ZOOM_FIT)
+	testing.expect_value(t, level(&f), 1)
+
+	expect_click(t, &f, "Find similar")
+	until(t, &f, "it asks for an index", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" })
+	send(&f.app, Command{op="index_sounds"})
+	until(t, &f, "matches", similar_listed)
+	if !until(t, &f, "the map", map_current) { return }
+	settle(t, &f)
+	area, _ := alicorn.node_info(f.h.runtime, map_node(f.h.runtime))
+	m := area.bounds
+	at := [2]f32{m.x+m.w/2, m.y+m.h/2}
+	testing.expect_value(t, wheel(&f, at, 1), testui.Status.Ok)
+	near = map_zoom(f.app.map_view)
+	testing.expectf(t, near > 1, "up goes in on the map: %v", near)
+	testing.expect_value(t, wheel(&f, at, -1), testui.Status.Ok)
+	testing.expect(t, map_zoom(f.app.map_view) < near, "down goes out")
+
+	// A corner with no sound near it: far enough in, all of them are elsewhere.
+	map_zoom_to(&f.app.map_view, 20, {0.02, 0.02})
+	corner := [2]f32{m.x+12, m.y+m.h/2}
+	if _, near := map_pick(&f.app, corner-{m.x, m.y}, {m.w, m.h}); testing.expect(t, !near, "an empty place") {
+		for clicks in 1..=2 {
+			event := alicorn.Pointer_Event{kind=.Down, x=corner.x, y=corner.y, button=alicorn.POINTER_BUTTON_PRIMARY, click_count=u8(clicks)}
+			testing.expect_value(t, testui.step(&f.h, testui.Input{kind=.Pointer, pointer=event}), testui.Status.Ok)
+			event.kind = .Up
+			testing.expect_value(t, testui.step(&f.h, testui.Input{kind=.Pointer, pointer=event}), testui.Status.Ok)
+			testing.expect_value(t, map_fitted(f.app.map_view), clicks == 2)
+		}
+	}
+	zoom_key(&f, COMMAND_ZOOM_IN)
+	testing.expect(t, map_zoom(f.app.map_view) > 1, "+ goes in")
+	zoom_key(&f, COMMAND_ZOOM_FIT)
+	testing.expect(t, map_fitted(f.app.map_view), "0 fits")
+}
+
+@(test)
+test_program_stays_on_top_and_admits_when_it_cannot :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	testing.expect(t, !f.app.pinned && !testui.always_on_top(&f.h), "it is off to begin with")
+	expect_click(t, &f, "Always on top")
+	testing.expect(t, f.app.pinned && testui.always_on_top(&f.h), "the pin puts it on top")
+	until(t, &f, "it is kept", proc(app: ^App) -> bool { return app.state.settings.always_on_top })
+	testing.expect_value(t, testui.press_key(&f.h, .P, primary=true, shift=true), testui.Status.Ok)
+	testing.expect(t, !f.app.pinned && !testui.always_on_top(&f.h), "the shortcut turns it off")
+	until(t, &f, "that is kept", proc(app: ^App) -> bool { return !app.state.settings.always_on_top })
+
+	testui.refuse_always_on_top(&f.h)
+	expect_click(t, &f, "Always on top")
+	testing.expect(t, !f.app.pinned && f.app.pin_refused, "a refusal is not shown as pinned")
+	pin := testui.find(&f.h, {name="Always on top", match_name=true})
+	testing.expect(t, pin.match == .Unique && alicorn.semantic_states_has(pin.element.states, .Disabled), "and cannot be asked again")
+	testui.destroy_find_result(&pin)
+	until(t, &f, "the wish is kept", proc(app: ^App) -> bool { return app.state.settings.always_on_top })
+	testing.expect(t, !f.app.pinned, "still not")
+	expect_click(t, &f, "Settings")
+	settle(t, &f)
+	expect_shown(t, &f, PIN_REFUSED)
+}
+
+@(test)
+test_program_lists_the_files_it_could_not_read :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	broken, _ := filepath.join({f.root, "Kicks", "broken.wav"}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file(broken, "RIFF, but not really a sound") == nil, "a broken file")
+	if !until(t, &f, "the folder lists", browsing) { return }
+	send(&f.app, Command{op="index_sounds"})
+	until(t, &f, "the index is there", proc(app: ^App) -> bool { return app.state.indexing.report.failed == 1 })
+	expect_click(t, &f, "Settings")
+	settle(t, &f)
+	testing.expect_value(t, len(f.app.state.indexing.report.unreadable), 0)
+	row, found := alicorn.node_by_key(f.h.runtime, alicorn.key_string("settings-report-failed"), .Button)
+	if !testing.expect(t, found, "the count leads somewhere") { return }
+	_ = alicorn.focus(f.h.runtime, row)
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	until(t, &f, "the files are named", proc(app: ^App) -> bool { return len(app.state.indexing.report.unreadable) == 1 })
+	expect_click(t, &f, "broken.wav")
+	until(t, &f, "its folder opens", proc(app: ^App) -> bool { return app.state.selected.name == "broken.wav" })
+	testing.expect(t, !f.app.settings_open && !f.app.settings_unreadable, "the drawer made way")
+}
+
+@(test)
+test_wide_windows_give_waveforms_the_room :: proc(t: ^testing.T) {
+	for pair in ([?][2]f32{{360, 360}, {480, 380}, {800, 380}, {1280, 384}, {1440, 432}, {1920, 520}, {3840, 520}}) {
+		testing.expect_value(t, settings_width(pair[0], 1), pair[1])
+	}
+	app := App{}
+	for width in ([?]f32{700, 1100, 1700, 2200}) {
+		app.workspace.list = width
+		c := result_columns(&app, 1)
+		name := width-2*ROW_PADDING-alicorn.SCROLLBAR_THICKNESS-c.lead_width-STAR_WIDTH-2*ROW_GAP-c.format_width-c.length_width-2*ROW_GAP-c.shape_width
+		testing.expectf(t, name >= 200 && name <= NAME_MOST+1, "%v wide: a name of %v and a waveform of %v", width, name, c.shape_width)
+	}
 }

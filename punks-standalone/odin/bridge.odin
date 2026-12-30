@@ -198,7 +198,11 @@ Indexing :: struct {
 Index_Report :: struct {
 	library: string,
 	sounds, too_long, skipped, failed: int,
+	// The first of those that failed, while the drawer lists them.
+	unreadable: []Unreadable,
 }
+
+Unreadable :: struct { path, why: string }
 
 Waveform_Window :: struct {
 	v: u32,

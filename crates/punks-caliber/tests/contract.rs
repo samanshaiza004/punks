@@ -321,7 +321,7 @@ fn waveform_resources_are_stable_across_transport_updates_and_reject_stale_seeks
     let waveform: WaveformWindow =
         serde_json::from_slice(unsafe { std::slice::from_raw_parts(lease.data, lease.len) })
             .unwrap();
-    assert_eq!(waveform.analysis_version, 3);
+    assert_eq!(waveform.analysis_version, 4);
     assert_eq!(waveform.channel_policy, "combined_envelope");
     assert_eq!(waveform.peak_resolution as usize, waveform.peaks.len());
     for i in 1..=8 {
@@ -487,6 +487,7 @@ fn settings_are_published_and_refused_when_unknown() {
     let c = Client::new();
     let s = c.wait(|s| s.ready).1;
     assert!(s.settings.preview_on_click && !s.settings.loop_preview);
+    assert!(!s.settings.always_on_top, "nobody asked for that");
     c.send(json!({"v":1,"op":"settings","settings":{"density":"compact","loop_preview":true}}));
     let s = c.wait(|s| s.settings.loop_preview).1;
     assert_eq!(s.settings.density, punks_core::Density::Compact);
@@ -547,7 +548,7 @@ fn thumbnails_follow_the_listing_without_changing_it_and_then_stop() {
     assert_eq!(broken.thumbnail.as_deref(), Some(""));
     assert_eq!(broken.seconds, None);
     let sound = &window.entries[1];
-    assert_eq!(sound.thumbnail.as_ref().unwrap().len(), 2 * 160);
+    assert_eq!(sound.thumbnail.as_ref().unwrap().len(), 2 * 480);
     assert_eq!(sound.seconds, Some(0.25));
     assert!(state.selected.thumbnail.is_none());
 
@@ -725,4 +726,39 @@ fn filters_narrow_a_folder_a_search_and_the_next_folder() {
         assert!(!s.error.is_empty(), "{bad}");
         assert_eq!(s.filter.min_seconds, 5.0);
     }
+}
+
+#[test]
+fn an_earlier_index_still_says_what_it_left_out() {
+    let f = Fixture::new(0);
+    std::fs::write(f.0.join("fine.wav"), tone(90.0)).unwrap();
+    std::fs::write(f.0.join("broken.wav"), b"RIFF, but not really a sound").unwrap();
+    let c = Client::new();
+    c.open(&f);
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    c.wait(|s| s.indexing.report.is_some() && !s.indexing.active);
+    drop(c);
+
+    let c = Client::new();
+    c.open(&f);
+    let s = c.wait(|s| s.indexing.indexed).1;
+    assert!(
+        s.indexing.report.is_none(),
+        "it is only read when asked for"
+    );
+    c.send(json!({"v":1,"op":"index_report"}));
+    let s = c.wait(|s| s.indexing.report.is_some()).1;
+    let report = s.indexing.report.unwrap();
+    assert_eq!((report.failed, report.unreadable.len()), (1, 0));
+    c.send(json!({"v":1,"op":"index_report","after":true}));
+    let listed = |s: &State| {
+        let report = s.indexing.report.as_ref();
+        report.is_some_and(|r| !r.unreadable.is_empty())
+    };
+    let s = c.wait(listed).1;
+    let file = &s.indexing.report.unwrap().unreadable[0];
+    assert_eq!(file.path, "broken.wav");
+    assert!(!file.why.is_empty());
+    c.send(json!({"v":1,"op":"index_report"}));
+    c.wait(|s| !listed(s));
 }

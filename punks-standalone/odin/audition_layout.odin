@@ -39,24 +39,25 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 	if waveform_ready(app) { position, duration = waveform_position(app), app.state.playback.duration }
 	layout.time = fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration))
 	layout.time_size = SIZE_TIME
-	keys :: proc(key_width: f32) -> f32 { return 4.4*key_width+4*4 }
+	// Four keys, one of them wider, and in a narrow deck Loop as well.
+	keys :: proc(key_width: f32, stacked: bool) -> f32 { return 5.4*key_width+5*4 if stacked else 4.4*key_width+4*4 }
 	// The keys are sized for the ordinary time, so that they stay put when a
 	// longer recording is loaded.
 	usual :: "0:00.00 / 0:00.00"
-	if keys(layout.key_width)+time_window_width(ctx.runtime, usual, layout.time_size*scale) > width {
+	if keys(layout.key_width, layout.stacked)+time_window_width(ctx.runtime, usual, layout.time_size*scale) > width {
 		layout.key_width, layout.time_size = 32, 15
 	}
 	// The duration goes only when large text or a very long file leaves no
 	// other way.
 	layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
-	if keys(layout.key_width)+layout.time_width > width {
+	if keys(layout.key_width, layout.stacked)+layout.time_width > width {
 		layout.time = format_audio_time(position)
 		layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
 	}
-	layout.transport_width = keys(layout.key_width)+layout.time_width
+	layout.transport_width = keys(layout.key_width, layout.stacked)+layout.time_width
 	// The status word, label, percentage and gaps come before the slider.
 	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-40-150*scale, 48, 100) }
-	if layout.stacked { layout.volume_width = max(80, min(220, width-40-150*scale)) }
+	if layout.stacked { layout.volume_width = max(80, min(220, width-150*scale)) }
 	layout.height = 2*DECK_PADDING+layout.header+layout.waveform+layout.axis+layout.transport+3*DECK_GAP
 	if layout.stacked { layout.height += layout.volume+DECK_GAP }
 	return layout

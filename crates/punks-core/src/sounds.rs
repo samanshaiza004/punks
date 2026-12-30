@@ -21,7 +21,7 @@ use crate::{shape, FileEntry};
 
 /// Enough to audition from, and far more than anyone steps through.
 const LIMIT: usize = 200;
-const REFERENCE_BUCKETS: usize = 256;
+const REFERENCE_BUCKETS: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SimilarStatus {
@@ -480,12 +480,12 @@ impl Searcher {
             let prepared = query.prepare(linda)?;
             let audio =
                 decode_file(&find.reference).map_err(|e| SimilarityError::Query(e.to_string()))?;
+            let samples = audio.interleaved.len() / audio.channels.max(1) as usize;
             let peaks = compute_peaks(
                 &audio.interleaved,
                 audio.channels as usize,
-                REFERENCE_BUCKETS,
+                REFERENCE_BUCKETS.min(samples),
             );
-            let samples = audio.interleaved.len() / audio.channels.max(1) as usize;
             let seconds = samples as f64 / audio.sample_rate.max(1) as f64;
             let shape = shape::measure(&audio);
             self.query = Some((find.reference.clone(), prepared, (peaks, seconds), shape));

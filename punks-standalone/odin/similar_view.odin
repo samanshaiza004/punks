@@ -23,6 +23,10 @@ COMMAND_SETTINGS :: alicorn.Action_ID(0x504B0009)
 COMMAND_SEARCH :: alicorn.Action_ID(0x504B000A)
 COMMAND_REVEAL :: alicorn.Action_ID(0x504B000B)
 COMMAND_COPY_PATH :: alicorn.Action_ID(0x504B000C)
+COMMAND_PIN :: alicorn.Action_ID(0x504B000D)
+COMMAND_ZOOM_IN :: alicorn.Action_ID(0x504B000E)
+COMMAND_ZOOM_OUT :: alicorn.Action_ID(0x504B000F)
+COMMAND_ZOOM_FIT :: alicorn.Action_ID(0x504B0010)
 
 similar_strokes := [][]alicorn.Binding_Key{{{key=.S}}}
 favorite_strokes := [][]alicorn.Binding_Key{{{key=.F}}}
@@ -34,6 +38,12 @@ use_strokes := [][]alicorn.Binding_Key{{{key=.R}}}
 settings_strokes := [][]alicorn.Binding_Key{{{key=.Comma, modifiers={.Primary}}}}
 search_strokes := [][]alicorn.Binding_Key{{{key=.F, modifiers={.Primary}}}}
 
+pin_strokes := [][]alicorn.Binding_Key{{{key=.P, modifiers={.Primary, .Shift}}}}
+zoom_in_strokes := [][]alicorn.Binding_Key{{{key=.Equal}}}
+zoom_plus_strokes := [][]alicorn.Binding_Key{{{key=.Equal, modifiers={.Shift}}}}
+zoom_out_strokes := [][]alicorn.Binding_Key{{{key=.Minus}}}
+zoom_fit_strokes := [][]alicorn.Binding_Key{{{key=.Zero}}}
+
 bindings_init :: proc(app: ^App) {
 	app.bindings = {
 		{command=COMMAND_FIND_SIMILAR, strokes=similar_strokes, scope="Global", description="Find similar sounds"},
@@ -41,9 +51,14 @@ bindings_init :: proc(app: ^App) {
 		{command=COMMAND_PLAY_REFERENCE, strokes=reference_strokes, scope="Global", description="Listen to A"},
 		{command=COMMAND_PLAY_MATCH, strokes=match_strokes, scope="Global", description="Listen to B"},
 		{command=COMMAND_USE_MATCH, strokes=use_strokes, scope="Global", description="Use B as the reference"},
+		{command=COMMAND_ZOOM_IN, strokes=zoom_in_strokes, scope="Global", description="Zoom in"},
+		{command=COMMAND_ZOOM_IN, strokes=zoom_plus_strokes, scope="Global", description="Zoom in"},
+		{command=COMMAND_ZOOM_OUT, strokes=zoom_out_strokes, scope="Global", description="Zoom out"},
+		{command=COMMAND_ZOOM_FIT, strokes=zoom_fit_strokes, scope="Global", description="Show everything"},
 		{command=COMMAND_BACK, strokes=back_strokes, scope="Global", description="Back"},
 		{command=COMMAND_FORWARD, strokes=forward_strokes, scope="Global", description="Forward"},
 		{command=COMMAND_SETTINGS, strokes=settings_strokes, scope="Global", preempt_text=true, description="Settings"},
+		{command=COMMAND_PIN, strokes=pin_strokes, scope="Global", preempt_text=true, description="Always on top"},
 		{command=COMMAND_SEARCH, strokes=search_strokes, scope="Global", description="Search names"},
 	}
 }
@@ -56,8 +71,8 @@ bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	for &binding in app.bindings[:LETTER_BINDINGS] { binding.preempt_text = preempt }
 }
 
-// The first bindings are bare letters.
-LETTER_BINDINGS :: 5
+// The first bindings are keys that also type.
+LETTER_BINDINGS :: 9
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
 
@@ -152,6 +167,12 @@ on_command :: proc(app: ^App, window: ui.Application_Context, command: alicorn.A
 	case COMMAND_SETTINGS:
 		settings_toggle(app, ui.runtime_of(window), from_keyboard=true)
 		ui.invalidate(window, "the settings opened or closed")
+	case COMMAND_PIN:
+		pin_toggle(app)
+		ui.invalidate(window, "always on top was asked for")
+	case COMMAND_ZOOM_IN, COMMAND_ZOOM_OUT, COMMAND_ZOOM_FIT:
+		zoom_step(app, 1 if command == COMMAND_ZOOM_IN else -1 if command == COMMAND_ZOOM_OUT else 0)
+		ui.invalidate(window, "the zoom changed")
 	case COMMAND_SEARCH: _ = alicorn.focus(ui.runtime_of(window), app.search_node)
 	}
 }
@@ -339,15 +360,4 @@ similar_part_button :: proc(app: ^App, ctx: ^ui.UI, scale: f32, label, part, hel
 		// The backend keeps the reference when no path is given.
 		send(app, Command{op="find_similar", part=part})
 	}
-}
-
-// index_summary reports the last indexing run, including what it left out.
-index_summary :: proc(app: ^App) -> string {
-	report := app.state.indexing.report
-	if len(report.library) == 0 { return "" }
-	summary := fmt.tprintf("%d sounds indexed", report.sounds)
-	if report.too_long > 0 { summary = fmt.tprintf("%s, %d longer than 4 seconds left out", summary, report.too_long) }
-	if report.skipped > 0 { summary = fmt.tprintf("%s, %d silent or unusable", summary, report.skipped) }
-	if report.failed > 0 { summary = fmt.tprintf("%s, %d could not be read", summary, report.failed) }
-	return summary
 }

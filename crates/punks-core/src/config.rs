@@ -116,6 +116,8 @@ pub struct Settings {
     pub loop_preview: bool,
     pub show_waveforms: bool,
     pub show_size: bool,
+    /// Keep the window above others, such as a DAW to drag sounds into.
+    pub always_on_top: bool,
 }
 
 impl Default for Settings {
@@ -129,6 +131,7 @@ impl Default for Settings {
             loop_preview: false,
             show_waveforms: true,
             show_size: false,
+            always_on_top: false,
         }
     }
 }

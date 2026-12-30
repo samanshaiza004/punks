@@ -1286,6 +1286,10 @@ pub fn compute_source_peaks_cancellable(
         ));
     }
 
+    // A bucket without a frame in it would claim silence that is not there, so a
+    // short sound gets one for each frame.
+    let num_buckets = num_buckets.min(usize::try_from(source_frames).unwrap_or(usize::MAX));
+
     let mut mins = vec![f32::MAX; num_buckets];
     let mut maxs = vec![f32::MIN; num_buckets];
     let mut frame_idx: u64 = 0;
@@ -1557,6 +1561,20 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let peaks = peaks.unwrap();
         assert!(peaks.peaks.iter().all(|&(lo, hi)| lo < -0.99 && hi > 0.99));
+    }
+
+    #[test]
+    fn a_short_sound_has_one_bucket_for_each_frame() {
+        let mut file = pcm_wav(8_000, 400);
+        for (i, frame) in file[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            frame.copy_from_slice(&(1_000 + i as i16).to_le_bytes());
+        }
+        let path = temp_wav("short", &file);
+        let peaks = compute_source_peaks(&path, 65_536);
+        let _ = std::fs::remove_file(&path);
+        let peaks = peaks.unwrap();
+        assert_eq!((peaks.num_buckets, peaks.peaks.len()), (400, 400));
+        assert!(peaks.peaks.iter().all(|&(lo, hi)| lo == hi && lo > 0.0));
     }
 
     #[test]

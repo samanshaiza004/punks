@@ -553,6 +553,16 @@ pub struct IndexSummary {
     pub too_long: usize,
     pub skipped: usize,
     pub failed: usize,
+    /// The first of the files that could not be read, once `index_report` asked
+    /// for them. Paths are relative to the library.
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Unreadable {
+    pub path: String,
+    pub why: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -648,6 +658,27 @@ fn quantize(peaks: &[(f32, f32)]) -> Vec<[i16; 2]> {
         .map(|&(low, high)| [level(low), level(high)])
         .collect()
 }
+/// As many unreadable files as fit well within a state.
+fn unreadable(root: &Path, failed: &[(PathBuf, String)]) -> Vec<Unreadable> {
+    let mut room = 24 * 1024_usize;
+    failed
+        .iter()
+        .map(|(path, why)| Unreadable {
+            path: text(
+                &path.strip_prefix(root).unwrap_or(path).to_string_lossy(),
+                1024,
+            ),
+            why: text(why, 160),
+        })
+        .take_while(|file| {
+            // JSON quotes and names each field, and may double a backslash.
+            let size = 2 * file.path.len() + file.why.len() + 32;
+            let fits = size <= room;
+            room = room.saturating_sub(size);
+            fits
+        })
+        .collect()
+}
 /// An audio file named by the frontend, or why it is not one.
 fn audio_file(path: &str) -> Result<PathBuf, String> {
     let path = Path::new(path)
@@ -709,6 +740,8 @@ struct Publication {
     thumbnail_version: u64,
     thumbnails_sent: Option<Instant>,
     settings: Settings,
+    /// Whether the files that could not be read are listed.
+    list_unreadable: bool,
     /// Whether similar sounds cover the active tab, and by tab, what they cover
     /// and where its window was.
     covered: bool,
@@ -942,7 +975,7 @@ impl Publication {
                 .unwrap_or_default();
             let waveform_bytes = serde_json::to_vec(&WaveformWindow {
                 v: PROTOCOL,
-                analysis_version: 3,
+                analysis_version: 4,
                 channel_policy: "combined_envelope".into(),
                 file: waveform_file.clone(),
                 start: waveform_start,
@@ -968,7 +1001,7 @@ impl Publication {
             Some((s, peaks)) if self.reference_key != reference_key => {
                 let bytes = serde_json::to_vec(&WaveformWindow {
                     v: PROTOCOL,
-                    analysis_version: 3,
+                    analysis_version: 4,
                     channel_policy: "combined_envelope".into(),
                     file: path_text(&s.reference),
                     start: 0.0,
@@ -1049,6 +1082,11 @@ impl Publication {
                     too_long,
                     skipped: report.skipped.values().sum::<usize>() - too_long,
                     failed: report.failed.len(),
+                    unreadable: if self.list_unreadable {
+                        unreadable(root, &report.failed)
+                    } else {
+                        Vec::new()
+                    },
                 }
             }),
         };
@@ -1208,6 +1246,11 @@ impl Publication {
                 let offset = b.selected_row().unwrap_or(0).saturating_sub(WINDOW / 2);
                 self.beneath
                     .insert(self.active_tab(b), (Self::browsed(b), offset));
+            }
+            // `after` is whether the unreadable files are to be listed.
+            "index_report" => {
+                self.list_unreadable = c.after;
+                b.read_index_report();
             }
             "settings" => {
                 self.settings = c.settings.ok_or("No settings given")?;

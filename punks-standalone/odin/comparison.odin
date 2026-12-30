@@ -91,7 +91,9 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 		ui.line(&c, {0, 0.5}, {1, 0.5}, ui.rgb(RULE))
 		if len(side.peaks) > 0 && longest > 0 {
 			ui.canvas_transform_push(&c, {0, 0}, {f32(side.duration/longest), 1})
-			ui.canvas_waveform(&c, side.peaks, 0, 1, ui.rgb(WAVE), 1.25)
+			// Before the sound itself is loaded there is only its thumbnail.
+			ui.canvas_waveform(&c, side.peaks, 0, 1, ui.rgb(WAVE), 1.25,
+				.Bars if len(side.peaks) == THUMBNAIL_BUCKETS else .Continuous)
 			ui.canvas_transform_pop(&c)
 		}
 		ui.canvas_inset_pop(&c)

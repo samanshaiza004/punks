@@ -53,6 +53,17 @@ waveform_fraction :: proc(app: ^App) -> f32 {
 	return clamp(f32((waveform_position(app)-view_start)/view_duration), 0, 1)
 }
 
+// zoom_step answers the zoom keys: +1 goes in, -1 out, and 0 shows everything. It
+// is the map's where there is one, and else the waveform's.
+zoom_step :: proc(app: ^App, way: int) {
+	if app.state.similar.listed && app.workspace.map_fits {
+		if way == 0 { app.map_view = {}; return }
+		map_zoom_to(&app.map_view, map_zoom(app.map_view)*(1.4 if way > 0 else 1/1.4))
+	} else if waveform_ready(app) {
+		waveform_zoom_to(app, 1 if way == 0 else waveform_zoom_level(&app.waveform_view)*(1.25 if way > 0 else 1/1.25))
+	}
+}
+
 waveform_zoom_to :: proc(app: ^App, requested_zoom: f32, anchor_fraction := f32(0.5)) {
 	v := &app.waveform_view
 	old_start, old_span := waveform_view_fraction(app)
@@ -148,7 +159,7 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			view_start, view_duration := waveform_visible_interval(app)
 			_ = alicorn.semantic_range_value_text(ctx, fmt.tprintf("%.2f of %.2f seconds",
 				view_start+f64(fraction)*view_duration, app.state.playback.duration))
-			_ = alicorn.tooltip(ctx, "Click or drag to seek; Ctrl+wheel zooms at the pointer; wheel pans; Fit shows the whole recording; arrows, Home and End seek; Space plays or pauses")
+			_ = alicorn.tooltip(ctx, "Click or drag to seek; Ctrl+wheel up zooms in at the pointer; wheel pans; Fit shows the whole recording; arrows, Home and End seek; Space plays or pauses")
 			if result.activated { waveform_seek(app, result.value) }
 			alicorn.container_end(ctx)
 			_ = alicorn.grid_cell(ctx, owner, 0, 0)
@@ -310,7 +321,7 @@ waveform_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scr
 		if abs(delta_y) < 0.001 { return }
 		factor := 1+min(abs(delta_y)*0.15, 0.5)
 		zoom := waveform_zoom_level(v)
-		if delta_y < 0 { zoom *= factor } else { zoom /= factor }
+		if delta_y > 0 { zoom *= factor } else { zoom /= factor }
 		anchor := clamp((event.x-info.bounds.x-8)/max(1, info.bounds.w-16), 0, 1)
 		waveform_zoom_to(app, zoom, anchor)
 	} else {

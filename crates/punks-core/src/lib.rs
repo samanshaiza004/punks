@@ -56,15 +56,11 @@ fn ensure_waveform_cached(path: &Path, cancel: &AtomicBool) -> Option<WaveformPe
 
     if let Some(lib) = &lib {
         if let Ok(Some(pairs)) = lib.load_waveform(path) {
-            if pairs.len() == WAVEFORM_BUCKETS {
-                let num_buckets = pairs.len();
-                return Some(WaveformPeaks {
-                    peaks: pairs,
-                    num_buckets,
-                });
-            }
-            // Older cache entries contain only overview peaks. Regenerate at
-            // the current detail level before accepting them.
+            let num_buckets = pairs.len();
+            return Some(WaveformPeaks {
+                peaks: pairs,
+                num_buckets,
+            });
         }
     }
     match punks_audio::compute_source_peaks_cancellable(path, WAVEFORM_BUCKETS, || {
@@ -798,6 +794,8 @@ pub struct SampleBrowser {
     indexing: Option<Indexing>,
     /// What the last indexing run left out, so a gap is never silent.
     index_report: Option<(PathBuf, IndexReport)>,
+    /// A report being read from an index made earlier.
+    reading_report: Option<(PathBuf, mpsc::Receiver<Option<IndexReport>>)>,
     freshness: Freshness,
     /// Newest first. Kept in the person's settings, not in a library, so that
     /// marking a sound never creates files among the samples.
@@ -901,6 +899,7 @@ impl SampleBrowser {
             filter_revision: 0,
             indexing: None,
             index_report: None,
+            reading_report: None,
             freshness: Freshness::default(),
             favorites: cfg.favorites.clone(),
             favorites_revision: 0,
@@ -1119,7 +1118,10 @@ impl SampleBrowser {
         if self.freshness.poll(&mut self.workers) {
             changed = true;
         }
-        if self.indexing.is_some() || self.freshness.busy() {
+        if self.poll_report() {
+            changed = true;
+        }
+        if self.indexing.is_some() || self.reading_report.is_some() || self.freshness.busy() {
             pending = true;
         }
         if self.libraries.iter().any(|ctx| ctx.health_rx.is_some()) {
@@ -1801,6 +1803,7 @@ impl SampleBrowser {
         } else if let Some(root) = self.sound_root() {
             self.last_error = None;
             self.index_report = None;
+            self.reading_report = None;
             self.indexing = Some(Indexing::start(root, &mut self.workers));
         }
     }
@@ -1836,6 +1839,49 @@ impl SampleBrowser {
 
     pub fn index_report(&self) -> Option<&(PathBuf, IndexReport)> {
         self.index_report.as_ref()
+    }
+
+    /// Have [`index_report`](Self::index_report) say what the current library's
+    /// index holds, also when it was made by an earlier run of the program.
+    pub fn read_index_report(&mut self) {
+        let Some(root) = self.sound_root() else {
+            return;
+        };
+        let known = |r: &Path| r == root;
+        if self.indexing.is_some()
+            || self.index_report.as_ref().is_some_and(|r| known(&r.0))
+            || self.reading_report.as_ref().is_some_and(|r| known(&r.0))
+        {
+            return;
+        }
+        let (tx, rx) = Completion::channel(1, self.workers.wake.clone());
+        let folder = root.clone();
+        self.workers.spawn(move |_cancel, _wake| {
+            let report = similarity::report(&folder);
+            if let Err(e) = &report {
+                log::info!("no index report for {}: {e}", folder.display());
+            }
+            let _ = tx.send(report.ok());
+        });
+        self.reading_report = Some((root, rx));
+    }
+
+    fn poll_report(&mut self) -> bool {
+        let Some((_, rx)) = &self.reading_report else {
+            return false;
+        };
+        let found = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            found => found.ok().flatten(),
+        };
+        let (root, _) = self.reading_report.take().expect("read above");
+        match found {
+            Some(report) => {
+                self.index_report = Some((root, report));
+                true
+            }
+            None => false,
+        }
     }
 
     fn poll_sounds(&mut self) -> bool {

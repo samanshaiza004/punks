@@ -10,6 +10,10 @@ PUNKS_ROW_SEMANTIC_NAMESPACE :: u64(0x50554E4B53524F57)
 THUMBNAIL_NARROW :: 56
 THUMBNAIL_LEAST :: 120
 THUMBNAIL_MOST :: 480
+// A very wide list: names stop here, and waveforms take the rest up to one bar
+// for every level there is.
+NAME_MOST :: 600
+THUMBNAIL_WIDEST :: THUMBNAIL_BUCKETS*THUMBNAIL_PITCH
 ROW_PADDING :: 8
 ROW_GAP :: 12
 INDEX_WIDTH :: 26 // a rank, where the list is ranked
@@ -46,9 +50,13 @@ result_columns :: proc(app: ^App, scale: f32) -> (c: Result_Columns) {
 	if c.kind { rest -= c.format_width+ROW_GAP }
 	if c.size { rest -= c.size_width+ROW_GAP }
 	if c.length { rest -= c.length_width+ROW_GAP }
-	if c.folder { c.folder_width = max(96*scale, rest*0.24) }
+	if c.folder { c.folder_width = clamp(rest*0.24, 96*scale, 360*scale) }
 	c.shape_width = THUMBNAIL_NARROW
-	if width >= 480 { c.shape_width = f32(int(clamp((rest-c.folder_width)*0.46, THUMBNAIL_LEAST, THUMBNAIL_MOST))) }
+	if width >= 480 {
+		rest -= c.folder_width
+		c.shape_width = clamp(rest*0.46, THUMBNAIL_LEAST, THUMBNAIL_MOST)
+		c.shape_width = f32(int(min(max(c.shape_width, rest-NAME_MOST*scale), THUMBNAIL_WIDEST)))
+	}
 	return
 }
 

@@ -54,7 +54,7 @@ App :: struct {
 	search_due_ns: u64,
 	menu_path: string,
 	menu_favorite: bool,
-	bindings: [9]alicorn.Command_Binding,
+	bindings: [14]alicorn.Command_Binding,
 	// Where the library was when similar sounds covered it: its tab, how far it
 	// was scrolled, and the row that had the keyboard.
 	browse_tab: u64,
@@ -69,6 +69,9 @@ App :: struct {
 	// The place on a row's waveform under the pointer, or pressed.
 	shape_hover, shape_press: Shape_Spot,
 	settings_open, settings_focus, motion_reduced: bool,
+	settings_unreadable: bool, // the drawer lists the files that could not be read
+	// Whether the window is above others now, and whether that was last refused.
+	pinned, pin_refused: bool,
 	settings_left: f32,
 	settings_scrim: alicorn.Node_ID,
 	settings_sent: Settings,
@@ -214,10 +217,9 @@ read_state :: proc(app: ^App) -> bool {
 			if valid {
 				err = json.unmarshal(view.data[:int(view.len)], &next_waveform,
 					allocator=arena.arena_allocator(&app.waveform_memory[waveform_slot]))
-				valid = err == nil && next_waveform.v == 1 && next_waveform.analysis_version == 3 &&
+				valid = err == nil && next_waveform.v == 1 && next_waveform.analysis_version == 4 &&
 					next_waveform.channel_policy == "combined_envelope" && len(next_waveform.peaks) <= 65_536 &&
 					next_waveform.peak_resolution == u32(len(next_waveform.peaks)) &&
-					(next_waveform.peak_resolution == 0 || next_waveform.peak_resolution == 512 || next_waveform.peak_resolution == 65_536) &&
 					next_waveform.file == next_state.waveform_file && next_waveform.start == next_state.waveform_start &&
 					next_waveform.duration == next_state.waveform_duration && next_waveform.duration >= 0
 			}
@@ -787,6 +789,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	if !app.title_bar_lit { app.title_bar_lit = dark_title_bar() }
 	settings_after_frame(app, ui.runtime_of(window))
+	pin_after_frame(app, window)
 	browse_focus(app, ui.runtime_of(window))
 	// The headings are described before the list knows whether it scrolls.
 	if results_scrollbar_update(app, ui.runtime_of(window)) {
