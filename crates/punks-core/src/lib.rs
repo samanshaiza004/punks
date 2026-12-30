@@ -767,6 +767,7 @@ pub struct SampleBrowser {
     audio_error: Option<String>,
     volume: std::sync::atomic::AtomicU32,
     looping: bool,
+    skip_silence: bool,
     workers: Workers,
     last_error: Option<Failure>,
     /// What is auditioned when there is no device to play it on.
@@ -883,6 +884,7 @@ impl SampleBrowser {
             audio_error,
             volume: std::sync::atomic::AtomicU32::new(cfg.volume.to_bits()),
             looping: false,
+            skip_silence: false,
             workers,
             last_error: None,
             audition,
@@ -907,6 +909,7 @@ impl SampleBrowser {
 
         browser.set_volume(cfg.volume);
         browser.set_looping(cfg.settings.loop_preview);
+        browser.set_skip_silence(cfg.settings.skip_silence);
 
         let (valid_tabs, active_idx) = restore_tab_plan(&cfg.tabs, cfg.active_tab);
         if valid_tabs.is_empty() {
@@ -1978,6 +1981,7 @@ impl SampleBrowser {
                     p.set_waker(self.workers.wake.clone());
                     p.set_volume(self.volume());
                     p.set_looping(self.looping);
+                    p.set_skip_silence(self.skip_silence);
                     self.playback = Some(p);
                     self.audio_error = None;
                 }
@@ -2432,6 +2436,23 @@ impl SampleBrowser {
     pub fn seek_to(&mut self, target: Duration) {
         if let Some(p) = self.playback.as_mut() {
             p.seek_to(target);
+        }
+    }
+
+    /// Whether playback stops, or starts again, once a sound has faded instead of
+    /// at the end of its file.
+    pub fn set_skip_silence(&mut self, skip: bool) {
+        self.skip_silence = skip;
+        if let Some(p) = self.playback.as_mut() {
+            p.set_skip_silence(skip);
+        }
+    }
+
+    /// Play and repeat only this part of the current file, in seconds. It lasts
+    /// until another file is played.
+    pub fn set_play_selection(&mut self, selection: Option<(f64, f64)>) {
+        if let Some(p) = self.playback.as_mut() {
+            p.set_selection(selection);
         }
     }
 

@@ -201,7 +201,7 @@ punks_entry_button :: proc(
 		result_cell(ctx, "" if item.directory else format_bytes(item.size), "entry-size", columns.size_width, INK_2, .Figure)
 	}
 	if columns.length {
-		// A similar sound's length is that of its sounding part.
+		// Matches are compared by how long they sound; the heading says which it is.
 		seconds := item.active_ms/1000 if app.state.similar.listed else item.seconds
 		result_cell(ctx, fmt.tprintf("%7s", format_length(seconds)), "entry-duration", columns.length_width, ink, .Figure)
 	}
@@ -360,7 +360,12 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 			heading(ctx, "TYPE", "results-heading-format", columns.format_width)
 		}
 		if columns.size { heading(ctx, "SIZE", "results-heading-size", columns.size_width) }
-		if columns.length { heading(ctx, " LENGTH", "results-heading-length", columns.length_width) }
+		if columns.length {
+			// Similar sounds are compared without the silence around them.
+			active := app.state.similar.listed
+			heading(ctx, " ACTIVE" if active else " LENGTH", "results-heading-length", columns.length_width)
+			_ = alicorn.tooltip(ctx, ACTIVE_TIP if active else "How long the file is")
+		}
 		// The rows give up this much to the scrollbar; the row gap is part of it.
 		if app.list_scrollbar {
 			space(ctx, "results-heading-scrollbar", width=max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP))

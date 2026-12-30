@@ -3,14 +3,17 @@ package main
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
-// The frequent timer waits for a pause in typing before it searches.
+// The frequent timer waits for a pause in typing before it searches, and for the
+// pointer to rest on a crowd of the map.
 frequent_schedule :: proc(app: ^App, window: ui.Application_Context) {
-	if !app.pending_search {
+	due := app.search_due_ns if app.pending_search else 0
+	if resting := app.map_spread.due_ns; resting != 0 && (due == 0 || resting < due) { due = resting }
+	if due == 0 {
 		_ = ui.cancel_scheduled_wake(window, .Frequent)
 		return
 	}
 	now := alicorn.runtime_monotonic_now_ns(ui.runtime_of(window))
-	_ = ui.schedule_after(window, .Frequent, max(app.search_due_ns, now+1_000_000)-now)
+	_ = ui.schedule_after(window, .Frequent, max(due, now+1_000_000)-now)
 }
 
 frequent_due :: proc(app: ^App, window: ui.Application_Context) {
@@ -19,7 +22,8 @@ frequent_due :: proc(app: ^App, window: ui.Application_Context) {
 		app.pending_search = false
 		send(app, Command{op="search", query=app.search.text})
 	}
-	if app.pending_search { frequent_schedule(app, window) }
+	if app.map_spread.due_ns != 0 && now >= app.map_spread.due_ns { map_spread_due(app, window) }
+	if app.pending_search || app.map_spread.due_ns != 0 { frequent_schedule(app, window) }
 }
 
 // The library and the similar sounds are the two ends of one workspace. This is
@@ -51,7 +55,7 @@ workspace_layout :: proc(app: ^App, ctx: ^ui.UI, sidebar_preferred: f32) -> Work
 	if app.state.similar.listed && w.map_fits {
 		grown := min(scale, 1.2)
 		w.list = clamp(width*0.27, 264, 340)*grown
-		if w.beside { w.compare = clamp(width*0.24, 250, 320)*grown }
+		if w.beside { w.compare = clamp(width*0.26, 288, 330)*grown }
 		w.chart = max(0, w.main-w.list-w.compare)
 	}
 	w.body = max(120, bounds.h-title_height(ctx.runtime)-2-toolbar_height(app, ctx.runtime)-1-

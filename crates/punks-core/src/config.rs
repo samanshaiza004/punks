@@ -114,8 +114,13 @@ pub struct Settings {
     pub preview_on_click: bool,
     pub preview_on_keys: bool,
     pub loop_preview: bool,
+    /// Stop shortly after a sound has faded instead of at the end of its file.
+    pub skip_silence: bool,
     pub show_waveforms: bool,
     pub show_size: bool,
+    /// Spread sounds that lie on top of each other on the map while the pointer
+    /// rests on them.
+    pub spread_map: bool,
     /// Keep the window above others, such as a DAW to drag sounds into.
     pub always_on_top: bool,
 }
@@ -129,8 +134,10 @@ impl Default for Settings {
             preview_on_click: true,
             preview_on_keys: true,
             loop_preview: false,
+            skip_silence: false,
             show_waveforms: true,
             show_size: false,
+            spread_map: false,
             always_on_top: false,
         }
     }

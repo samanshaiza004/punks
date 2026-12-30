@@ -19,6 +19,27 @@ small independent surface. Caliber publishes a changed waveform resource only
 when source identity, axis, or peak resolution changes, not on ordinary
 position or volume publications.
 
+## File, sound and selection
+
+Three keys choose what the waveform fits: the whole file, the sound without the
+silence around it, or a selected part. File and Sound stay in force for the next
+files. Fit always shows the whole recording.
+
+Shift and a drag select a part; so do `[` and `]`, from or up to the playhead. `\`,
+or Shift and a click, drops it. A selection is what plays and repeats, and it goes
+before the detected end, which makes it the way to overrule one that is wrong.
+Another file drops it.
+
+The sound reaches from the first to the last moment within 60 dB of its loudest, in
+any channel. Skip trailing silence, in Settings and off at first, stops 0.15 s after
+that end and repeats around the sound. A small tick marks the end; while it is
+skipped, a line shows where playback stops and the rest is dimmed. Pressing in the
+dimmed part plays it. Dragging a file out always gives the original.
+
+The detection is tested on made sounds: a hit, a reverb, a cymbal, a late attack, a
+swell, a gap, quiet ambience, silence, and opposite channels. It has not been judged
+by ear on a real library, which is why skipping is optional.
+
 A second canvas draws progress and the playhead. Both are described with the rest
 of the deck. Alicorn compares the commands, so peak geometry changes only when the
 peaks, visible range, size or theme changes, and Punks keeps no copy of any of them. Ordinary playback
@@ -103,4 +124,4 @@ recordings, drag beyond either edge, scrub rapidly then select another file,
 and use Tab/arrows/Home/End/Space on the waveform. Resize at fractional DPI and
 confirm the painted waveform still matches its hit region. The coarse/fine peak
 levels remain bounded and do not yet request arbitrary source subranges.
-Region selection remains a later stage.
+A selection is not kept with the file yet.

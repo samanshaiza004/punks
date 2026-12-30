@@ -65,6 +65,8 @@ pub struct SimilarSearch {
     /// How long the reference is.
     pub reference_seconds: f64,
     pub reference_shape: Option<Shape>,
+    /// Length of its sounding part.
+    pub reference_active_ms: f64,
     pub(crate) sounds: Vec<SimilarSound>,
     pub(crate) entries: Vec<FileEntry>,
     pub(crate) selected: Option<usize>,
@@ -135,6 +137,7 @@ impl SimilarSearch {
             self.reference_peaks = old.reference_peaks.take();
             self.reference_seconds = old.reference_seconds;
             self.reference_shape = old.reference_shape.take();
+            self.reference_active_ms = old.reference_active_ms;
         }
     }
 
@@ -143,6 +146,7 @@ impl SimilarSearch {
             self.reference_peaks = Some(peaks);
             self.reference_seconds = seconds;
             self.reference_shape = found.shape;
+            self.reference_active_ms = found.active_ms;
         }
         let selected = self.selected.take().filter(|_| self.keep_selected);
         let selected = selected.and_then(|i| Some(self.entries.get(i)?.path.clone()));
@@ -193,6 +197,7 @@ pub(crate) struct Found {
     /// The reference drawn, and how long it is in seconds.
     peaks: Option<(WaveformPeaks, f64)>,
     shape: Option<Shape>,
+    active_ms: f64,
     result: Result<Vec<SimilarSound>, SimilarStatus>,
 }
 
@@ -394,6 +399,7 @@ impl SoundWorker {
             reference_peaks: None,
             reference_seconds: 0.0,
             reference_shape: None,
+            reference_active_ms: 0.0,
             sounds: Vec::new(),
             entries: Vec::new(),
             selected: None,
@@ -448,6 +454,7 @@ impl Searcher {
             ticket: find.ticket,
             peaks: query.map(|q| q.2.clone()),
             shape: query.and_then(|q| q.3.clone()),
+            active_ms: query.map_or(0.0, |q| q.1.active_ms),
             result,
         };
         (found, matches)

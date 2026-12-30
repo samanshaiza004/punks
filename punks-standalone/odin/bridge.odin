@@ -113,6 +113,8 @@ Playback :: struct {
 	position: f64,
 	duration: f64,
 	sample_rate: u32,
+	// Where in the file the sound is, in seconds; both 0 when unknown.
+	sound_start, sound_end: f64,
 }
 
 State :: struct {

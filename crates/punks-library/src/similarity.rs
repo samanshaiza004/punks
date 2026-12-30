@@ -35,6 +35,10 @@ pub struct SimilarityStore {
 pub struct Shape {
     pub attack_ms: f64,
     pub tail_ms: f64,
+    /// The middle of its power across frequency, in Hz.
+    pub brightness_hz: f64,
+    /// The share of its power that is low, 0 to 1.
+    pub low: f64,
     /// Its outline, loudest part 255.
     pub levels: Vec<u8>,
 }
@@ -117,11 +121,14 @@ impl SimilarityStore {
         // Added later than the rest, and filled in when missing, so that an
         // index made before it stays valid.
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS shape(
-               content_hash TEXT PRIMARY KEY,
-               attack_ms    REAL NOT NULL,
-               tail_ms      REAL NOT NULL,
-               levels       BLOB NOT NULL
+            "DROP TABLE IF EXISTS shape;
+             CREATE TABLE IF NOT EXISTS sound_shape(
+               content_hash  TEXT PRIMARY KEY,
+               attack_ms     REAL NOT NULL,
+               tail_ms       REAL NOT NULL,
+               brightness_hz REAL NOT NULL,
+               low           REAL NOT NULL,
+               levels        BLOB NOT NULL
              ) WITHOUT ROWID;",
         )?;
         tx.commit()?;
@@ -164,13 +171,16 @@ impl SimilarityStore {
 
     pub fn shape(&self, content_hash: &str) -> Result<Option<Shape>, LibraryError> {
         let mut rows = self.conn.prepare_cached(
-            "SELECT attack_ms, tail_ms, levels FROM shape WHERE content_hash = ?1",
+            "SELECT attack_ms, tail_ms, brightness_hz, low, levels
+               FROM sound_shape WHERE content_hash = ?1",
         )?;
         let found = rows.query_row([content_hash], |r| {
             Ok(Shape {
                 attack_ms: r.get(0)?,
                 tail_ms: r.get(1)?,
-                levels: r.get(2)?,
+                brightness_hz: r.get(2)?,
+                low: r.get(3)?,
+                levels: r.get(4)?,
             })
         });
         match found {
@@ -264,9 +274,17 @@ impl SimilarityStore {
 
 fn store_shape(conn: &Connection, content_hash: &str, s: &Shape) -> Result<(), LibraryError> {
     conn.execute(
-        "INSERT OR REPLACE INTO shape(content_hash, attack_ms, tail_ms, levels)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![content_hash, s.attack_ms, s.tail_ms, s.levels],
+        "INSERT OR REPLACE INTO sound_shape
+           (content_hash, attack_ms, tail_ms, brightness_hz, low, levels)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            content_hash,
+            s.attack_ms,
+            s.tail_ms,
+            s.brightness_hz,
+            s.low,
+            s.levels
+        ],
     )?;
     Ok(())
 }
@@ -295,6 +313,8 @@ mod tests {
             shape: Some(Shape {
                 attack_ms: 2.0,
                 tail_ms: 80.0,
+                brightness_hz: 900.0,
+                low: 0.1,
                 levels: vec![255, 9],
             }),
         }
@@ -305,7 +325,7 @@ mod tests {
         let root = temp("shapes");
         let mut store = SimilarityStore::open(&root).unwrap();
         store.store(&[indexed("a", &[(1, &[1])])], 7).unwrap();
-        store.conn.execute_batch("DROP TABLE shape;").unwrap();
+        store.conn.execute_batch("DROP TABLE sound_shape;").unwrap();
         drop(store);
         let mut store = SimilarityStore::open(&root).unwrap();
         assert_eq!(store.load(1).unwrap().len(), 1);
@@ -313,6 +333,8 @@ mod tests {
         let shape = Shape {
             attack_ms: 1.5,
             tail_ms: 300.0,
+            brightness_hz: 2_000.0,
+            low: 0.02,
             levels: vec![1, 2],
         };
         store.store_shapes(&[("a", &shape)]).unwrap();

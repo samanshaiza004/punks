@@ -61,7 +61,7 @@ comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 	}
 	if map_current(app) {
 		for p in app.sound_map.points {
-			if i64(p.index) == app.state.selected_index { b.shape = {p.attack_ms, p.tail_ms, p.levels} }
+			if i64(p.index) == app.state.selected_index { b.shape = map_shape_of(p) }
 		}
 	}
 	return
@@ -107,13 +107,16 @@ render_side_axis :: proc(ctx: ^ui.UI, longest: f64) {
 	}
 }
 
-render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string) {
+ACTIVE_TIP :: "How long it sounds, without the silence before and after it"
+
+render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string, tip := "") {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key=key, height=22*scale, gap=6, align=.Center, clip=true) {
 		_ = say(ctx, .Note, name, "measure-name", grow=1)
-		_ = say(ctx, .Figure, a, "measure-a", width=56*scale, color=INK)
-		_ = say(ctx, .Figure, b, "measure-b", width=56*scale, color=INK)
-		_ = say(ctx, .Note, difference, "measure-difference", width=56*scale, color=INK)
+		if len(tip) > 0 { _ = alicorn.tooltip(ctx, tip) }
+		_ = say(ctx, .Figure, a, "measure-a", width=54*scale, color=INK)
+		_ = say(ctx, .Figure, b, "measure-b", width=54*scale, color=INK)
+		_ = say(ctx, .Note, difference, "measure-difference", width=54*scale, color=INK)
 	}
 }
 
@@ -167,7 +170,7 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	scale := text_scale(ctx.runtime)
 	heading := max(28, 24*scale)
 	// The keys give way first in a low window: R and the row menu do the same.
-	fixed := 24+2*(heading+4)+16*scale+4*22*scale+3*8
+	fixed := 24+2*(heading+4)+16*scale+5*22*scale+3*8
 	key_line := COMPARE_KEY_HEIGHT*scale+8
 	rows := 2
 	for rows > 0 && fixed+f32(rows)*key_line+2*44 > height { rows -= 1 }
@@ -177,13 +180,16 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		if ui.column(ctx, key="side-b", height=wave+heading+4, gap=4) { render_side(app, ctx, b, longest, wave) }
 		render_side_axis(ctx, longest)
 		ms :: proc(shape: Map_Shape, value: f64) -> string { return format_ms(value) if len(shape.levels) > 0 else "–" }
-		if ui.column(ctx, key="measures", height=4*22*scale) {
+		if ui.column(ctx, key="measures", height=5*22*scale) {
 			render_measure(ctx, "", "measure-heading", "A", "B", "B is")
 			render_measure(ctx, "Attack", "measure-attack", ms(a.shape, a.shape.attack_ms), ms(b.shape, b.shape.attack_ms),
 				difference_word(a.shape.attack_ms, b.shape.attack_ms, "Softer", "Sharper"))
 			render_measure(ctx, "Tail", "measure-tail", ms(a.shape, a.shape.tail_ms), ms(b.shape, b.shape.tail_ms),
 				difference_word(a.shape.tail_ms, b.shape.tail_ms, "Longer", "Shorter"))
-			render_measure(ctx, "Length", "measure-length", format_length(a.duration), format_length(b.duration), format_difference(a.duration, b.duration))
+			render_measure(ctx, "Active duration", "measure-active", ms(a.shape, a.shape.active_ms), ms(b.shape, b.shape.active_ms),
+				format_difference(a.shape.active_ms/1000, b.shape.active_ms/1000), ACTIVE_TIP)
+			render_measure(ctx, "File duration", "measure-length", format_length(a.duration), format_length(b.duration),
+				format_difference(a.duration, b.duration), "How long the file is, silence included")
 		}
 		render_match_actions(app, ctx, width-24, scale, rows)
 	}

@@ -81,6 +81,8 @@ REPLAY = click("Play reference") + wait("Pause") + wait("Start")
 EXTRA = [] # more options for every capture, from --extra
 OPEN = ["--advance", "300"]
 FIRST = press("b") + wait("Pause") + wait("Start")
+TWINS = (wait("Pluck take 01.wav") + press("Down") + wait("Pause") + wait("Start") + press("s") + wait("Index sounds")
+         + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST)
 SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
 
 # name, folder in the fixture (None: no folder), steps, and what differs.
@@ -108,10 +110,21 @@ SCENES = {
     "similar-again": ("Drum kits", SIMILAR + press("r") + REPLAY + FIRST + AWAY, {}),
     "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
     "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
+    # The other measurements an axis can have.
+    "map-axes": ("Drum kits", SIMILAR + click("Measure across: Attack") + click("Brightness") + click("Measure up: Tail") + click("Active duration") + AWAY, {}),
+    # Sounds so alike that A and B are one marker, and the same crowd spread out.
+    "map-together": ("Reference/Near twins", TWINS + AWAY, {}),
+    "map-spread": ("Reference/Near twins", wait("Pluck take 01.wav") + click("Settings") + ["--advance", "400", "--scroll", "950,300,-20", "--advance", "300"] + click("Spread crowded sounds (trial)")
+                   + press("escape") + ["--advance", "400"] + TWINS + ["--hover", "key:sound-map", "--advance", "400"], {}),
+    "map-axis-menu": ("Drum kits", SIMILAR + click("Measure up: Tail"), {}),
     "settings": ("Session picks", arrowed(1) + click("Settings") + ["--advance", "400"] + AWAY, {}),
     "settings-indexed": ("Drum kits", SIMILAR + click("Settings") + ["--advance", "400"] + AWAY, {}),
     "played": ("Session picks", heard("90 BPM Break Loop.wav") + click("Waveform position") + AWAY, {}),
     "waveform-zoomed": ("Session picks", heard("Bass - Round.wav") + click("Zoom in") * 12 + AWAY, {}),
+    # The sound without the silence around it, and that silence skipped.
+    "sound-view": ("Reference/Silences", heard("Snare - Late.wav") + click("View the sound") + AWAY, {}),
+    "silent-tail": ("Reference/Silences", heard("Kick - Silent tail.wav") + AWAY, {}),
+    "silence-skipped": ("Reference/Silences", heard("Kick - Silent tail.wav") + click("Settings") + click("Skip trailing silence") + ["--advance", "400"] + press("escape") + ["--advance", "400"] + AWAY, {}),
     "filter-chips": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + wait("Bass - Round.wav") + click("Filters") + AWAY, {}),
     "filters": ("Session picks", arrowed(1) + click("Filters") + click("1 to 5 s") + wait("Clear") + AWAY, {}),
     "favorites": ("Session picks", arrowed(1) + press("f") + click("Favorites") + press("Down") + wait("Pause") + wait("Start") + AWAY, {}),

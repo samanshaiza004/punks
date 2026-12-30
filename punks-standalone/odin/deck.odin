@@ -100,7 +100,8 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		// One key for both ways, in one place and size. It says which way the
 		// next press goes, also while the last one is still being answered.
 		narrow := layout.stacked
-		width := (104 if narrow else 144)*layout.text_scale
+		// As wide as the keys beside the waveform, which are under it.
+		width := 104*layout.text_scale if narrow else max(144*layout.text_scale, wave_keys_width(layout))
 		if exploring_wanted(app) {
 			if key_button(app, ctx, "Back to library", "audition-find-similar", width, layout.header, {glyph=.Back, label="Library" if narrow else "Back to library", tip="Back to where you were (S or Esc)"}) {
 				close_similar(app)

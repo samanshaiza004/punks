@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 
-use punks_audio::{compute_peaks, decode_file, peaks, RequestSlot, TrackInfo, WaveformPeaks};
+use punks_audio::{
+    compute_peaks, decode_file, peaks, sounding, RequestSlot, TrackInfo, WaveformPeaks,
+};
 
 use crate::worker::{Completion, Workers};
 
@@ -141,6 +143,9 @@ fn load(path: &Path) -> Decoded {
             source_sample_rate: audio.sample_rate,
             source_duration: audio.source_duration,
             truncated: audio.truncated,
+            sound: (!audio.truncated)
+                .then(|| sounding(&audio.interleaved, channels, audio.sample_rate))
+                .flatten(),
             metadata: audio.metadata,
         },
         full_peaks: None,

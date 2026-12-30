@@ -38,6 +38,22 @@ sides. The map fits all but the most extreme matches; those stand at its edge wi
 arrow. The wheel zooms at the pointer, dragging moves the map, and Fit undoes both. A
 row and its place on the map light up together.
 
+The key on each axis names what it measures and offers the others: attack, tail,
+active duration, brightness and low end. Only measurements with a definition that is
+tested against made sounds are there; pitch and noisiness are not. Up is always more.
+No sound lies under the keys or the axis texts, except where the map is low.
+
+A and B are never moved apart. Where their markers overlap both rings stay whole,
+with the names on opposite sides; in one place they are one marker with two rings,
+the outer one B's. A name that finds no room beside its marker has a line to it.
+
+On trial, and off until chosen in Settings: resting on sounds that lie on top of each
+other spreads them in rings, closest matches inside, with lines to their true places.
+Nothing moves while it is open, and leaving it puts them back.
+
+Durations have two names. Active duration is how long a sound sounds, and is what
+the ranked list and the map show; file duration includes the silence.
+
 ## Settings
 
 The gear at the right end of the tabs, or Ctrl+comma, slides a drawer over the

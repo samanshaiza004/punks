@@ -416,6 +416,11 @@ pub struct Playback {
     pub duration: f64,
     /// Of the file, in Hz; 0 until it has been read.
     pub sample_rate: u32,
+    /// Where in the file the sound is, in seconds. Both 0 when unknown.
+    #[serde(default)]
+    pub sound_start: f64,
+    #[serde(default)]
+    pub sound_end: f64,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct State {
@@ -509,6 +514,11 @@ pub struct Similar {
 pub struct MapShape {
     pub attack_ms: f64,
     pub tail_ms: f64,
+    /// Length of the sounding part.
+    pub active_ms: f64,
+    /// The power-weighted mean frequency, and the share of power below 200 Hz.
+    pub brightness_hz: f64,
+    pub low: f64,
     pub levels: Vec<u8>,
 }
 
@@ -634,8 +644,11 @@ fn filter_state(b: &SampleBrowser, listed: &[String]) -> Filter {
         total,
     }
 }
-fn map_shape(s: &punks_core::Shape) -> MapShape {
+fn map_shape(s: &punks_core::Shape, active_ms: f64) -> MapShape {
     MapShape {
+        active_ms,
+        brightness_hz: s.brightness_hz,
+        low: s.low,
         attack_ms: s.attack_ms,
         tail_ms: s.tail_ms,
         levels: s.levels.clone(),
@@ -936,7 +949,10 @@ impl Publication {
                 .map(|i| i.source_duration.as_secs_f64())
                 .unwrap_or(0.0);
         }
-        playback.sample_rate = b.current_track_info().map_or(0, |i| i.source_sample_rate);
+        if let Some(track) = b.current_track_info() {
+            playback.sample_rate = track.source_sample_rate;
+            (playback.sound_start, playback.sound_end) = track.sound.unwrap_or_default();
+        }
         let sel = b.selected_row();
         let current = sel
             .and_then(|i| data.get(i).map(|e| listed(b, e, i)))
@@ -1025,7 +1041,7 @@ impl Publication {
                         index,
                         id: b.asset_identity(&s.entry.path),
                         name: text(&s.entry.name, 256),
-                        shape: map_shape(s.shape.as_ref()?),
+                        shape: map_shape(s.shape.as_ref()?, s.active_ms),
                     })
                 };
                 let bytes = serde_json::to_vec(&SoundMap {
@@ -1043,7 +1059,10 @@ impl Publication {
                 Some(_) => fresh_map.unwrap_or(self.map_resource),
                 None => Resource::default(),
             },
-            reference_shape: s.reference_shape.as_ref().map(map_shape),
+            reference_shape: s
+                .reference_shape
+                .as_ref()
+                .map(|shape| map_shape(shape, s.reference_active_ms)),
             can_go_back: s.can_go_back(),
             can_go_forward: s.can_go_forward(),
             listed: b.similar_rows().is_some(),
@@ -1255,6 +1274,7 @@ impl Publication {
             "settings" => {
                 self.settings = c.settings.ok_or("No settings given")?;
                 b.set_looping(self.settings.loop_preview);
+                b.set_skip_silence(self.settings.skip_silence);
             }
             "up" => {
                 b.navigate_up().map_err(|e| e.to_string())?;
@@ -1364,6 +1384,23 @@ impl Publication {
                     return Err("Invalid seek position".into());
                 }
                 b.seek_to(Duration::from_secs_f64(c.seconds));
+            }
+            // Play and repeat only from `min_seconds` to `max_seconds` of the file
+            // in the deck; both 0 for all of it.
+            "play_selection" => {
+                let (from, to) = (c.min_seconds, c.max_seconds);
+                if b.current_file()
+                    .is_none_or(|p| p.to_string_lossy() != c.path)
+                {
+                    return Err("That sound is no longer in the deck".into());
+                }
+                if (from, to) == (0.0, 0.0) {
+                    b.set_play_selection(None);
+                } else if from.is_finite() && to.is_finite() && 0.0 <= from && from < to {
+                    b.set_play_selection(Some((from, to)));
+                } else {
+                    return Err("A selection must end after it starts".into());
+                }
             }
             "search" => {
                 if c.query.is_empty() {

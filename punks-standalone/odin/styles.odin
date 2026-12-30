@@ -117,19 +117,22 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 Segment :: struct {
 	label, name, key, tip: string,
 	held, disabled: bool,
+	width: f32, // in place of the width the keys share
 }
 
 // segments is one control made of keys that share an outline. It answers with the
 // key that was pressed, but not with a choice that is held already unless again is set.
 segments :: proc(app: ^App, ctx: ^ui.UI, key: string, keys: []Segment, key_width, key_height: f32, kind: Key_Kind, fill := CLEAR,
 	again := false) -> (pressed: int, group: alicorn.Node_ID, ok: bool) {
-	if ui.panel(ctx, key=key, width=group_width(len(keys), key_width), height=key_height+2*GROUP_PADDING, padding=GROUP_PADDING,
+	total := group_width(len(keys), key_width)
+	for s in keys { if s.width > 0 { total += s.width-key_width } }
+	if ui.panel(ctx, key=key, width=total, height=key_height+2*GROUP_PADDING, padding=GROUP_PADDING,
 		radius=KEY_RADIUS, stroke=ui.border(1, ui.rgb(EDGE)), fill=fill, label=key) {
 		group = ui.current_container(ctx)
 		if ui.row(ctx, key="group-keys", height=key_height, clip=true) {
 			for s, i in keys {
 				name := s.name if len(s.name) > 0 else s.label
-				if key_button(app, ctx, name, s.key if len(s.key) > 0 else s.label, key_width, key_height,
+				if key_button(app, ctx, name, s.key if len(s.key) > 0 else s.label, s.width if s.width > 0 else key_width, key_height,
 					{label=s.label, tip=s.tip, held=s.held, disabled=s.disabled, kind=kind}, SOFT) && (again || kind != .Choice || !s.held) {
 					pressed, ok = i, true
 				}

@@ -236,6 +236,21 @@ def generate(root):
                               "和太鼓 - 大きい 01.wav", "ハイハット 閉じ.wav", "Bassdrum Ø Überlang.wav"]):
         put(unicode_names, name, (pluck, kick, kick, kick, hat, bass)[v], 1.1, v)
 
+    # Sounds with silence behind and before them, and quiet ends that are not silence.
+    silent = folder("Reference", "Silences")
+    def rests(voice, before, after):
+        return lambda r, seconds, v: [0.0] * int(before * RATE) + voice(r, seconds, v) + [0.0] * int(after * RATE)
+    put(silent, "Kick - Silent tail.wav", rests(kick, 0, 1.6), .4, 1)
+    put(silent, "Snare - Late.wav", rests(snare, .9, .7), .4, 1)
+    put(silent, "Swell - Whole.wav", swell, 1.6, 1)
+
+    # So alike that they share one place on the map.
+    twins = folder("Reference", "Near twins")
+    def take(r, seconds, v):
+        return [x + .001 * (r.random() - .5) for x in pluck(r, seconds, 0)]
+    for n in range(12):
+        put(twins, f"Pluck take {n + 1:02d}.wav", take, 1.2 + .02 * (n // 4))
+
     nested = folder("Reference", "Sessions", "2024", "Spring")
     put(nested, "Rough bounce.wav", loop, 3.0, 2, True)
 

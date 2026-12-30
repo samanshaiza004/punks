@@ -28,7 +28,8 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 		stacked=width < 560*scale,
 		text_scale=scale,
 		header=max(28, 26*scale),
-		waveform=72,
+		// Beside it stand two groups of keys, one over the other.
+		waveform=max(72, 2*(GROUP_KEY_HEIGHT*scale+2*GROUP_PADDING)+4),
 		axis=max(14, 16*scale),
 		transport=max(36, 26*scale),
 		key_width=36*min(scale, 1.2),

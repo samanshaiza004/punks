@@ -338,7 +338,10 @@ test_program_offers_to_update_a_stale_index :: proc(t: ^testing.T) {
 	added, _ := filepath.join({f.root, "added.wav"}, context.temp_allocator)
 	write_tone(t, added, 70, 0.3)
 	send(&f.app, Command{op="open", path=f.root})
-	if !until(t, &f, "it is noticed", proc(app: ^App) -> bool { return app.state.indexing.stale_files == 1 }) { return }
+	if !until(t, &f, "it is noticed", proc(app: ^App) -> bool { 
+		// While the folder is read the status line says that, not what to do next.
+		return app.state.indexing.stale_files == 1 && !app.state.scanning && !app.state.searching
+	}) { return }
 	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
 	expect_click(t, &f, "Update index")
 	if !until(t, &f, "it catches up", proc(app: ^App) -> bool { return !app.state.indexing.active && app.state.indexing.stale_files == 0 && app.state.indexing.report.sounds == 4 }) { return }
@@ -686,7 +689,7 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	size := [2]f32{info.bounds.w, info.bounds.h}
 	range, _ := map_range(&f.app)
 	chosen := f.app.sound_map.points[1]
-	at := map_place(f.app.map_view, range, chosen.attack_ms, chosen.tail_ms, size).at
+	at := map_place(f.app.map_view, range, map_shape_of(chosen), size).at
 	expected, near := map_pick(&f.app, at, size)
 	testing.expect(t, near, "there is a sound there")
 	name := strings.clone(expected.name, context.temp_allocator)
@@ -980,17 +983,17 @@ test_map_fits_most_sounds_and_zooms_about_the_pointer :: proc(t: ^testing.T) {
 	points[39].tail_ms = 60_000
 	app := App{sound_map={points=points[:]}}
 	range, ok := map_range(&app)
-	testing.expect(t, ok && range.tail[1] < 1000, "one long sound does not squeeze the rest")
+	testing.expect(t, ok && range.of[1][1] < 1000, "one long sound does not squeeze the rest")
 	size := [2]f32{600, 400}
-	far := map_place({}, range, points[39].attack_ms, points[39].tail_ms, size)
-	testing.expect(t, far.shown && far.beyond.y == -1 && far.at.y == MAP_MARGIN, "it stands at the edge, marked")
-	at := map_place({}, range, 5, 200, size).at
+	far := map_place({}, range, map_shape_of(points[39]), size)
+	testing.expect(t, far.shown && far.beyond.y == -1 && far.at.y == map_from(size).y, "it stands at the edge, marked")
+	at := map_place({}, range, {attack_ms=5, tail_ms=200}, size).at
 	view: Map_View
-	map_zoom_to(&view, 3, (at-MAP_MARGIN)/map_inner(size))
-	moved := map_place(view, range, 5, 200, size).at
+	map_zoom_to(&view, 3, (at-map_from(size))/map_inner(size))
+	moved := map_place(view, range, {attack_ms=5, tail_ms=200}, size).at
 	testing.expectf(t, abs(moved.x-at.x) < 0.5 && abs(moved.y-at.y) < 0.5, "%v moved to %v", at, moved)
 	along := (moved.x-MAP_MARGIN)/map_inner(size).x
-	testing.expect(t, abs(map_value(view, range.attack, along, 0)-5) < 0.05, "the axis says what is there")
+	testing.expect(t, abs(map_value(view, range, along, 0)-5) < 0.05, "the axis says what is there")
 }
 
 wheel :: proc(f: ^Library_Fixture, at: [2]f32, turn: f32, control := false) -> testui.Status {
@@ -1124,4 +1127,170 @@ test_wide_windows_give_waveforms_the_room :: proc(t: ^testing.T) {
 		name := width-2*ROW_PADDING-alicorn.SCROLLBAR_THICKNESS-c.lead_width-STAR_WIDTH-2*ROW_GAP-c.format_width-c.length_width-2*ROW_GAP-c.shape_width
 		testing.expectf(t, name >= 200 && name <= NAME_MOST+1, "%v wide: a name of %v and a waveform of %v", width, name, c.shape_width)
 	}
+}
+
+// fixture_add writes more sounds into the library and lists it again.
+fixture_add :: proc(t: ^testing.T, f: ^Library_Fixture, names: []string, seconds: []f64, decay: f64) -> bool {
+	for name, i in names {
+		path, _ := filepath.join({f.root, name}, context.temp_allocator)
+		write_tone(t, path, 90, seconds[i], decay)
+	}
+	send(&f.app, Command{op="open", path=f.root})
+	start := time.tick_now()
+	for f.app.state.total != 3+len(names) || f.app.state.scanning {
+		if time.tick_since(start) > 10*time.Second { return testing.expect(t, false, "the added sounds never listed") }
+		if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(2*time.Millisecond) }
+	}
+	return testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+}
+
+@(test)
+test_program_views_the_file_the_sound_and_a_selection :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	// Down by 60 dB after 0.12 s, and silent for the rest of the second.
+	if !fixture_add(t, &f, {"short in long.wav", "short in longer.wav"}, {1, 2}, 60) { return }
+	select_row_by_name(t, &f, "short in long.wav")
+	loaded :: proc(app: ^App) -> bool {
+		return waveform_ready(app) && app.waveform.file == app.state.selected.path && app.state.playback.sound_end > 0
+	}
+	if !until(t, &f, "the waveform loads", loaded) { return }
+	app := &f.app
+	testing.expect_value(t, waveform_zoom_level(&app.waveform_view), 1)
+	end := app.state.playback.sound_end
+	testing.expectf(t, end > 0.08 && end < 0.2, "the sound ends at %v", end)
+
+	expect_click(t, &f, "View the sound")
+	start, span := waveform_visible_interval(app)
+	testing.expectf(t, start == 0 && start+span > end && start+span < end*1.15, "%v and %v on show a sound of %v", start, span, end)
+	testing.expect(t, wave_focused(app, .Sound) && !wave_focused(app, .File))
+	// It stays in force for the next sound, which is fitted in its own way.
+	select_row_by_name(t, &f, "short in longer.wav")
+	if !until(t, &f, "the next loads", loaded) { return }
+	start, span = waveform_visible_interval(app)
+	testing.expectf(t, start == 0 && span < 0.25, "%v s of the next one", span)
+
+	// A drag with Shift selects, and neither seeks nor plays.
+	expect_click(t, &f, "View the file")
+	settle(t, &f)
+	info: alicorn.Node_Info
+	{
+		found := testui.find(&f.h, {name="Waveform position", match_name=true})
+		defer testui.destroy_find_result(&found)
+		if !testing.expect_value(t, found.match, testui.Find_Match.Unique) { return }
+		info.bounds = found.element.bounds
+	}
+	b := info.bounds
+	y := b.y+b.h/2
+	drag :: proc(f: ^Library_Fixture, kind: alicorn.Pointer_Kind, x, y: f32, shift: bool) -> testui.Status {
+		return testui.step(&f.h, testui.Input{kind=.Pointer, pointer=alicorn.Pointer_Event{
+			kind=kind, x=x, y=y, button=0 if kind == .Move else alicorn.POINTER_BUTTON_PRIMARY, click_count=1, modifiers={shift=shift}}})
+	}
+	before := waveform_position(app)
+	testing.expect_value(t, drag(&f, .Down, b.x+b.w*0.5, y, true), testui.Status.Ok)
+	testing.expect_value(t, drag(&f, .Move, b.x+b.w*0.35, y, true), testui.Status.Ok)
+	testing.expect_value(t, drag(&f, .Up, b.x+b.w*0.25, y, true), testui.Status.Ok)
+	range := app.waveform_view.range
+	testing.expectf(t, abs(range[0]-0.5) < 0.02 && abs(range[1]-1) < 0.02, "selected %v", range)
+	testing.expect_value(t, waveform_position(app), before)
+	testing.expect_value(t, app.error, "")
+	expect_click(t, &f, "View the selection")
+	start, span = waveform_visible_interval(app)
+	testing.expectf(t, abs(start-range[0]) < 0.01 && abs(span-(range[1]-range[0])) < 0.01, "%v and %v on", start, span)
+	// The test driver has no key for them, so this is what \ and [ run.
+	range_command(app, COMMAND_RANGE_CLEAR)
+	testing.expect(t, app.waveform_view.range == {} && wave_focused(app, .File), "nothing is selected, and the file shows")
+	waveform_seek(app, 0.6, true)
+	range_command(app, COMMAND_RANGE_START)
+	range = app.waveform_view.range
+	testing.expectf(t, abs(range[0]-1.2) < 0.03 && range[1] == app.waveform.start+app.waveform.duration, "selected %v", range)
+	select_row_by_name(t, &f, "short in long.wav")
+	if !until(t, &f, "the first loads again", loaded) { return }
+	testing.expect(t, app.waveform_view.range == {}, "a selection stays with its file")
+}
+
+@(test)
+test_program_measures_the_map_by_other_qualities :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	if !until(t, &f, "the map is measured", map_current) { return }
+	expect_click(t, &f, "Measure across: Attack")
+	expect_click(t, &f, "Brightness")
+	testing.expect_value(t, map_axes(&f.app), [2]Map_Axis{.Brightness, .Tail})
+	range, _ := map_range(&f.app)
+	size := [2]f32{600, 400}
+	reference := map_place({}, range, f.app.state.similar.reference_shape, size).at
+	testing.expectf(t, abs(f.app.state.similar.reference_shape.brightness_hz-2400) < 60, "%v Hz", f.app.state.similar.reference_shape.brightness_hz)
+	for p in f.app.sound_map.points {
+		testing.expect(t, map_place({}, range, map_shape_of(p), size).at.x < reference.x, "brighter is further right")
+	}
+	// The axes always differ: taking the other's measurement gives it this one's.
+	expect_click(t, &f, "Measure up: Tail")
+	expect_click(t, &f, "Brightness")
+	testing.expect_value(t, map_axes(&f.app), [2]Map_Axis{.Tail, .Brightness})
+	expect_click(t, &f, "Measure up: Brightness")
+	expect_click(t, &f, "Low end")
+	testing.expect_value(t, map_axes(&f.app), [2]Map_Axis{.Tail, .Low})
+}
+
+@(test)
+test_program_spreads_a_crowd_and_puts_it_back :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	names := []string{"twin 1.wav", "twin 2.wav", "twin 3.wav", "twin 4.wav", "twin 5.wav"}
+	if !fixture_add(t, &f, names, {0.4, 0.401, 0.402, 0.403, 0.404}, 30) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	if !until(t, &f, "the map is measured", map_current) { return }
+	app, rt := &f.app, f.h.runtime
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	size := [2]f32{info.bounds.w, info.bounds.h}
+	place :: proc(app: ^App, name: string, size: [2]f32) -> [2]f32 {
+		range, _ := map_range(app)
+		for p in app.sound_map.points { if p.name == name { return map_place(app.map_view, range, map_shape_of(p), size).at } }
+		return {}
+	}
+	at := place(app, "twin 3.wav", size)
+	rest :: proc(t: ^testing.T, f: ^Library_Fixture, at: [2]f32) {
+		testing.expect_value(t, pointer(f, .Move, at.x, at.y), testui.Status.Ok)
+		testing.expect_value(t, testui.advance_time(&f.h, 400*time.Millisecond), testui.Status.Ok)
+	}
+	origin := [2]f32{info.bounds.x, info.bounds.y}
+	rest(t, &f, origin+at)
+	testing.expect(t, !app.map_spread.open, "it is on trial, and off")
+	testing.expect_value(t, pointer(&f, .Move, origin.x+4, origin.y+4), testui.Status.Ok)
+	s := settings_now(app)
+	s.spread_map = true
+	settings_send(app, s)
+	if !until(t, &f, "the trial is on", proc(app: ^App) -> bool { return app.state.settings.spread_map }) { return }
+	rest(t, &f, origin+at)
+	crowd := app.map_spread
+	if !testing.expectf(t, crowd.open && crowd.count == 5 && crowd.more == 0, "%v of them spread", crowd.count) { return }
+	testing.expect(t, map_spread_spots(app, crowd, size) == map_spread_spots(app, crowd, size), "always in the same places")
+	spots := map_spread_spots(app, crowd, size)
+	for a, i in spots[:crowd.count] {
+		testing.expect(t, a.x > 0 && a.y > 0 && a.x < size.x && a.y < size.y, "all are on the map")
+		for b in spots[:i] { d := a-b; testing.expect(t, d.x*d.x+d.y*d.y > 30*30, "each has room to be pressed") }
+	}
+	// Going to one moves none of them, and pressing it chooses it.
+	target := app.sound_map.points[crowd.members[4]]
+	name := strings.clone(target.name, context.temp_allocator)
+	rest(t, &f, origin+spots[4])
+	testing.expect_value(t, app.map_hover, target.index)
+	testing.expect(t, app.map_spread.open && app.map_spread.middle == crowd.middle)
+	testing.expect_value(t, pointer(&f, .Down, origin.x+spots[4].x, origin.y+spots[4].y), testui.Status.Ok)
+	testing.expect_value(t, pointer(&f, .Up, origin.x+spots[4].x, origin.y+spots[4].y), testui.Status.Ok)
+	wait_selected(t, &f, name)
+	// Leaving puts it back; the sounds were never anywhere else.
+	testing.expect_value(t, pointer(&f, .Move, info.bounds.x+4, info.bounds.y+4), testui.Status.Ok)
+	testing.expect(t, !app.map_spread.open)
+	testing.expect_value(t, place(app, "twin 3.wav", size), at)
 }

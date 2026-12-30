@@ -14,7 +14,9 @@ Settings :: struct {
 	reduce_motion: bool,
 	preview_on_click, preview_on_keys: bool,
 	loop_preview: bool,
+	skip_silence: bool,
 	show_waveforms, show_size: bool,
+	spread_map: bool, // on trial: see map_spread_due
 	always_on_top: bool,
 }
 
@@ -215,6 +217,7 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 	changed |= settings_check(ctx, "Play a sound when it is clicked", &s.preview_on_click)
 	changed |= settings_check(ctx, "Play when moving with the arrow keys", &s.preview_on_keys)
 	changed |= settings_check(ctx, "Loop sounds", &s.loop_preview)
+	changed |= settings_check(ctx, "Skip trailing silence", &s.skip_silence)
 
 	settings_title(ctx, "LIST", "settings-list", scale)
 	if ui.row(ctx, key="settings-density", height=(GROUP_KEY_HEIGHT+8)*scale, gap=10, align=.Center) {
@@ -232,6 +235,7 @@ settings_groups :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
 	if changed { settings_send(app, s) }
 
 	settings_title(ctx, "SEARCH BY SOUND", "settings-library", scale)
+	if settings_check(ctx, "Spread crowded sounds (trial)", &s.spread_map) { settings_send(app, s) }
 	indexing := app.state.indexing
 	if len(app.state.directory) == 0 {
 		settings_note(ctx, "Open a folder first.", "settings-library-none")
@@ -281,6 +285,8 @@ shortcuts := [?]struct{ does, keys: string }{
 	{"Open a folder", "Ctrl+O"},
 	{"Zoom the map or the waveform", "+  −"},
 	{"Zoom to fit", "0"},
+	{"Select from or up to the playhead", "[  ]"},
+	{"Drop the selection", "\\"},
 	{"Always on top", "Ctrl+Shift+P"},
 	{"Settings", "Ctrl+,"},
 	{"Close or clear", "Esc"},

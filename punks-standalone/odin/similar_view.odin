@@ -27,6 +27,10 @@ COMMAND_PIN :: alicorn.Action_ID(0x504B000D)
 COMMAND_ZOOM_IN :: alicorn.Action_ID(0x504B000E)
 COMMAND_ZOOM_OUT :: alicorn.Action_ID(0x504B000F)
 COMMAND_ZOOM_FIT :: alicorn.Action_ID(0x504B0010)
+COMMAND_RANGE_START :: alicorn.Action_ID(0x504B0011)
+COMMAND_RANGE_END :: alicorn.Action_ID(0x504B0012)
+COMMAND_RANGE_CLEAR :: alicorn.Action_ID(0x504B0013)
+COMMAND_AXIS :: 0x504B0020 // and the measurements after it
 
 similar_strokes := [][]alicorn.Binding_Key{{{key=.S}}}
 favorite_strokes := [][]alicorn.Binding_Key{{{key=.F}}}
@@ -43,6 +47,9 @@ zoom_in_strokes := [][]alicorn.Binding_Key{{{key=.Equal}}}
 zoom_plus_strokes := [][]alicorn.Binding_Key{{{key=.Equal, modifiers={.Shift}}}}
 zoom_out_strokes := [][]alicorn.Binding_Key{{{key=.Minus}}}
 zoom_fit_strokes := [][]alicorn.Binding_Key{{{key=.Zero}}}
+range_start_strokes := [][]alicorn.Binding_Key{{{key=.Left_Bracket}}}
+range_end_strokes := [][]alicorn.Binding_Key{{{key=.Right_Bracket}}}
+range_clear_strokes := [][]alicorn.Binding_Key{{{key=.Backslash}}}
 
 bindings_init :: proc(app: ^App) {
 	app.bindings = {
@@ -55,6 +62,9 @@ bindings_init :: proc(app: ^App) {
 		{command=COMMAND_ZOOM_IN, strokes=zoom_plus_strokes, scope="Global", description="Zoom in"},
 		{command=COMMAND_ZOOM_OUT, strokes=zoom_out_strokes, scope="Global", description="Zoom out"},
 		{command=COMMAND_ZOOM_FIT, strokes=zoom_fit_strokes, scope="Global", description="Show everything"},
+		{command=COMMAND_RANGE_START, strokes=range_start_strokes, scope="Global", description="Select from the playhead"},
+		{command=COMMAND_RANGE_END, strokes=range_end_strokes, scope="Global", description="Select up to the playhead"},
+		{command=COMMAND_RANGE_CLEAR, strokes=range_clear_strokes, scope="Global", description="Select nothing"},
 		{command=COMMAND_BACK, strokes=back_strokes, scope="Global", description="Back"},
 		{command=COMMAND_FORWARD, strokes=forward_strokes, scope="Global", description="Forward"},
 		{command=COMMAND_SETTINGS, strokes=settings_strokes, scope="Global", preempt_text=true, description="Settings"},
@@ -72,7 +82,7 @@ bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 }
 
 // The first bindings are keys that also type.
-LETTER_BINDINGS :: 9
+LETTER_BINDINGS :: 12
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
 
@@ -173,6 +183,9 @@ on_command :: proc(app: ^App, window: ui.Application_Context, command: alicorn.A
 	case COMMAND_ZOOM_IN, COMMAND_ZOOM_OUT, COMMAND_ZOOM_FIT:
 		zoom_step(app, 1 if command == COMMAND_ZOOM_IN else -1 if command == COMMAND_ZOOM_OUT else 0)
 		ui.invalidate(window, "the zoom changed")
+	case COMMAND_RANGE_START, COMMAND_RANGE_END, COMMAND_RANGE_CLEAR:
+		range_command(app, command)
+		ui.invalidate(window, "another part is selected")
 	case COMMAND_SEARCH: _ = alicorn.focus(ui.runtime_of(window), app.search_node)
 	}
 }
@@ -184,10 +197,12 @@ open_row_menu :: proc(app: ^App, window: ui.Application_Context, node: alicorn.N
 	delete(app.menu_path)
 	app.menu_path = strings.clone(entry.path)
 	app.menu_favorite = entry.favorite
+	app.menu_axis = 0
 	return ui.open_context_menu(window, position, node)
 }
 
 render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
+	if app.menu_axis > 0 { map_axis_menu(app, ctx); return }
 	if menu, open := ui.context_menu_begin(ctx, "sound-row-menu"); open {
 		exploring := app.state.similar.listed
 		ui.context_menu_item(ctx, COMMAND_FIND_SIMILAR, "Use as reference" if exploring else "Find similar")

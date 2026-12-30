@@ -22,7 +22,9 @@ folder-entry commands.
 Long-file previews remain bounded. Click or drag the signed waveform to seek;
 Tab focuses it for arrow-key and Home/End seeking. Space pauses or resumes,
 and Stop resets the position. Zoom the waveform with its controls or Ctrl+wheel,
-and pan with the wheel. Drop an audio file from your file
+and pan with the wheel. File, Sound and Selection fit the whole recording, the sound
+without the silence around it, or a part selected with Shift and a drag, which is then
+what plays. Skip trailing silence in the settings ends playback with the sound. Drop an audio file from your file
 manager onto the window to audition it without changing the active browsing
 folder. Drag an audio result out to another application to copy its file there
 (currently supported by the Windows native host). The gear, or Ctrl+comma, opens the
@@ -101,6 +103,7 @@ In the application, select a sound and press S, choose Find similar in the deck 
 in the sound's right-click menu, or drop a file from outside onto the window. The
 closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
+map can also go by active duration, brightness or low end: press the name on an axis. The
 sound you searched with (A) stays beside the chosen match (B); the A and B keys play
 them. Use B as reference (R) searches again from there, and Back returns. Overall,
 Attack and Tail choose what has to match. S again, or Escape, returns to the previous

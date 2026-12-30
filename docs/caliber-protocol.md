@@ -42,6 +42,7 @@ rejected.
 | `play` / `pause` / `resume` / `stop` | — | Start the selected preview, pause/resume in place, or stop and reset. |
 | `volume` | `value` | Set a finite gain from 0 to 1. |
 | `seek` | `seconds`, optional `waveform`, `path` | Seek in source time while preserving playing/paused state. The frontend supplies the waveform resource handle and source path; a stale handle or changed source is rejected. |
+| `play_selection` | `path`, `min_seconds`, `max_seconds` | Play, and repeat, only that part of the file in the deck. Both 0 plays all of it again. Refused when `path` is not in the deck. Another file drops it. |
 | `search` | `query` | Search filenames; an empty query clears search. |
 | `filter` | `kinds`, `min_seconds`, `max_seconds` | Narrow the active tab's listing to files with these extensions and lengths, from the minimum and below the maximum. No kinds keeps all; a maximum of 0 is no limit. Without fields, everything is listed again. |
 | `window` | `offset`, `listing_revision` | Request a bounded window for the current listing revision. |
@@ -58,7 +59,7 @@ rejected.
 | `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
 | `close_similar` | — | Return to the listing the search covered. |
 | `reveal` | `path` | Open the folder of a file with the file selected. |
-| `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `show_waveforms`, `show_size`, `always_on_top`. The state publishes them as `settings`. |
+| `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `skip_silence`, `show_waveforms`, `show_size`, `spread_map`, `always_on_top`. The state publishes them as `settings`. |
 | `index_report` | `after` | Read what the index of the current library holds into `indexing.report`, also when it was made earlier. With `after`, the report also lists the files that could not be read. |
 | `index_sounds` | — | Prepare the current library for `find_similar`, creating it if needed, or bring its index up to date. |
 
@@ -107,6 +108,12 @@ until all are, `done` and `total` count through the listing, and rows are added 
 its end under the same `listing_revision`. Files that cannot be read have no length
 and are left out. Row indexes always count the rows listed.
 
+`playback.sound_start` and `sound_end` say where in the file the sound is, in
+seconds: from the first to the last moment within 60 dB of its loudest. Both are 0
+when that is not known, as for silence or a file too long to be read whole. With
+`skip_silence`, playback ends 0.15 s after it and repeats from just before it.
+Files are never changed.
+
 `similar` describes the active tab's search by sound: `status` (empty, `searching`,
 `ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,
 `library`, and a `waveform` resource of the reference. While `listed` is true, the
@@ -114,7 +121,9 @@ entry window, `total` and `selected` are its results, closest first, and `select
 `step` and `window` act on them. It stays true on the previous results while another
 search runs. Similarity scores are not published, because they are not calibrated.
 `reference_shape` and the `map` resource say how sounds start and fade: `attack_ms`,
-`tail_ms` and a few `levels` for a small drawing. The map has one point for every
+`tail_ms`, `active_ms` (how long it sounds, without the silence around it),
+`brightness_hz` (the power-weighted mean frequency), `low` (the share of its power
+below 200 Hz) and a few `levels` for a small drawing. The map has one point for every
 listed sound whose shape is known, closest first, under the `listing_revision` it
 belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.

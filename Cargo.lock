@@ -894,6 +894,7 @@ dependencies = [
  "lru",
  "punks-audio",
  "punks-library",
+ "realfft",
  "serde",
  "serde_json",
  "sha2",

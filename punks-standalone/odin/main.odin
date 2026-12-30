@@ -54,7 +54,8 @@ App :: struct {
 	search_due_ns: u64,
 	menu_path: string,
 	menu_favorite: bool,
-	bindings: [14]alicorn.Command_Binding,
+	menu_axis: int, // 1 or 2 while the menu is for an axis of the map
+	bindings: [17]alicorn.Command_Binding,
 	// Where the library was when similar sounds covered it: its tab, how far it
 	// was scrolled, and the row that had the keyboard.
 	browse_tab: u64,
@@ -66,6 +67,8 @@ App :: struct {
 	explore_wanted: bool,
 	explore_request: u64,
 	map_view: Map_View,
+	map_axes: Maybe([2]Map_Axis), // none until chosen
+	map_spread: Map_Spread,
 	// The place on a row's waveform under the pointer, or pressed.
 	shape_hover, shape_press: Shape_Spot,
 	settings_open, settings_focus, motion_reduced: bool,
@@ -204,7 +207,7 @@ read_state :: proc(app: ^App) -> bool {
 		next_window := app.window
 		next_waveform := app.waveform
 		waveform_slot := app.waveform_slot
-		waveform_axis_changed := false
+		waveform_axis_changed, waveform_file_changed := false, false
 		if next_state.waveform != app.state.waveform {
 			view: Resource_View
 			if app.api.map_resource(app.transport, next_state.waveform.id, next_state.waveform.generation, &view) != OK {
@@ -229,6 +232,7 @@ read_state :: proc(app: ^App) -> bool {
 				app.read_error = "Waveform resource failed validation"
 				return false
 			}
+			waveform_file_changed = next_waveform.file != app.waveform.file
 			waveform_axis_changed = next_waveform.file != app.waveform.file ||
 				next_waveform.start != app.waveform.start || next_waveform.duration != app.waveform.duration
 		}
@@ -382,14 +386,11 @@ read_state :: proc(app: ^App) -> bool {
 			next_state.playback.status != "loading" && !app.waveform_view.dragging {
 			app.waveform_view.pending = false
 		}
-		if waveform_axis_changed {
-			app.waveform_view.zoom = 1
-			app.waveform_view.center_fraction = 0.5
-		}
 		app.read_error = ""
 		app.state = next_state
 		app.waveform = next_waveform
 		app.waveform_slot = waveform_slot
+		if waveform_axis_changed { wave_view_start(app, waveform_file_changed) }
 		app.reference = next_reference
 		app.reference_slot = reference_slot
 		app.sound_map = next_map
@@ -649,7 +650,7 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 		same_tab := tab == app.state.active_tab
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
 			// Results start at the closest sound; closing them returns to here.
-			app.map_view = {}
+			app.map_view, app.map_spread = {}, {}
 			if !listed && same_tab {
 				app.browse_tab = tab
 				app.browse_offset = alicorn.scroll_region_offset(rt, app.list_node)

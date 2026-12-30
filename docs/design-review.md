@@ -49,6 +49,9 @@ and a few stable keys; update the table when a redesign renames one.
 | `similar-again` | A second search, from a match of the first |
 | `similar-unheard` | The closest match chosen but not played |
 | `map-zoomed` | The map zoomed in |
+| `map-axes`, `map-axis-menu` | The map by brightness and active duration, and the choice of measurements |
+| `map-together`, `map-spread` | A and B in one place, and that crowd spread out |
+| `sound-view`, `silent-tail`, `silence-skipped` | The sound without its silence, the mark at its end, and the silence skipped |
 | `settings` | The settings drawer over the workspace |
 | `favorites` | The list of favorites |
 | `filters` | A folder narrowed to one range of lengths |

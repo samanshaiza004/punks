@@ -419,6 +419,11 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
         .points
         .iter()
         .all(|p| p.shape.tail_ms > 0.0 && p.shape.levels.len() == 8));
+    // What the map's other axes and the comparison show.
+    assert!(map
+        .points
+        .iter()
+        .all(|p| p.shape.active_ms > 0.0 && p.shape.brightness_hz > 20.0 && p.shape.low <= 1.0));
     assert!(s.similar.reference_shape.is_some());
 
     // Searching on from a result keeps the way back, with what was chosen.
@@ -487,6 +492,10 @@ fn settings_are_published_and_refused_when_unknown() {
     let c = Client::new();
     let s = c.wait(|s| s.ready).1;
     assert!(s.settings.preview_on_click && !s.settings.loop_preview);
+    assert!(
+        !s.settings.skip_silence && !s.settings.spread_map,
+        "on trial"
+    );
     assert!(!s.settings.always_on_top, "nobody asked for that");
     c.send(json!({"v":1,"op":"settings","settings":{"density":"compact","loop_preview":true}}));
     let s = c.wait(|s| s.settings.loop_preview).1;
@@ -494,6 +503,25 @@ fn settings_are_published_and_refused_when_unknown() {
     c.send(json!({"v":1,"op":"settings","settings":{"density":"huge"}}));
     let s = c.wait(|s| !s.error.is_empty()).1;
     assert!(s.settings.loop_preview, "a refused change changes nothing");
+}
+
+#[test]
+fn a_part_can_be_selected_of_the_file_in_the_deck_only() {
+    let f = Fixture::new(1);
+    let path = f.0.join("low.wav");
+    std::fs::write(&path, tone(60.0)).unwrap();
+    let c = Client::new();
+    c.send(json!({"v":1,"op":"play_file","path":path}));
+    let s = c.wait(|s| s.playback.sound_end > 0.0).1;
+    let path = std::path::PathBuf::from(&s.waveform_file);
+    assert!(s.playback.sound_start < s.playback.sound_end);
+    let part = |path: &std::path::Path, from: f64, to: f64| {
+        c.send(json!({"v":1,"op":"play_selection","path":path,"min_seconds":from,"max_seconds":to}))
+    };
+    part(&f.0.join("other.wav"), 0.0, 0.01);
+    c.wait(|s| s.error.contains("no longer in the deck"));
+    part(&path, 0.02, 0.01);
+    c.wait(|s| s.error.contains("end after it starts"));
 }
 
 #[test]

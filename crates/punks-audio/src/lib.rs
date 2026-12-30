@@ -16,6 +16,7 @@ mod decode;
 pub mod metadata;
 pub mod peaks;
 mod resample;
+mod sound;
 
 pub use analysis::{
     amp_to_dbfs, instrument_from_path, pipeline_version, run_all, AnalysisContext, AnalysisReport,
@@ -30,6 +31,7 @@ pub use metadata::{
     ResolvedMetadata, Sourced,
 };
 pub use peaks::{compute_peaks, WaveformPeaks};
+pub use sound::sounding;
 
 /// Container-level info about the currently loaded track: free-text metadata,
 /// its true source length, and whether only a preview window was decoded.
@@ -39,6 +41,9 @@ pub struct TrackInfo {
     pub source_sample_rate: u32,
     pub source_duration: Duration,
     pub truncated: bool,
+    /// Where the sound is, in seconds: see [`sounding`]. `None` for silence and
+    /// for a long file, whose end has not been read.
+    pub sound: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +109,7 @@ struct PreparedAudio {
     info: TrackInfo,
     /// Where in the source this buffer starts (0 for a from-the-start preview).
     window_start: Duration,
+    device_rate: u32,
 }
 
 /// The published sample object visible to the CPAL callback. Its sample data
@@ -114,7 +120,17 @@ struct PublishedAudio {
     audio: Arc<PreparedAudio>,
     cursor: AtomicUsize,
     playing: AtomicBool,
+    /// The samples to play and repeat. An end of 0 means all of them. Read apart
+    /// from each other, so a callback may see one of them a moment early.
+    span_start: AtomicUsize,
+    span_end: AtomicUsize,
 }
+
+/// What is left on after a sound that is cut short, and before one that repeats.
+const SOUND_LEAD: f64 = 0.02;
+const SOUND_MARGIN: f64 = 0.15;
+/// The fade at an edge that is not the file's own, so that it does not click.
+const EDGE_FADE: f64 = 0.003;
 
 impl SharedState {
     fn new() -> Self {
@@ -266,6 +282,11 @@ pub struct PlaybackEngine {
     paused: bool,
     /// Where the sound asked for is to start, until it does.
     start_at: Duration,
+    /// Stop after the sound rather than at the end of the file.
+    skip_silence: bool,
+    /// The part of the current file to play and repeat, in seconds. It is what
+    /// the person chose, so it goes before what was detected.
+    selection: Option<(f64, f64)>,
     next_request_id: u64,
     cache: LruCache<PathBuf, Arc<PreparedAudio>>,
     decode_request: Arc<RequestSlot<(u64, DecodeRequest)>>,
@@ -361,6 +382,8 @@ impl PlaybackEngine {
             pending: None,
             paused: false,
             start_at: Duration::ZERO,
+            skip_silence: false,
+            selection: None,
             next_request_id: 0,
             cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
             decode_request,
@@ -386,7 +409,10 @@ impl PlaybackEngine {
 
     /// Where a new buffer starts: at the point asked for, if it holds that.
     fn start_cursor(&mut self, audio: &PreparedAudio) -> usize {
-        let start = std::mem::take(&mut self.start_at).as_secs_f64();
+        let mut start = std::mem::take(&mut self.start_at).as_secs_f64();
+        if start == 0.0 {
+            start = self.selection.map_or(0.0, |(from, _)| from);
+        }
         let within = start - audio.window_start.as_secs_f64();
         let frame = (within.max(0.0) * self.device_sample_rate as f64) as usize;
         if frame < audio.total_frames {
@@ -396,9 +422,58 @@ impl PlaybackEngine {
         }
     }
 
+    /// The samples of a buffer to play and repeat, or `(0, 0)` for all.
+    fn span(&self, audio: &PreparedAudio) -> (usize, usize) {
+        let rate = self.device_sample_rate as f64;
+        let length = audio.total_frames as f64 / rate;
+        let offset = audio.window_start.as_secs_f64();
+        let (from, to) = match (self.selection, audio.info.sound) {
+            (Some((from, to)), _) => (from - offset, to - offset),
+            (None, Some((from, to))) if self.skip_silence => (from - SOUND_LEAD, to + SOUND_MARGIN),
+            _ => return (0, 0),
+        };
+        // A selection that is not all in this window cannot be repeated from it.
+        if self.selection.is_some() && (from < 0.0 || to > length + 1.0 / rate) {
+            return (0, 0);
+        }
+        let channels = self.device_channels.max(1) as usize;
+        let sample =
+            |seconds: f64| ((seconds.max(0.0) * rate) as usize).min(audio.total_frames) * channels;
+        let (from, to) = (sample(from), sample(to));
+        if from < to {
+            (from, to)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn update_span(&self) {
+        if let Some(active) = self.active_buffer.as_ref() {
+            let (start, end) = self.span(&active.audio);
+            active.span_start.store(start, Ordering::Relaxed);
+            active.span_end.store(end, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether playback stops shortly after the sound does, and repeats from
+    /// where it starts, instead of going on to the end of the file.
+    pub fn set_skip_silence(&mut self, skip: bool) {
+        self.skip_silence = skip;
+        self.update_span();
+    }
+
+    /// Play and repeat only this part of the current file, in seconds.
+    pub fn set_selection(&mut self, selection: Option<(f64, f64)>) {
+        self.selection = selection;
+        self.update_span();
+    }
+
     fn publish_now(&mut self, audio: Arc<PreparedAudio>) {
         self.next_buffer_generation = self.next_buffer_generation.wrapping_add(1);
+        let (span_start, span_end) = self.span(&audio);
         let published = Box::new(PublishedAudio {
+            span_start: AtomicUsize::new(span_start),
+            span_end: AtomicUsize::new(span_end),
             generation: self.next_buffer_generation,
             audio: Arc::clone(&audio),
             cursor: AtomicUsize::new(self.start_cursor(&audio)),
@@ -567,6 +642,13 @@ impl PlaybackEngine {
     /// [`play`](Self::play), starting `start` into the file.
     pub fn play_from(&mut self, path: &Path, start: Duration) {
         self.start_at = start;
+        let same = match &self.pending {
+            Some(pending) => pending.file == path,
+            None => self.current_file.as_deref() == Some(path),
+        };
+        if !same {
+            self.selection = None;
+        }
         self.paused = false;
         self.set_active_playing(false);
         self.pending_buffer = None;
@@ -942,6 +1024,15 @@ fn decode_and_prepare(
         source_duration: decoded.source_duration,
         truncated: decoded.truncated,
         metadata: decoded.metadata,
+        sound: if decoded.truncated {
+            None
+        } else {
+            sounding(
+                &decoded.interleaved,
+                decoded.channels as usize,
+                decoded.sample_rate,
+            )
+        },
     };
 
     Ok(PreparedAudio {
@@ -951,6 +1042,7 @@ fn decode_and_prepare(
         peaks: waveform_peaks,
         info,
         window_start: decoded.window_start,
+        device_rate: target_rate,
     })
 }
 
@@ -976,28 +1068,55 @@ fn audio_callback(data: &mut [f32], shared: &SharedState) {
         shared.callback_users.fetch_sub(1, Ordering::SeqCst);
         return;
     }
-    let samples = &published.audio.samples;
+    let audio = &published.audio;
+    let samples = &audio.samples;
     let cursor = published.cursor.load(Ordering::Relaxed);
-    let remaining = samples.len().saturating_sub(cursor);
-    let to_copy = remaining.min(data.len());
     let volume = f32::from_bits(shared.volume.load(Ordering::Relaxed));
 
-    for (dst, &src) in data[..to_copy]
-        .iter_mut()
-        .zip(&samples[cursor..cursor + to_copy])
-    {
-        *dst = src * volume;
+    // The span ends playback only for a playhead before its end: someone who
+    // seeks past it wants to hear what is there.
+    let (from, to) = (
+        published.span_start.load(Ordering::Relaxed),
+        published.span_end.load(Ordering::Relaxed),
+    );
+    let spanned = from < to && to <= samples.len();
+    let stop = if spanned && cursor < to {
+        to
+    } else {
+        samples.len()
+    };
+    let to_copy = stop.saturating_sub(cursor).min(data.len());
+    let channels = (samples.len() / audio.total_frames.max(1)).max(1);
+    let rate = audio.device_rate;
+    let fade = ((EDGE_FADE * rate as f64) as usize).max(1) * channels;
+    let level = |at: usize, first: usize, last: usize| {
+        let mut gain = volume;
+        if last < samples.len() && last - at < fade {
+            gain *= (last - at) as f32 / fade as f32;
+        }
+        if first > 0 && at >= first && at - first < fade {
+            gain *= (at - first) as f32 / fade as f32;
+        }
+        gain
+    };
+
+    for (at, dst) in (cursor..).zip(&mut data[..to_copy]) {
+        *dst = samples[at] * level(at, 0, stop);
     }
 
     let mut end = cursor + to_copy;
     if to_copy < data.len() {
-        let audio = &published.audio;
         let whole = audio.window_start.is_zero() && !audio.info.truncated && !samples.is_empty();
-        if whole && shared.looping.load(Ordering::Relaxed) {
-            for (dst, &src) in data[to_copy..].iter_mut().zip(samples.iter().cycle()) {
-                *dst = src * volume;
+        if (whole || stop < samples.len()) && shared.looping.load(Ordering::Relaxed) {
+            let (first, last) = if spanned {
+                (from, to)
+            } else {
+                (0, samples.len())
+            };
+            for (at, dst) in (first..last).cycle().zip(&mut data[to_copy..]) {
+                *dst = samples[at] * level(at, first, last);
             }
-            end = (data.len() - to_copy) % samples.len();
+            end = first + (data.len() - to_copy) % (last - first);
         } else {
             data[to_copy..].fill(0.0);
             published.playing.store(false, Ordering::Relaxed);
@@ -1122,8 +1241,10 @@ mod tests {
                 source_sample_rate: 48_000,
                 source_duration: Duration::from_secs(1),
                 truncated: false,
+                sound: None,
             },
             window_start: Duration::ZERO,
+            device_rate: 48_000,
         })
     }
 
@@ -1146,6 +1267,8 @@ mod tests {
             pending: None,
             paused: false,
             start_at: Duration::ZERO,
+            skip_silence: false,
+            selection: None,
             next_request_id: 0,
             cache: LruCache::new(NonZeroUsize::new(CACHE_CAPACITY).unwrap()),
             decode_request: Arc::new(RequestSlot::new()),
@@ -1177,12 +1300,79 @@ mod tests {
                     source_sample_rate: 48_000,
                     source_duration: Duration::from_secs(1),
                     truncated: false,
+                    sound: None,
                 },
                 window_start: Duration::ZERO,
+                device_rate: 48_000,
             }),
             cursor: AtomicUsize::new(0),
             playing: AtomicBool::new(false),
+            span_start: AtomicUsize::new(0),
+            span_end: AtomicUsize::new(0),
         })
+    }
+
+    /// An engine holding a second of sound that ends after `heard` seconds.
+    fn holding(heard: f64) -> PlaybackEngine {
+        let mut engine = handoff_test_engine(Arc::new(SharedState::new()));
+        let mut audio = prepared(&vec![1.0; 48_000], "test.wav");
+        Arc::get_mut(&mut audio).unwrap().info.sound = Some((0.1, heard));
+        engine.commit(&audio);
+        engine
+    }
+
+    fn play(engine: &PlaybackEngine, frames: usize) -> Vec<f32> {
+        let mut out = vec![9.0; frames];
+        audio_callback(&mut out, &engine.shared);
+        out
+    }
+
+    #[test]
+    fn silence_is_skipped_only_when_asked_and_never_at_once() {
+        assert!(play(&holding(0.5), 48_000).iter().all(|v| *v == 1.0));
+        let mut engine = holding(0.5);
+        engine.set_skip_silence(true);
+        let out = play(&engine, 48_000);
+        // All of the sound, then a margin that ends without a click.
+        let end = ((0.5 + SOUND_MARGIN) * 48_000.0) as usize;
+        assert!(out[..end - 200].iter().all(|v| *v == 1.0));
+        assert!(out[end - 1] < 0.02 && out[end..].iter().all(|v| *v == 0.0));
+        assert!(matches!(engine.status(), PlaybackStatus::Idle));
+        // Past the boundary there is still something to hear.
+        engine.resume();
+        engine.seek_to(Duration::from_millis(900));
+        engine.resume();
+        assert_eq!(play(&engine, 100), vec![1.0; 100]);
+    }
+
+    #[test]
+    fn a_loop_repeats_the_sound_or_what_was_selected() {
+        let mut engine = holding(0.5);
+        engine.shared.looping.store(true, Ordering::Relaxed);
+        engine.set_skip_silence(true);
+        play(&engine, 48_000);
+        let at = engine.current_position().as_secs_f64();
+        // It ended at 0.65 and went on from 0.08.
+        assert!((at - (0.08 + 0.35)).abs() < 1e-3, "{at}");
+        engine.set_selection(Some((0.2, 0.3)));
+        engine.seek_to(Duration::from_millis(250));
+        play(&engine, 4_800);
+        let at = engine.current_position().as_secs_f64();
+        assert!((at - 0.25).abs() < 1e-3, "{at}");
+        // Playing the file again starts where the selection does.
+        let audio = Arc::clone(&engine.active_buffer.as_ref().unwrap().audio);
+        engine.commit(&audio);
+        assert!((engine.current_position().as_secs_f64() - 0.2).abs() < 1e-3);
+        engine.set_selection(None);
+        engine.set_skip_silence(false);
+        assert_eq!(engine.span(&audio), (0, 0));
+    }
+
+    #[test]
+    fn a_selection_outside_the_window_changes_nothing() {
+        let mut engine = holding(0.5);
+        engine.set_selection(Some((0.5, 3.0)));
+        assert!(play(&engine, 48_000).iter().all(|v| *v == 1.0));
     }
 
     fn publish_for_test(shared: &SharedState, buffer: &PublishedAudio) {
