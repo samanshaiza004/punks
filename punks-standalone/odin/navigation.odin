@@ -39,14 +39,6 @@ punks_folder_tree_icon :: proc(_data: rawptr, _item: tree_view.Item) -> alicorn.
 
 punks_folder_tree_row_hook :: proc(_data: rawptr, ctx: ^ui.UI, item: tree_view.Item, _semantic: alicorn.Semantic_ID) {
 	_ = alicorn.tooltip(ctx, item.label)
-	// Tree rows paint nothing of their own, so a keyboard user needs a ring.
-	row := alicorn.current_node_parent(ctx)
-	ring := alicorn.surface_begin(ctx, .Focus, key=alicorn.key_string("folder-focus"),
-		style=ui.layout_style(.Row, width=-1, height=FOLDER_ROW_HEIGHT), fill=CLEAR,
-		stroke=alicorn.Paint_Stroke{color=ui.rgb(FOCUS), width=2}, stroke_placement=.Inside, label="folder focus ring")
-	_ = alicorn.visual_part_attach(ctx, ring, row, alicorn.visual_part_core(.Focus_Indicator), .Owner_Focus_Visible)
-	alicorn.surface_end(ctx)
-	_ = alicorn.position_child(ctx, ring, alicorn.positioned(0, 0, width_mode=.Fill_Available))
 }
 
 punks_folder_tree_apply_event :: proc(app: ^App, event: tree_view.Event) {

@@ -1,7 +1,6 @@
 package main
 
 import "core:math"
-import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -77,57 +76,17 @@ punks_theme :: proc() -> alicorn.Style_Theme {
 	}
 	theme.colors[int(alicorn.Style_Color_Role.Selection)] = ui.Color{1, 0.42, 0.17, 0.45}
 
-	ease :: proc(ms: int) -> alicorn.Button_Property_Transitions {
-		return {surface={duration=time.Duration(ms)*time.Millisecond, easing=.Ease}}
-	}
-	// Hover and press only shade, so what is chosen keeps its color under the
-	// pointer.
-	base := alicorn.Button_Recipe{
-		defined=true,
-		shape={kind=.Rounded_Rectangle, corner_radius=KEY_RADIUS},
-		surface_role=.Subtle_Surface, text_role=.Text, surface_visible=true,
-		selected={surface_role=.Accent, surface_mix=1, text_role=.Accent_Text, text_mix=1},
-		hovered={surface_role=.Text, surface_mix=0.11},
-		pressed={surface_role=.Text, surface_mix=0.18},
-		disabled={text_role=.Muted_Text, text_mix=1},
-		focus_indicator_mode=.Keyboard_Only,
-		focus_role=.Focus, semantic_active_role=.Semantic_Focus,
-		state_transitions={hovered=ease(80), pressed=ease(60)},
-	}
 	recipes := &theme.button_recipes.recipes
 	danger := recipes[int(alicorn.Button_Variant.Danger)]
-	for &recipe in recipes { recipe = base }
+	for &recipe in recipes { recipe = base_recipe() }
 	recipes[int(alicorn.Button_Variant.Danger)] = danger
-	look :: proc(recipes: ^[alicorn.BUTTON_VARIANT_COUNT]alicorn.Button_Recipe, variant: alicorn.Button_Variant) -> ^alicorn.Button_Recipe {
-		return &recipes[int(variant)]
-	}
-	solid := look(recipes, SOLID)
-	solid.surface_role = .Editor_Background
-	solid.outline = {width=1, role=.Border, selected=.Accent, disabled=.Surface}
-	lit := look(recipes, LIT)
-	lit.surface_role, lit.text_role = .Accent, .Accent_Text
-	look(recipes, MARK).selected = {}
-	// Solid, because rows pass over each other.
-	row := look(recipes, ROW)
-	row.surface_role = .Editor_Background
-	row.shape.corner_radius = 0
-	row.selected = {surface_role=.Accent, surface_mix=0.14, text_role=.Text, text_mix=1}
-	// The list around them hides .Focus; see list_theme.
-	row.focus_role = .Semantic_Focus
-	// Where A and B are when the map does not show them: round, and ringed as they are.
-	for variant, i in ([2]alicorn.Button_Variant{AWAY_A, AWAY_B}) {
-		away := look(recipes, variant)
-		away.surface_role = .Editor_Background
-		away.shape.corner_radius = MAP_AWAY
-		away.outline = {width=2, role=.Focus if i == 0 else .Accent}
-		away.hovered.surface_mix = 0.25
-	}
 	// Words of Alicorn's own buttons, and its tabs.
 	for variant in ([2]alicorn.Button_Variant{.Quiet, .Tab}) {
-		recipe := look(recipes, variant)
+		recipe := &recipes[int(variant)]
 		recipe.surface_role, recipe.surface_visible = .Editor_Background, false
 	}
-	look(recipes, .Quiet).shape.corner_radius = 0
+	recipes[int(alicorn.Button_Variant.Quiet)].shape.corner_radius = 0
+	theme.button_looks = kit_looks[:]
 
 	theme.slider_recipe.track.surface_role = .Border
 	theme.slider_recipe.fill.surface_role = .Accent

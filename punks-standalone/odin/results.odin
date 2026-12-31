@@ -145,7 +145,7 @@ punks_entry_button :: proc(
 		style=ui.layout_style(.Row, width=-1, height=height, padding=ROW_PADDING, gap=ROW_GAP, align=.Center, clip=true),
 		state=alicorn.Button_State{selected=selected},
 		content_style=alicorn.button_content_style(.Start, .Center, padding_x=ROW_PADDING, padding_y=0),
-		variant=ROW,
+		look=ROW,
 	)
 	if id == 0 {
 		return false

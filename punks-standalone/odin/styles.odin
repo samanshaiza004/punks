@@ -1,6 +1,8 @@
 package main
 
+import "core:time"
 import alicorn "alicorn:runtime"
+import tree_view "alicorn:kit/tree_view"
 import ui "alicorn:ui"
 
 // The vocabulary of the interface: the voices it speaks in and the keys it is
@@ -57,15 +59,77 @@ space :: proc(ctx: ^ui.UI, key: string, width: f32 = -1, height: f32 = -1, grow:
 }
 
 // The looks of what can be pressed. Alicorn mixes the states of each: hover,
-// press, chosen, disabled and focus are in punks_theme and nowhere else.
-SOLID  :: alicorn.Button_Variant.Custom_1 // a key with an outline
-LIT    :: alicorn.Button_Variant.Custom_2 // the main action, in the play color
-SOFT   :: alicorn.Button_Variant.Custom_3 // a key on the body, without an outline
-MARK   :: alicorn.Button_Variant.Custom_4 // a symbol alone; its own color says on
-ROW    :: alicorn.Button_Variant.Custom_5 // a row of the results
-LINK   :: alicorn.Button_Variant.Custom_6 // a row or word that leads somewhere
-AWAY_A :: alicorn.Button_Variant.Custom_7 // the way to A, at the edge of the map
-AWAY_B :: alicorn.Button_Variant.Custom_8 // and to B
+// press, chosen, disabled and focus are here and nowhere else.
+SOLID  := ui.button_look("punks.solid", solid_recipe())            // a key with an outline
+LIT    := ui.button_look("punks.lit", lit_recipe())                // the main action, in the play color
+SOFT   := ui.button_look("punks.soft", base_recipe())              // a key on the body, without an outline
+MARK   := ui.button_look("punks.mark", unlit_recipe())             // a symbol alone; its own color says on
+ROW    := ui.button_look("punks.row", row_recipe())                // a row of the results
+LINK   := ui.button_look("punks.link", base_recipe())              // a row or word that leads somewhere
+AWAY_A := ui.button_look("punks.map.away_a", away_recipe(.Focus))  // the way to A, at the edge of the map
+AWAY_B := ui.button_look("punks.map.away_b", away_recipe(.Accent)) // and to B
+
+// How the rows of the folder tree look here. Pressing one goes there, so none stays chosen.
+kit_looks := [1]ui.Button_Look_Override{ui.button_override(tree_view.ROW, unlit_recipe())}
+
+// Hover and press only shade, so what is chosen keeps its color under the pointer.
+base_recipe :: proc "contextless" () -> ui.Button_Recipe {
+	ease :: proc "contextless" (ms: int) -> alicorn.Button_Property_Transitions {
+		return {surface={duration=time.Duration(ms)*time.Millisecond, easing=.Ease}}
+	}
+	return {
+		defined=true,
+		shape={kind=.Rounded_Rectangle, corner_radius=KEY_RADIUS},
+		surface_role=.Subtle_Surface, text_role=.Text, surface_visible=true,
+		selected={surface_role=.Accent, surface_mix=1, text_role=.Accent_Text, text_mix=1},
+		hovered={surface_role=.Text, surface_mix=0.11},
+		pressed={surface_role=.Text, surface_mix=0.18},
+		disabled={text_role=.Muted_Text, text_mix=1},
+		focus_indicator_mode=.Keyboard_Only,
+		focus_role=.Focus, semantic_active_role=.Semantic_Focus,
+		state_transitions={hovered=ease(80), pressed=ease(60)},
+	}
+}
+
+solid_recipe :: proc "contextless" () -> ui.Button_Recipe {
+	recipe := base_recipe()
+	recipe.surface_role = .Editor_Background
+	recipe.outline = {width=1, role=.Border, selected=.Accent, disabled=.Surface}
+	return recipe
+}
+
+lit_recipe :: proc "contextless" () -> ui.Button_Recipe {
+	recipe := base_recipe()
+	recipe.surface_role, recipe.text_role = .Accent, .Accent_Text
+	return recipe
+}
+
+unlit_recipe :: proc "contextless" () -> ui.Button_Recipe {
+	recipe := base_recipe()
+	recipe.selected = {}
+	return recipe
+}
+
+row_recipe :: proc "contextless" () -> ui.Button_Recipe {
+	recipe := base_recipe()
+	// Solid, because rows pass over each other.
+	recipe.surface_role = .Editor_Background
+	recipe.shape.corner_radius = 0
+	recipe.selected = {surface_role=.Accent, surface_mix=0.14, text_role=.Text, text_mix=1}
+	// The list around them hides .Focus; see list_theme.
+	recipe.focus_role = .Semantic_Focus
+	return recipe
+}
+
+// Where A and B are when the map does not show them: round, and ringed as they are.
+away_recipe :: proc "contextless" (ring: alicorn.Style_Color_Role) -> ui.Button_Recipe {
+	recipe := base_recipe()
+	recipe.surface_role = .Editor_Background
+	recipe.shape.corner_radius = MAP_AWAY
+	recipe.outline = {width=2, role=ring}
+	recipe.hovered.surface_mix = 0.25
+	return recipe
+}
 
 // What a key is for a screen reader. A choice is one of a group, a switch is on or
 // off by itself.
@@ -87,7 +151,7 @@ OPENS_SIZE :: 9
 key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32, face: Key_Face, look := SOLID) -> bool {
 	state := alicorn.Button_State{disabled=face.disabled, selected=face.held}
 	id, activated := alicorn.button_begin(ctx, "", key=alicorn.key_string(key),
-		style=ui.layout_style(.Column, width=width, height=height), state=state, variant=look,
+		style=ui.layout_style(.Column, width=width, height=height), state=state, look=look,
 		content_style=alicorn.button_content_style(.Center, .Center, padding_x=0, padding_y=0))
 	if id == 0 { return false }
 	defer alicorn.button_end(ctx)
@@ -106,11 +170,11 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 	if len(face.tip) > 0 { _ = alicorn.tooltip(ctx, face.tip) }
 
 	ink := Glyph_Ink.Ink
-	if look == MARK { ink = .Play if face.held else .Quiet } else if look == LIT || face.held { ink = .On_Play }
+	if look.id == MARK.id { ink = .Play if face.held else .Quiet } else if look.id == LIT.id || face.held { ink = .On_Play }
 	if face.disabled { ink = .Off }
 	if ui.row(ctx, key="key-mark", height=max(0, height-2), gap=6, align=.Center, justify=.Center) {
 		if glyph, drawn := face.glyph.?; drawn {
-			size := f32(17 if look == MARK else GLYPH_SIZE)
+			size := f32(17 if look.id == MARK.id else GLYPH_SIZE)
 			_ = alicorn.image(ctx, app.glyphs[glyph][ink], key=alicorn.key_string("key-glyph"), style=ui.layout_style(width=size, height=size))
 		}
 		if len(face.label) > 0 { _ = say(ctx, .Body, face.label, "key-label", weight=600, color=glyph_inks[ink], decorative=true) }
@@ -152,7 +216,7 @@ segments :: proc(app: ^App, ctx: ^ui.UI, key: string, keys: []Segment, key_width
 // alicorn.button_end.
 link_begin :: proc(ctx: ^ui.UI, name, key, tip: string, height: f32, stacked := false, about := "") -> (open, pressed: bool) {
 	id: alicorn.Node_ID
-	id, pressed = alicorn.button_begin(ctx, "", key=alicorn.key_string(key), variant=LINK,
+	id, pressed = alicorn.button_begin(ctx, "", key=alicorn.key_string(key), look=LINK,
 		style=ui.layout_style(.Column if stacked else .Row, width=-1, height=height, gap=2 if stacked else 12, align=.Stretch if stacked else .Center, clip=true),
 		content_style=alicorn.button_content_style(.Start, .Center, padding_x=0, padding_y=0))
 	if id == 0 { return }

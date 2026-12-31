@@ -65,8 +65,10 @@ do something.
 
 `styles.odin` holds what the interface is made of. `voices` is the table of text styles
 and `say` writes in one. A key has one of six looks (`SOLID`, `LIT`, `SOFT`, `MARK`,
-`ROW`, `LINK`), whose states are all in `punks_theme`. `segments` is a control made of
-keys that share an outline, and `link_begin` opens a row that leads somewhere.
+`ROW`, `LINK`), and the ways to A and B on the map have two. Each is a `ui.button_look`
+whose recipe starts from `base_recipe` and holds all its states. `kit_looks` changes the
+rows of the folder tree, which bring their own. `segments` is a control made of keys that
+share an outline, and `link_begin` opens a row that leads somewhere.
 
 Effects are few, and each was compared with a flat version first: the ends of a zoomed
 waveform fade where the sound goes on, the heard part is tinted most at the playhead, a
