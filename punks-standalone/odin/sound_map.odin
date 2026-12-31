@@ -153,7 +153,7 @@ Map_View :: struct {
 	zoom: f32,
 	center: [2]f32, // from the middle, in widths and heights of the fitted map
 	pressed, panning: bool,
-	press, press_center: [2]f32,
+	press_center: [2]f32,
 	range: Map_Range, // what the axes covered when it was moved
 }
 
@@ -424,15 +424,6 @@ map_pair :: proc(app: ^App, size: [2]f32) -> (pair: Map_Pair) {
 	return
 }
 
-// map_on_line is whether a place is on the line between A and B.
-@(private="file")
-map_on_line :: proc(pair: Map_Pair, at: [2]f32) -> bool {
-	if !pair.joined { return false }
-	way := pair.to-pair.from
-	along := clamp(((at.x-pair.from.x)*way.x+(at.y-pair.from.y)*way.y)/(way.x*way.x+way.y*way.y), 0, 1)
-	return length_of(at-pair.from-way*along) <= 6
-}
-
 // map_value is what an axis says at a place along it, 0 to 1 from the left or top.
 map_value :: proc(view: Map_View, r: Map_Range, along: f32, direction: int) -> f64 {
 	unit := (along-0.5)/map_zoom(view)+0.5+view.center[direction]
@@ -452,18 +443,31 @@ map_position :: proc(r: Map_Range, shape: Map_Shape, size: [2]f32) -> [2]f32 {
 	return map_from(size)+unit*map_inner(size)
 }
 
-// map_pick is the sound nearest to a place on the map. Of sounds in one place it
-// is the closest match, which is the one drawn.
-map_pick :: proc(app: ^App, at, size: [2]f32) -> (point: Map_Point, ok: bool) {
-	r := map_range(app) or_return
-	best := f32(MAP_REACH*MAP_REACH)
-	for p in app.sound_map.points {
-		place := map_place(app.map_view, r, map_shape_of(p), size)
-		if !place.shown { continue }
-		d := place.at-at
-		if square := d.x*d.x+d.y*d.y; square < best { best, point, ok = square, p, true }
-	}
+// What can be pointed at on the map: every sound, by its identity, and two that are
+// for the pointer only. Alicorn finds what is under the pointer and next to the
+// current sound; see map_targets.
+MAP_LINE :: ui.Canvas_Target_ID(1)
+MAP_CROWD :: ui.Canvas_Target_ID(2)
+
+map_target_of :: proc(p: Map_Point) -> ui.Canvas_Target_ID { return ui.Canvas_Target_ID(max(3, sound_identity(p.id))) }
+
+// map_target_point is the sound that a target is.
+map_target_point :: proc(app: ^App, target: ui.Canvas_Target_ID) -> (point: Map_Point, ok: bool) {
+	if target <= MAP_CROWD || !map_current(app) { return }
+	for p in app.sound_map.points { if map_target_of(p) == target { return p, true } }
 	return
+}
+
+// map_hover_follow is the sound to show as pointed at: the one on the map, or the one
+// whose row the pointer is over.
+map_hover_follow :: proc(app: ^App, rt: ^alicorn.Runtime) {
+	app.map_hover = -1
+	if !app.state.similar.listed || !map_current(app) { return }
+	app.map_hover = app.row_hover
+	if node, target := alicorn.canvas_hovered(rt); node != 0 && node == map_node(rt) {
+		point, found := map_target_point(app, target)
+		app.map_hover = point.index if found else -1
+	}
 }
 
 // Where sounds lie on top of each other, resting on them spreads them out so that
@@ -537,31 +541,14 @@ map_spread_due :: proc(app: ^App, window: ui.Application_Context) {
 	info, found := alicorn.node_info(ui.runtime_of(window), map_node(ui.runtime_of(window)))
 	if !found || !app.state.similar.listed || !map_current(app) || app.map_view.pressed { return }
 	size := [2]f32{info.bounds.w, info.bounds.h}
-	point := map_pick(app, resting, size) or_else {}
+	point, near := map_target_point(app, alicorn.canvas_target_at(ui.runtime_of(window), map_node(ui.runtime_of(window)), resting))
 	r, ranged := map_range(app)
-	if len(point.id) == 0 || !ranged { return }
+	if !near || !ranged { return }
 	crowd := map_crowd(app, map_place(app.map_view, r, map_shape_of(point), size).at, size)
 	if crowd.count < 2 { return }
 	crowd.open = true
 	app.map_spread = crowd
-	app.map_hover = -1 // that one has moved away from under the pointer
 	ui.invalidate(window, "crowded sounds were spread")
-}
-
-// map_spread_point is the spread sound under the pointer. inside is whether the
-// pointer still belongs to the spread at all.
-@(private="file")
-map_spread_point :: proc(app: ^App, at, size: [2]f32) -> (point: Map_Point, near, inside: bool) {
-	s := app.map_spread
-	d := at-s.middle
-	if reach := map_spread_reach(s.count); d.x*d.x+d.y*d.y > reach*reach { return }
-	spots := map_spread_spots(app, s, size)
-	best := f32(MAP_GLYPH.x*MAP_GLYPH.x)*0.45
-	for spot, i in spots[:s.count] {
-		away := spot-at
-		if square := away.x*away.x+away.y*away.y; square < best { best, point, near = square, app.sound_map.points[s.members[i]], true }
-	}
-	return point, near, true
 }
 
 map_node :: proc(rt: ^alicorn.Runtime) -> alicorn.Node_ID {
@@ -579,72 +566,99 @@ map_current :: proc(app: ^App) -> bool {
 	return app.sound_map.listing_revision == app.state.listing_revision
 }
 
-// map_pointer shows the sound under the pointer, whether on the map or in the
-// list, chooses it when pressed on the map, and moves the map by dragging.
+// map_pointer follows the pointer over the rows, whose sounds show on the map, and
+// waits for it to rest on a crowd. What is done to the map itself comes from its
+// canvas; see map_events.
 map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
-	view := &app.map_view
 	rt := ui.runtime_of(window)
-	primary := event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY
-	if event.kind == .Up || event.kind == .Cancel { view.pressed, view.panning = false, false }
 	hover := -1
-	if app.state.similar.listed && map_current(app) {
-		info, found := alicorn.node_info(rt, map_node(rt))
-		b := info.bounds
-		if row, listed := row_entry(app, rt, target); listed && target != 0 { hover = row.index }
-		if found && view.pressed && event.kind == .Move {
-			moved := [2]f32{event.x, event.y}-view.press
-			if abs(moved.x) > 4 || abs(moved.y) > 4 { view.panning = true }
-			if view.panning {
-				view.center = view.press_center-moved/map_inner({b.w, b.h})/map_zoom(view^)
-				map_center_limit(view, view.press_center)
-				ui.invalidate(window, "the map was moved")
-			}
-		} else if found && target == 0 && event.x >= b.x && event.x < b.x+b.w && event.y >= b.y && event.y < b.y+b.h {
-			at, size := [2]f32{event.x-b.x, event.y-b.y}, [2]f32{b.w, b.h}
-			point, near := map_pick(app, at, size)
-			if app.map_spread.open {
-				if spread, over, inside := map_spread_point(app, at, size); inside { point, near = spread, over } else {
-					app.map_spread = {}
-					ui.invalidate(window, "the crowd was left")
-				}
-			}
-			if s := &app.map_spread; !s.open && settings_now(app).spread_map {
-				if moved := at-s.resting; !near { s.due_ns = 0 } else if s.due_ns == 0 || abs(moved.x) > 2 || abs(moved.y) > 2 {
-					s.resting = at
-					s.due_ns = alicorn.runtime_monotonic_now_ns(rt)+MAP_SPREAD_REST_NS
-				}
-				frequent_schedule(app, window)
-			}
-			// The line is thin and sounds reach far, so on it only a sound right there counts.
-			on_line := false
-			if !app.map_spread.open && map_on_line(map_pair(app, size), at) {
-				r, _ := map_range(app)
-				on_line = !near || length_of(map_place(app.map_view, r, map_shape_of(point), size).at-at) > MAP_GLYPH.x/2
-				if on_line { near = false }
-			}
-			if near { hover = point.index }
-			if event.kind == .Down && primary {
-				view.pressed, view.press, view.press_center = true, {event.x, event.y}, view.center
-				if !near && event.click_count == 2 {
-					if on_line { map_frame_pair(app, size) } else { map_fit(app) }
-					ui.invalidate(window, "the map was fitted")
-				}
-				if app.map_spread.open { view.pressed = false } // nothing may move in it
-				if near {
-					send(app, Command{op="select", id=point.id, index=point.index,
-						listing_revision=app.sound_map.listing_revision, audition=settings_now(app).preview_on_click})
-					app.keyboard_selection = true // bring its row into view
-				}
-			}
-		} else if app.map_spread.open || app.map_spread.due_ns != 0 {
-			app.map_spread = {}
-			frequent_schedule(app, window)
+	if app.state.similar.listed && map_current(app) && target != 0 {
+		if row, listed := row_entry(app, rt, target); listed { hover = row.index }
+	}
+	if hover != app.row_hover {
+		app.row_hover = hover
+		ui.invalidate(window, "the pointer is over another row")
+	}
+	s := &app.map_spread
+	if !s.open && s.due_ns == 0 && !settings_now(app).spread_map { return }
+	node := map_node(rt)
+	info, found := alicorn.node_info(rt, node)
+	at := [2]f32{event.x-info.bounds.x, event.y-info.bounds.y}
+	over := found && target == node && app.state.similar.listed && map_current(app)
+	if s.open {
+		if !over || length_of(at-s.middle) > map_spread_reach(s.count) {
+			s^ = {}
 			ui.invalidate(window, "the crowd was left")
 		}
+		return
 	}
-	if hover != app.map_hover {
-		app.map_hover = hover
-		ui.invalidate(window, "another sound is under the pointer")
+	near := false
+	if over && !app.map_view.pressed { _, near = map_target_point(app, alicorn.canvas_target_at(rt, node, at)) }
+	if moved := at-s.resting; !near { s.due_ns = 0 } else if s.due_ns == 0 || abs(moved.x) > 2 || abs(moved.y) > 2 {
+		s.resting = at
+		s.due_ns = alicorn.runtime_monotonic_now_ns(rt)+MAP_SPREAD_REST_NS
+	}
+	frequent_schedule(app, window)
+}
+
+// map_events does what was asked of the map: a press chooses a sound and plays it, a
+// drag moves the map, and a second press on the ground or on the line between A and B
+// fits the map to all of it or to the two.
+@(private="file")
+map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
+	view := &app.map_view
+	choose :: proc(app: ^App, target: ui.Canvas_Target_ID, audition: bool) {
+		point, found := map_target_point(app, target)
+		if !found { return }
+		send(app, Command{op="select", id=point.id, index=point.index, listing_revision=app.sound_map.listing_revision, audition=audition})
+		app.keyboard_selection = true // bring its row into view
+	}
+	for event in ui.canvas_event_next(c) {
+		#partial switch event.kind {
+		case .Press:
+			view.pressed, view.press_center = !app.map_spread.open, view.center // nothing may move in a crowd
+			if event.target > MAP_CROWD { choose(app, event.target, settings_now(app).preview_on_click) }
+			if event.target < MAP_CROWD && event.click_count == 2 {
+				if event.target == MAP_LINE { map_frame_pair(app, size) } else { map_fit(app) }
+				view.press_center = view.center
+			}
+		case .Drag:
+			if !view.pressed { continue }
+			view.panning = true
+			view.center = view.press_center-(event.at-event.from)/map_inner(size)/map_zoom(view^)
+			map_center_limit(view, view.press_center)
+		case .Release:
+			view.pressed, view.panning = false, false
+		case .Cancel:
+			if view.panning { view.center = view.press_center }
+			view.pressed, view.panning = false, false
+		case .Current:
+			choose(app, event.target, settings_now(app).preview_on_keys)
+		case .Activate:
+			choose(app, event.target, true)
+		}
+	}
+}
+
+// map_targets says where the sounds are, to be pointed at and gone to with the
+// arrows. Of sounds in one place it is the closest match, which is the one drawn.
+@(private="file")
+map_targets :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, pair: Map_Pair, size: [2]f32) {
+	s := app.map_spread
+	reach := map_spread_reach(s.count)
+	if s.open { _ = ui.canvas_target(c, MAP_CROWD, {s.middle.x, s.middle.y}, reach, layer=min(i32), pointer_only=true) } else if pair.joined {
+		// The line is thin and sounds reach far, so on it only a sound right there counts.
+		_ = ui.canvas_target_line(c, MAP_LINE, {pair.from.x, pair.from.y}, {pair.to.x, pair.to.y}, 6, layer=min(i32), pointer_only=true)
+	}
+	spots := map_spread_spots(app, s, size) if s.open else {}
+	points: for p, i in app.sound_map.points {
+		place := map_place(app.map_view, range, map_shape_of(p), size)
+		at, radius := place.at, MAP_GLYPH.x/2
+		if s.open {
+			for member, m in s.members[:s.count] { if member == i { at, radius = spots[m], MAP_RING-2; break } }
+			if at == place.at && length_of(at-s.middle) < reach { continue points } // the crowd covers it
+		} else if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= size.x && at.y <= size.y { continue }
+		_ = ui.canvas_target(c, map_target_of(p), {at.x, at.y}, radius, p.name, -i32(i))
 	}
 }
 
@@ -821,13 +835,24 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	scale := text_scale(ctx.runtime)
 	size := [2]f32{width, height}
 	app.map_scale = scale
-	range, ranged := map_range(app)
-	pair := map_pair(app, size)
+	range: Map_Range
+	ranged: bool
+	pair: Map_Pair
 	labels: [3]Map_Label
 	label_count := 0
-	chosen, hovered := pair.b_index, -1 // the marker of the chosen one is drawn over it
+	chosen, hovered := -1, -1 // the marker of the chosen one is drawn over it
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
-		_ = alicorn.semantic_description(ctx, .Group, "Map of similar sounds", description="The list has the same sounds, closest first")
+		selected: ui.Canvas_Target_ID
+		if map_current(app) {
+			for p in app.sound_map.points { if i64(p.index) == app.state.selected_index { selected = map_target_of(p) } }
+		}
+		_ = ui.canvas_targets(&c, {label="Map of similar sounds", description="The list has the same sounds, closest first",
+			current=selected, reach=MAP_REACH-MAP_GLYPH.x/2})
+		// First, since it can move the map.
+		map_events(app, &c, size)
+		range, ranged = map_range(app)
+		pair = map_pair(app, size)
+		chosen = pair.b_index
 		// From here on positions are logical units.
 		ui.canvas_transform_push(&c, {0, 0}, {1/width, 1/height})
 		grid := ui.rgb(0x33373B)
@@ -863,6 +888,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 					ui.circle(&c, {at.x, at.y}, MAP_DOT, wave)
 				}
 			}
+			if map_current(app) { map_targets(app, &c, range, pair, size) }
 		}
 		ui.canvas_transform_pop(&c)
 	}

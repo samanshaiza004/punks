@@ -5,7 +5,7 @@ import ui "alicorn:ui"
 
 // How often the figures of a playing sound change. The playheads follow the sound
 // by themselves.
-TIME_TICK_NS :: u64(50_000_000)
+TIME_TICK_NS :: u64(100_000_000)
 
 // The frequent timer waits for a pause in typing before it searches, for the
 // pointer to rest on a crowd of the map, and for the next figures of the time.

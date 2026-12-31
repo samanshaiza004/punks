@@ -108,7 +108,8 @@ and where the map has no room the matches stay a plain list. Checked at 360x720,
 
 ## Limits
 
-- The map is for the pointer. The list beside it has the same sounds for the
+- The map can be used by keyboard: Tab goes to it, and the arrows then go to the
+  sound that lies that way. The list beside it has the same sounds, by rank, for the
   keyboard and for assistive technology.
 - Sounds that measure alike lie on top of each other; those with no room for a
   small waveform are drawn as dots.

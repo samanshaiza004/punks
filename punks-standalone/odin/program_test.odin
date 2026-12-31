@@ -350,8 +350,18 @@ test_program_offers_to_update_a_stale_index :: proc(t: ^testing.T) {
 }
 
 select_row_by_name :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
-	expect_click(t, f, name)
-	wait_selected(t, f, name)
+	// The map has the same sounds as the list, so the name alone is not enough.
+	for entry in f.app.window.entries {
+		if entry.name != name { continue }
+		row := testui.find(&f.h, {key=alicorn.key_string(entry.id), match_key=true})
+		defer testui.destroy_find_result(&row)
+		if testing.expect_value(t, row.match, testui.Find_Match.Unique) {
+			testing.expect_value(t, testui.click(&f.h, &row.element), testui.Status.Ok)
+		}
+		wait_selected(t, f, name)
+		return
+	}
+	testing.expectf(t, false, "%q is not in the list", name)
 }
 
 wait_selected :: proc(t: ^testing.T, f: ^Library_Fixture, name: string) {
@@ -693,7 +703,7 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	range, _ := map_range(&f.app)
 	chosen := f.app.sound_map.points[1]
 	at := map_place(f.app.map_view, range, map_shape_of(chosen), size).at
-	expected, near := map_pick(&f.app, at, size)
+	expected, near := map_target_point(&f.app, alicorn.canvas_target_at(rt, map_node(rt), at))
 	testing.expect(t, near, "there is a sound there")
 	name := strings.clone(expected.name, context.temp_allocator)
 	testing.expect_value(t, pointer(&f, .Move, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
@@ -1053,7 +1063,8 @@ test_program_wheel_up_zooms_in :: proc(t: ^testing.T) {
 	// A corner with no sound near it: far enough in, all of them are elsewhere.
 	map_zoom_to(&f.app.map_view, 20, {0.02, 0.02})
 	corner := [2]f32{m.x+12, m.y+m.h/2}
-	if _, near := map_pick(&f.app, corner-{m.x, m.y}, {m.w, m.h}); testing.expect(t, !near, "an empty place") {
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	if testing.expect(t, alicorn.canvas_target_at(f.h.runtime, map_node(f.h.runtime), corner-{m.x, m.y}) == 0, "an empty place") {
 		for clicks in 1..=2 {
 			event := alicorn.Pointer_Event{kind=.Down, x=corner.x, y=corner.y, button=alicorn.POINTER_BUTTON_PRIMARY, click_count=u8(clicks)}
 			testing.expect_value(t, testui.step(&f.h, testui.Input{kind=.Pointer, pointer=event}), testui.Status.Ok)
@@ -1296,6 +1307,51 @@ test_program_spreads_a_crowd_and_puts_it_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, pointer(&f, .Move, info.bounds.x+4, info.bounds.y+4), testui.Status.Ok)
 	testing.expect(t, !app.map_spread.open)
 	testing.expect_value(t, place(app, "twin 3.wav", size), at)
+}
+
+// With the keyboard on the map, the arrows go to the sound that lies that way.
+@(test)
+test_program_map_is_used_by_keyboard_and_dragged :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	if !until(t, &f, "the map is measured", map_current) { return }
+	settle(t, &f)
+	app, rt := &f.app, f.h.runtime
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	size := [2]f32{info.bounds.w, info.bounds.h}
+	place :: proc(app: ^App, index: i64, size: [2]f32) -> [2]f32 {
+		range, _ := map_range(app)
+		for p in app.sound_map.points { if i64(p.index) == index { return map_place(app.map_view, range, map_shape_of(p), size).at } }
+		return {}
+	}
+	// Start from the one farthest to the left.
+	start := app.sound_map.points[0]
+	for p in app.sound_map.points { if place(app, i64(p.index), size).x < place(app, i64(start.index), size).x { start = p } }
+	select_row_by_name(t, &f, strings.clone(start.name, context.temp_allocator))
+	testing.expect(t, alicorn.focus(rt, map_node(rt)), "the map is a Tab stop")
+	before := app.state.selected_index
+	from := place(app, before, size)
+	testing.expect_value(t, testui.press_key(&f.h, .Right), testui.Status.Ok)
+	for _ in 0..<400 {
+		if app.state.selected_index != before { break }
+		if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(5*time.Millisecond) }
+	}
+	testing.expect(t, app.state.selected_index != before && place(app, app.state.selected_index, size).x > from.x, "to the right")
+	testing.expect_value(t, alicorn.focused_node(rt), map_node(rt))
+
+	// A drag moves it, and Escape puts it back.
+	corner := [2]f32{info.bounds.x+12, info.bounds.y+size.y/2}
+	center := app.map_view.center
+	testing.expect_value(t, pointer(&f, .Down, corner.x, corner.y), testui.Status.Ok)
+	testing.expect_value(t, pointer(&f, .Move, corner.x+60, corner.y), testui.Status.Ok)
+	testing.expect(t, app.map_view.panning && app.map_view.center.x < center.x, "it follows the hand")
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	testing.expect(t, app.map_view.center == center && !app.map_view.panning && app.state.similar.listed, "and is where it was")
+	testing.expect_value(t, pointer(&f, .Up, corner.x+60, corner.y), testui.Status.Ok)
+	testing.expect(t, app.map_view.center == center)
 }
 
 // A and B can always be found, and the map moves only when it is asked to.

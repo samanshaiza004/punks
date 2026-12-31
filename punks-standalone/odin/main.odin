@@ -45,7 +45,8 @@ App :: struct {
 	sound_map: Sound_Map,
 	map_memory: [2]arena.Arena,
 	map_slot: int,
-	map_hover: int, // the match under the pointer, or -1
+	map_hover: int, // the match to show as pointed at, or -1; see map_hover_follow
+	row_hover: int, // the match whose row is under the pointer, or -1
 	candidate: Candidate,
 	workspace: Workspace,
 	// The tab last described. Another one is a cut, not a change of this one.
@@ -730,6 +731,13 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 			return false
 		}
 	}
+	if focused := alicorn.focused_node(rt); focused != 0 && focused == map_node(rt) {
+		// On the map the arrows go to the sound that lies that way.
+		#partial switch key {
+		case .Up, .Down, .Return: return false
+		case .Escape: if app.map_view.pressed { return false }
+		}
+	}
 	#partial switch key {
 	case .Up, .Down:
 		if rt.focused == app.search_node {
@@ -801,6 +809,7 @@ describe :: proc(app: ^App, ctx: ^ui.UI) {
 	scope := alicorn.style_environment_push(ctx, alicorn.Style_Environment{theme=app.theme})
 	if app.tab_shown != app.state.active_tab { _ = ui.motion_cut(ctx) }
 	app.tab_shown = app.state.active_tab
+	map_hover_follow(app, rt)
 	render_workspace(app, rt, ctx)
 	render_settings(app, ctx)
 	bindings_update(app, rt)
@@ -873,7 +882,7 @@ capture_start :: proc(app: ^App, window: ui.Application_Context) {
 // releases it after the host has returned.
 app_init :: proc(app: ^App) {
 	app.requested_offset = -1
-	app.map_hover = -1
+	app.map_hover, app.row_hover = -1, -1
 	bindings_init(app)
 	app.search, _ = ui.text_buffer("", context.allocator)
 	for index in 0..<2 {
