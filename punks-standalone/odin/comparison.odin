@@ -79,7 +79,7 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 		badge(ctx, side.letter, "side-badge", side.color, scale)
 		name := side.name if len(side.name) > 0 else "Choose a match"
 		_ = say(ctx, .Strong, name, "side-name", grow=1, color=INK if len(side.name) > 0 else INK_2)
-		_ = alicorn.tooltip(ctx, side.path if len(side.path) > 0 else name)
+		_ = alicorn.tooltip(ctx, path_plain(side.path) if len(side.path) > 0 else name)
 		if usable && key_button(app, ctx, "Use B as reference", "side-use", 44*scale, 28, {label="Use", disabled=len(side.path) == 0, tip="Use B as the reference (R)"}) {
 			use_match(app)
 		}
@@ -166,7 +166,7 @@ render_match_actions :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32, rows: in
 			reveal(app, b.path)
 		}
 		if key_button(app, ctx, "Copy the path of B", "match-copy", half, height, {label="Copy path", disabled=none}, SOFT) {
-			_ = ui.clipboard_set(ctx, b.path)
+			_ = ui.clipboard_set(ctx, path_plain(b.path))
 		}
 	}
 }

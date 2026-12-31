@@ -86,10 +86,10 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		_ = ui.motion(ctx, indicator, ui.Motion_Target{opacity=lamp_opacity, has_opacity=true}, intent)
 		render_ab(app, ctx, layout)
 		_ = say(ctx, .Title, name, "audition-track-name", grow=1)
-		tip := source if len(source) > 0 else name
+		tip := path_plain(source) if len(source) > 0 else name
 		if len(source) > 0 && deck != .Load_Failed && ui.can_drag_files(ctx) {
 			range := app.waveform_view.range
-			tip = fmt.tprintf("%s\n%s", source, "Drag it into another application: the whole file, not the part" if range[1] > range[0] else "Drag it into another application")
+			tip = fmt.tprintf("%s\n%s", path_plain(source), "Drag it into another application: the whole file, not the part" if range[1] > range[0] else "Drag it into another application")
 		}
 		_ = alicorn.tooltip(ctx, tip)
 		metadata := ""

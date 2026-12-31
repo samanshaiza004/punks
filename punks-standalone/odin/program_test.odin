@@ -1604,3 +1604,11 @@ test_program_drags_a_sound_out_from_wherever_it_is_shown :: proc(t: ^testing.T) 
 	_ = drag_from(t, &f, at, 20)
 	expect_shown(t, &f, "That file could not be dragged out; it may have been moved or deleted")
 }
+
+@(test)
+test_paths_leave_the_application_as_people_write_them :: proc(t: ^testing.T) {
+	testing.expect_value(t, path_plain(`\\?\C:\a\kick.wav`), `C:\a\kick.wav`)
+	testing.expect_value(t, path_plain(`\\?\UNC\server\a.wav`), `\\server\a.wav`)
+	testing.expect_value(t, path_plain(`\\?\Volume{1}\a.wav`), `\\?\Volume{1}\a.wav`)
+	testing.expect_value(t, path_plain("/home/a.wav"), "/home/a.wav")
+}

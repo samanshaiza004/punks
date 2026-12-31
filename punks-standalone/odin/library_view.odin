@@ -1,8 +1,18 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
+
+// path_plain is a path as people write it. The backend's have the \\?\ form on
+// Windows, which other programs often refuse. That form stays for a long path.
+path_plain :: proc(path: string) -> string {
+	if !strings.has_prefix(path, `\\?\`) || len(path) >= 264 { return path }
+	rest := path[4:]
+	if strings.has_prefix(rest, `UNC\`) { return fmt.tprintf(`\\%s`, rest[4:]) }
+	return rest if len(rest) >= 3 && rest[1] == ':' && rest[2] == '\\' else path
+}
 
 path_basename :: proc(value: string) -> string {
 	start := 0

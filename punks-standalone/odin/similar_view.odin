@@ -230,7 +230,7 @@ render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 		case COMMAND_REVEAL:
 			reveal(app, app.menu_path)
 		case COMMAND_COPY_PATH:
-			_ = ui.clipboard_set(ctx, app.menu_path)
+			_ = ui.clipboard_set(ctx, path_plain(app.menu_path))
 		}
 	}
 }
