@@ -59,6 +59,8 @@ rejected.
 | `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
 | `pick` | `picks`, `listing_revision`, `path` | List only these of the similar sounds, by their `rank` on the map, or without any all of them again, and select the file `path` if given. They stay while the same reference is ranked another way. |
 | `choose` | `index`, `id`, `listing_revision`, `audition` | Select a similar sound by its `rank`. One that is not listed lists all of them again. |
+| `lens` | `lens` | Order the similar sounds by a lens: `brightness`, `attack`, `tail`, `length`, `noise` and `hits`, each from -1 (least first) to 1 (most first), and `longest_ms`, above which none is listed unless it is 0. All at 0 is closest first. What is selected stays so. It stays until the search is closed. |
+| `keep_lens` | `lens`, `after` | Keep a lens for later searches, in place of one that leans the same way, or keep it no longer. |
 | `favorite_picked` | `after` | Mark all of those picked as favorites, or remove the marks. |
 | `close_similar` | — | Return to the listing the search covered. |
 | `reveal` | `path` | Open the folder of a file with the file selected. |
@@ -127,17 +129,19 @@ goes on from there by itself until `play_end`, and if `repeats`, round again fro
 `similar` describes the active tab's search by sound: `status` (empty, `searching`,
 `ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,
 `library`, and a `waveform` resource of the reference. While `listed` is true, the
-entry window, `total` and `selected` are its results, closest first, and `select`,
+entry window, `total` and `selected` are its results, closest first unless `lens` orders them, and `select`,
 `step` and `window` act on them. It stays true on the previous results while another
 search runs. Similarity scores are not published, because they are not calibrated.
 `reference_shape` and the `map` resource say how sounds start and fade: `attack_ms`,
 `tail_ms`, `active_ms` (how long it sounds, without the silence around it),
 `brightness_hz` (the power-weighted mean frequency), `low` (the share of its power
-below 200 Hz) and a few `levels` for a small drawing. The map has one point for every
+below 200 Hz), `peak_db` and `level_db` (the largest sample, and the mean power of
+the sounding part, relative to full scale), `noise` (0 for a tone, 1 for noise),
+`hits` (how many times it starts) and a few `levels` for a small drawing. The map has one point for every
 sound found whose shape is known, with its `path`, closest first, under the `listing_revision` it
 belongs to: `rank` is its place among those found, and `index` its row, or -1 while it is not
 listed. `found` counts them, `picked` those the person picked, which are then the only ones
-listed (0 when nothing is), and `picked_favorites` the favorites of these. `can_go_back` and `can_go_forward` are about the sounds searched with;
+listed (0 when nothing is), and `picked_favorites` the favorites of these. `lens` is what orders them and `lenses` those kept, newest first. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
 last finished one in `report`, including what it left out. `report.unreadable` is
@@ -155,7 +159,9 @@ The immutable entry resource contains `v`, `listing_revision`, `offset`,
 `total`, and a bounded array of entries. Each entry includes its stable asset
 identity, index, display name, path, format, size, and directory flag. Similar
 sounds also carry their `folder` within the library and `active_ms`, the length of
-the sounding part.
+the sounding part, and `standing`, the share of the others found that have less of
+each quality of a lens, in the order of the command. It is absent until the sound is
+measured.
 
 Rows of the entry window that are files may carry `seconds`, the length of the
 whole file, and `thumbnail`, 960 hex digits: the peak amplitude of 480 equal

@@ -84,6 +84,8 @@ FIRST = press("b") + wait("Pause") + wait("Start")
 TWINS = (wait("Pluck take 01.wav") + press("Down") + wait("Pause") + wait("Start") + press("s") + wait("Index sounds")
          + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST)
 SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
+LENS = (SIMILAR + press("l") + click("Darker to brighter") + press("right") * 6 + click("Short tail to long tail") + press("left") * 3
+        + wait("Hat 05 - Pedal.wav") + click("Kept lenses") + click("Keep this lens") + ["--advance", "300"])
 
 # name, folder in the fixture (None: no folder), steps, and what differs.
 SCENES = {
@@ -105,7 +107,7 @@ SCENES = {
     # Part of the way through each change. Alicorn moves these, not Punks.
     "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "70"], {"varies": True, "running": True}),
     "similar-closing": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location") + ["--advance", "70"], {"varies": True, "running": True}),
-    "similar-reranking": ("Drum kits", SIMILAR + click("Attack") + wait("Tom 01 - Low.wav") + ["--advance", "60"], {"varies": True, "running": True}),
+    "similar-reranking": ("Drum kits", SIMILAR + press("l") + click("Darker to brighter") + press("right") * 6 + wait("Hat 05 - Pedal.wav") + ["--advance", "60"], {"varies": True, "running": True}),
     # From match to match: the second reference, with the first behind it.
     "similar-again": ("Drum kits", SIMILAR + press("r") + REPLAY + FIRST + AWAY, {}),
     "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
@@ -116,6 +118,9 @@ SCENES = {
     "map-away-both": ("Drum kits", SIMILAR + ["--scroll", "330,480,9"] * 4 + AWAY, {}),
     # What lies near B is all that is listed.
     "map-picked": ("Drum kits", SIMILAR + press("n") + wait("List all the matches again") + REPLAY + AWAY, {}),
+    # A lens over the list, with where B stands, and the lenses that were kept.
+    "lens": ("Drum kits", LENS + AWAY, {}),
+    "lens-menu": ("Drum kits", LENS + click("Kept lenses") + wait("Forget this lens"), {}),
     "map-pair": ("Drum kits", SIMILAR + click("Fit the comparison") + AWAY, {}),
     # The other measurements an axis can have.
     "map-axes": ("Drum kits", SIMILAR + click("Measure across: Attack") + click("Brightness") + click("Measure up: Tail") + click("Active duration") + AWAY, {}),
@@ -148,7 +153,7 @@ SCENES = {
                           + press("escape") + wait("90 BPM Break Loop.wav"), {"no_audio": True}),
     "keyboard": ("Session picks", heard(PICK) + press("shift+Tab") + press("Tab") + AWAY, {}),
     "context-menu": ("Session picks", heard(PICK) + press("Context_Menu"), {}),
-    "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav"), {}),
+    "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav") + wait("%7s" % "0.05 s"), {}),
 }
 
 # Changes, drawn as several moments of one run and checked. The last step begins the
@@ -164,7 +169,7 @@ MOTION = {
     "similar-opens": ("Drum kits", OPENED, {}),
     "similar-closes": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location"), {}),
     "similar-turned-back": ("Drum kits", OPENED + ["--advance", "70"] + press("escape") + wait("Folders in this location"), {}),
-    "ranked-anew": ("Drum kits", SIMILAR + click("Attack") + wait("Tom 01 - Low.wav"), {}),
+    "ranked-anew": ("Drum kits", SIMILAR + press("l") + click("Darker to brighter") + press("right") * 6 + wait("Hat 05 - Pedal.wav"), {}),
     "settings-open": ("Session picks", wait(PICK) + click("Settings"), {}),
     "settings-close": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "400"] + press("escape"), {}),
     "settings-turned-back": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "70"] + press("escape"), {}),

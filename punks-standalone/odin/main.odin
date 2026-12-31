@@ -25,7 +25,7 @@ App :: struct {
 	worker: ^thread.Thread,
 	waker: ui.Application_Waker,
 	search: ui.Text_Buffer,
-	theme, list_theme: alicorn.Style_Theme_ID,
+	theme, list_theme, lens_theme: alicorn.Style_Theme_ID,
 	glyphs: [Glyph][Glyph_Ink]alicorn.Image_Handle,
 	title_bar_lit: bool,
 	viewport_width: int,
@@ -63,8 +63,8 @@ App :: struct {
 	range_fields: [2]nf.State,
 	menu_path: string,
 	menu_favorite: bool,
-	menu_axis: int, // 1 or 2 while the menu is for an axis of the map
-	bindings: [19]alicorn.Command_Binding,
+	menu_axis: int, // 1 or 2 while the menu is for an axis of the map, or MENU_LENS
+	bindings: [20]alicorn.Command_Binding,
 	// Where the library was when similar sounds covered it: its tab, how far it
 	// was scrolled, and the row that had the keyboard.
 	browse_tab: u64,
@@ -80,6 +80,7 @@ App :: struct {
 	map_axes: Maybe([2]Map_Axis), // none until chosen
 	map_spread: Map_Spread,
 	picking: Picking,
+	lens: Lens_View,
 	// The place on a row's waveform under the pointer, or pressed.
 	shape_hover, shape_press: Shape_Spot,
 	settings_open, settings_focus, motion_reduced: bool,
@@ -655,6 +656,9 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 	if !listed {
 		if row, found := row_entry(app, rt, alicorn.focused_node(rt)); found { focused_row = strings.clone(row.id, context.temp_allocator) }
 	}
+	before := app.state.similar
+	before_part := strings.clone(before.part, context.temp_allocator)
+	was_ready := before.status == "ready"
 	if read_state(app) {
 		app.time_now_ns = alicorn.runtime_monotonic_now_ns(rt)
 		app.clock_ahead_ns = punks_clock_ns()-i64(app.time_now_ns)
@@ -676,7 +680,11 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 				deck_key, _ := alicorn.node_by_key(rt, alicorn.key_string("audition-find-similar"), .Button)
 				if alicorn.focused_node(rt) != deck_key || deck_key == 0 { _ = alicorn.focus(rt, app.list_node) }
 			}
-			list_scroll_to(app, max(0, f32(app.state.selected_index-4)*row_height(app)))
+			// A lens, or measurements that were missing, move the rows and not the view: who
+			// leans the matches looks at the best of them, not at the one chosen before.
+			now := app.state.similar
+			same := listed && same_tab && was_ready && now.reference == reference && now.part == before_part && now.picked == before.picked
+			if !same { list_scroll_to(app, max(0, f32(app.state.selected_index-4)*row_height(app))) }
 		} else if listed && !app.state.similar.listed && same_tab && app.browse_tab == tab {
 			// The list may be far longer than the matches were, so it is asked for
 			// this place when it is described, not now.

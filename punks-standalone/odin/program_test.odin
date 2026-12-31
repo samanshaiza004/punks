@@ -1812,3 +1812,61 @@ test_program_picks_a_neighbourhood_of_the_map :: proc(t: ^testing.T) {
 	testing.expectf(t, app.state.similar.picked > near, "%d, then %d", near, app.state.similar.picked)
 	testing.expect_value(t, app.state.selected.path, chosen)
 }
+
+@(test)
+test_program_leans_the_matches_by_a_lens :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	for i in 0..<8 {
+		path, _ := filepath.join({f.root, "Kicks", fmt.tprintf("zz %d.wav", i)}, context.temp_allocator)
+		write_tone(t, path, 90*f64(1+i), 0.05+0.04*f64(i))
+	}
+	if !explore(t, &f, "bright.wav") { return }
+	if !until(t, &f, "the map is measured", map_current) { return }
+	settle(t, &f)
+	app := &f.app
+	found := app.state.total
+	chosen := strings.clone(app.state.selected.path)
+	defer delete(chosen)
+	first := strings.clone(app.window.entries[0].path)
+	defer delete(first)
+
+	// The list goes by it as the slider moves, and what was chosen stays chosen.
+	testing.expect_value(t, testui.press_key(&f.h, .L), testui.Status.Ok)
+	settle(t, &f)
+	expect_click(t, &f, "Shorter to longer")
+	for _ in 0..<12 { testing.expect_value(t, testui.press_key(&f.h, .Left), testui.Status.Ok) }
+	if !until(t, &f, "the shortest come first", proc(app: ^App) -> bool { return app.state.similar.lens.length == -1 && map_current(app) && !app.lens.waiting }) { return }
+	settle(t, &f)
+	testing.expect_value(t, app.state.total, found)
+	testing.expect_value(t, app.state.selected.path, chosen)
+	entries := app.window.entries
+	for i in 1..<len(entries) { testing.expect(t, entries[i-1].active_ms <= entries[i].active_ms) }
+	testing.expect_value(t, lens_name(app.state.similar.lens), "Shorter")
+	testing.expect_value(t, alicorn.scroll_region_offset(f.h.runtime, app.list_node), 0)
+	testing.expect_value(t, lens_reason(app, entries[0]), "Shorter than 100% of the matches")
+	unknown := entries[0]
+	unknown.standing = nil
+	testing.expect_value(t, lens_reason(app, unknown), "Not measured, so last")
+
+	// Kept, put away, and used again.
+	expect_click(t, &f, "Kept lenses")
+	expect_click(t, &f, "Keep this lens")
+	if !until(t, &f, "it is kept", proc(app: ^App) -> bool { return len(app.state.similar.lenses) == 1 }) { return }
+	settle(t, &f)
+	expect_click(t, &f, "No lens")
+	if !until(t, &f, "nothing leans", proc(app: ^App) -> bool { return app.state.similar.lens == {} && !lens_busy(app) }) { return }
+	settle(t, &f)
+	testing.expect_value(t, app.window.entries[0].path, first)
+	expect_click(t, &f, "Kept lenses")
+	expect_click(t, &f, "Shorter")
+	if !until(t, &f, "it is used again", proc(app: ^App) -> bool { return app.state.similar.lens.length == -1 }) { return }
+
+	// Names and folders are listed as ever.
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	if !until(t, &f, "the library is back", browsing) { return }
+	testing.expect(t, len(app.window.entries[0].standing) == 0)
+	testing.expect_value(t, lens_reason(app, app.window.entries[0]), "")
+}

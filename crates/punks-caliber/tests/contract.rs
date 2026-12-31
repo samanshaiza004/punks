@@ -867,3 +867,82 @@ fn an_earlier_index_still_says_what_it_left_out() {
     c.send(json!({"v":1,"op":"index_report"}));
     c.wait(|s| !listed(s));
 }
+
+#[test]
+fn a_lens_orders_the_matches_and_is_kept_for_later() {
+    let f = Fixture::new(0);
+    for i in 0..8 {
+        std::fs::write(f.0.join(format!("{i}.wav")), tone(60.0 + 40.0 * i as f32)).unwrap();
+    }
+    let c = Client::new();
+    c.open(&f);
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    c.wait(|s| s.indexing.indexed && !s.indexing.active);
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("0.wav")}));
+    let s = c.wait(|s| s.similar.listed && s.total == 7).1;
+    let closest = c.window(s.entries);
+    let names = |w: &punks_caliber::EntryWindow| -> Vec<String> {
+        w.entries.iter().map(|e| e.name.clone()).collect()
+    };
+    assert!(closest.entries.iter().all(|e| e.standing.len() == 6));
+
+    // The brightest first. What was selected stays so, wherever it goes.
+    let selected = s.selected.name.clone();
+    c.send(json!({"v":1,"op":"lens","lens":{"brightness":1.0}}));
+    let s = c.wait(|s| s.similar.lens.brightness == 1.0).1;
+    let bright = c.window(s.entries);
+    assert_eq!(
+        names(&bright),
+        (1..8).rev().map(|i| format!("{i}.wav")).collect::<Vec<_>>()
+    );
+    assert_eq!(bright.entries[0].standing[0], 1.0);
+    assert_eq!(s.selected.name, selected);
+    assert_eq!(names(&bright)[s.selected_index as usize], selected);
+    let map = c.map(s.similar.map);
+    for p in &map.points {
+        assert_eq!(
+            names(&bright)[p.index as usize],
+            p.name,
+            "the map knows the rows"
+        );
+    }
+
+    // It stays for the next reference, and picks are in its order.
+    c.send(json!({"v":1,"op":"pick","picks":[0, 3, 6],"listing_revision":s.listing_revision}));
+    let s = c.wait(|s| s.similar.picked == 3).1;
+    let picked = c.window(s.entries);
+    let order: Vec<f32> = picked.entries.iter().map(|e| e.standing[0]).collect();
+    assert!(order.windows(2).all(|w| w[0] > w[1]), "{order:?}");
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("7.wav")}));
+    let s = c
+        .wait(|s| s.similar.status == "ready" && s.similar.reference.ends_with("7.wav"))
+        .1;
+    assert_eq!((s.similar.lens.brightness, s.total), (1.0, 7));
+    assert_eq!(c.window(s.entries).entries[0].name, "6.wav");
+
+    // Too short a limit lists nothing, and going to one of them lifts it.
+    c.send(json!({"v":1,"op":"lens","lens":{"longest_ms":1.0}}));
+    let s = c.wait(|s| s.similar.lens.longest_ms == 1.0).1;
+    assert_eq!((s.total, s.similar.found), (0, 7));
+    let point = &c.map(s.similar.map).points[2];
+    c.send(
+        json!({"v":1,"op":"choose","index":2,"id":point.id,"listing_revision":s.listing_revision}),
+    );
+    let s = c.wait(|s| s.total == 7).1;
+    assert_eq!(
+        (s.similar.lens, s.selected_index),
+        (punks_core::Lens::default(), 2)
+    );
+
+    // One that leans the same way takes the place of the one kept.
+    c.send(json!({"v":1,"op":"keep_lens","after":true,"lens":{"brightness":1.0,"tail":-0.5}}));
+    c.send(json!({"v":1,"op":"keep_lens","after":true,"lens":{"noise":1.0}}));
+    c.send(json!({"v":1,"op":"keep_lens","after":true,"lens":{"brightness":0.4,"tail":-1.0}}));
+    let s = c
+        .wait(|s| s.similar.lenses.first().is_some_and(|l| l.tail == -1.0))
+        .1;
+    assert_eq!(s.similar.lenses.len(), 2);
+    c.send(json!({"v":1,"op":"keep_lens","after":false,"lens":{"noise":0.2}}));
+    let s = c.wait(|s| s.similar.lenses.len() == 1).1;
+    assert_eq!(s.similar.lenses[0].brightness, 0.4);
+}

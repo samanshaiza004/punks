@@ -119,6 +119,17 @@ them. Use B as reference (R) searches again from there, and Back returns. Overal
 Attack and Tail choose what has to match. S again, or Escape, returns to the previous
 list as you left it.
 
+A lens puts the matches in the order you prefer: press Lens over the list, or L, and
+lean them to darker or brighter, sharper or softer, a short or long tail, shorter or
+longer, tonal or noisy, one hit or many. A little lean moves the closest matches a
+little; a full one goes by that quality alone. The marks show where B stands among the
+matches, and each row says why it is where it is. A sound not measured yet has no number
+and comes last. At most leaves out longer ones. Kept keeps a lens for later searches,
+and None lists the closest first again.
+
+Beside the waveforms of A and B are their mean level and their peak in dB, before the
+volume. A peak over 0 dB is marked, as it distorts at full volume.
+
 A folder has to be indexed once before it can be searched, which the application
 offers when it is needed. This creates a `.punks` folder there and does not change
 your files. Sounds longer than 4 seconds can be played but not searched for or

@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 mod worker;
 use audition::Audition;
+
+/// As many as a menu can list.
+const LENSES_KEPT: usize = 12;
 use filter::{Base, Filtered, Lengths};
 use sounds::{Freshness, Indexing, SoundWorker};
 use std::sync::Arc;
@@ -18,6 +21,7 @@ pub mod config;
 pub mod filesystem;
 mod filter;
 mod health;
+mod lens;
 pub mod shape;
 pub mod similarity;
 mod sounds;
@@ -31,6 +35,7 @@ pub use config::{Density, PunksConfig, Settings};
 pub use filesystem::{DirListing, FileEntry, ScanError, SUPPORTED_EXTENSIONS};
 pub use filter::ListFilter;
 pub use health::{HealthIssue, HealthIssueKind};
+pub use lens::{Lens, QUALITIES};
 pub use punks_audio::{
     amp_to_dbfs, clock_ns, AnalysisReport, AudioMetadata, Backend, Capability, Field, Metadata,
     MetadataSource, PlayClock, PlaybackError, PlaybackStatus, ResolvedMetadata, Sourced, TrackInfo,
@@ -827,6 +832,8 @@ pub struct SampleBrowser {
     /// marking a sound never creates files among the samples.
     favorites: Vec<PathBuf>,
     favorites_revision: u64,
+    /// Lenses kept for later, newest first.
+    lenses: Vec<Lens>,
 }
 
 /// Max analysis completions folded into caches per frame, so a fast worker
@@ -930,6 +937,7 @@ impl SampleBrowser {
             freshness: Freshness::default(),
             favorites: cfg.favorites.clone(),
             favorites_revision: 0,
+            lenses: cfg.lenses.clone(),
         };
 
         browser.set_volume(cfg.volume);
@@ -1469,6 +1477,7 @@ impl SampleBrowser {
     /// GUI hosts may retain other settings from the loaded configuration.
     pub fn update_config(&self, config: &mut PunksConfig) {
         config.favorites.clone_from(&self.favorites);
+        config.lenses.clone_from(&self.lenses);
         config.tabs.clear();
         config.active_tab = 0;
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -1826,6 +1835,29 @@ impl SampleBrowser {
         }
     }
 
+    /// Put the sounds found in the order of a lens, or closest first again.
+    pub fn set_lens(&mut self, lens: Lens) {
+        if self.similar_covering().is_some() {
+            let similar = self.active_mut().similar.as_mut().expect("checked above");
+            similar.set_lens(lens);
+        }
+    }
+
+    pub fn lenses(&self) -> &[Lens] {
+        &self.lenses
+    }
+
+    /// Keep a lens for later searches, or keep it no longer. One that leans the same
+    /// way takes the place of the old one.
+    pub fn keep_lens(&mut self, lens: Lens, keep: bool) {
+        let lens = lens.sane();
+        self.lenses.retain(|kept| !kept.same_direction(&lens));
+        if keep && lens != Lens::default() {
+            self.lenses.insert(0, lens);
+            self.lenses.truncate(LENSES_KEPT);
+        }
+    }
+
     /// Similar sounds behind [`rows`](Self::rows), when that is what it lists.
     pub fn similar_rows(&self) -> Option<&[SimilarSound]> {
         self.similar_covering().map(SimilarSearch::sounds)
@@ -1942,10 +1974,7 @@ impl SampleBrowser {
                 match answer {
                     sounds::Answer::Found(found) => similar.apply(found),
                     sounds::Answer::Shapes { shapes, .. } => {
-                        for (sound, shape) in similar.found.iter_mut().zip(shapes) {
-                            sound.shape = shape;
-                        }
-                        similar.shapes_revision += 1;
+                        similar.set_shapes(shapes);
                     }
                 }
                 changed = true;

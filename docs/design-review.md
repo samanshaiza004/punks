@@ -68,6 +68,8 @@ and a few stable keys; update the table when a redesign renames one.
 | `map-zoomed` | The map zoomed in |
 | `map-away-one`, `map-away-both`, `map-pair` | A or B marked at the edge of the map, both, and the two of them fitted |
 | `map-picked` | Only what lies near B is listed |
+| `lens` | The matches leaning to bright and short, with where B stands |
+| `lens-menu` | The lenses that were kept |
 | `map-axes`, `map-axis-menu` | The map by brightness and active duration, and the choice of measurements |
 | `map-together`, `map-spread` | A and B in one place, and that crowd spread out |
 | `sound-view`, `silent-tail`, `silence-skipped` | The sound without its silence, the mark at its end, and the silence skipped |

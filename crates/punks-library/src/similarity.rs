@@ -30,6 +30,13 @@ pub struct SimilarityStore {
     conn: Connection,
 }
 
+const LATER_COLUMNS: [(&str, &str); 4] = [
+    ("peak_db", "REAL"),
+    ("level_db", "REAL"),
+    ("noise", "REAL"),
+    ("hits", "INTEGER"),
+];
+
 /// How a sound starts and fades. Whoever measures it says how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
@@ -39,6 +46,14 @@ pub struct Shape {
     pub brightness_hz: f64,
     /// The share of its power that is low, 0 to 1.
     pub low: f64,
+    /// Its largest sample and the mean power of its sounding part, in dB relative to
+    /// full scale. The first can be over 0 in a file with room for that.
+    pub peak_db: f64,
+    pub level_db: f64,
+    /// From a tone, 0, to noise, 1.
+    pub noise: f64,
+    /// How many times it starts: 1 for a drum, more for a loop.
+    pub hits: u32,
     /// Its outline, loudest part 255.
     pub levels: Vec<u8>,
 }
@@ -131,6 +146,15 @@ impl SimilarityStore {
                levels        BLOB NOT NULL
              ) WITHOUT ROWID;",
         )?;
+        // Later still. A sound without them is measured again when it is found.
+        for (name, kind) in LATER_COLUMNS {
+            let there = tx
+                .prepare(&format!("SELECT {name} FROM sound_shape"))
+                .is_ok();
+            if !there {
+                tx.execute_batch(&format!("ALTER TABLE sound_shape ADD COLUMN {name} {kind}"))?;
+            }
+        }
         tx.commit()?;
         Ok(SimilarityStore { conn })
     }
@@ -171,8 +195,9 @@ impl SimilarityStore {
 
     pub fn shape(&self, content_hash: &str) -> Result<Option<Shape>, LibraryError> {
         let mut rows = self.conn.prepare_cached(
-            "SELECT attack_ms, tail_ms, brightness_hz, low, levels
-               FROM sound_shape WHERE content_hash = ?1",
+            "SELECT attack_ms, tail_ms, brightness_hz, low, levels,
+                    peak_db, level_db, noise, hits
+               FROM sound_shape WHERE content_hash = ?1 AND hits IS NOT NULL",
         )?;
         let found = rows.query_row([content_hash], |r| {
             Ok(Shape {
@@ -181,6 +206,10 @@ impl SimilarityStore {
                 brightness_hz: r.get(2)?,
                 low: r.get(3)?,
                 levels: r.get(4)?,
+                peak_db: r.get(5)?,
+                level_db: r.get(6)?,
+                noise: r.get(7)?,
+                hits: r.get(8)?,
             })
         });
         match found {
@@ -275,15 +304,20 @@ impl SimilarityStore {
 fn store_shape(conn: &Connection, content_hash: &str, s: &Shape) -> Result<(), LibraryError> {
     conn.execute(
         "INSERT OR REPLACE INTO sound_shape
-           (content_hash, attack_ms, tail_ms, brightness_hz, low, levels)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+           (content_hash, attack_ms, tail_ms, brightness_hz, low, levels,
+            peak_db, level_db, noise, hits)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             content_hash,
             s.attack_ms,
             s.tail_ms,
             s.brightness_hz,
             s.low,
-            s.levels
+            s.levels,
+            s.peak_db,
+            s.level_db,
+            s.noise,
+            s.hits
         ],
     )?;
     Ok(())
@@ -315,6 +349,10 @@ mod tests {
                 tail_ms: 80.0,
                 brightness_hz: 900.0,
                 low: 0.1,
+                peak_db: -0.5,
+                level_db: -14.0,
+                noise: 0.3,
+                hits: 1,
                 levels: vec![255, 9],
             }),
         }
@@ -335,8 +373,22 @@ mod tests {
             tail_ms: 300.0,
             brightness_hz: 2_000.0,
             low: 0.02,
+            peak_db: 1.5,
+            level_db: -9.0,
+            noise: 0.8,
+            hits: 4,
             levels: vec![1, 2],
         };
+        store.store_shapes(&[("a", &shape)]).unwrap();
+        assert_eq!(store.shape("a").unwrap(), Some(shape.clone()));
+        // One from before levels and noise were measured counts as not measured.
+        for (name, _) in LATER_COLUMNS {
+            let drop = format!("ALTER TABLE sound_shape DROP COLUMN {name}");
+            store.conn.execute_batch(&drop).unwrap();
+        }
+        drop(store);
+        let mut store = SimilarityStore::open(&root).unwrap();
+        assert_eq!(store.shape("a").unwrap(), None);
         store.store_shapes(&[("a", &shape)]).unwrap();
         assert_eq!(store.shape("a").unwrap(), Some(shape));
         drop(store);

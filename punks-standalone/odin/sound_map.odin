@@ -33,6 +33,7 @@ MAP_RING :: 18
 // they hold for, are in punks-core/src/shape.rs.
 Map_Shape :: struct {
 	attack_ms, tail_ms, active_ms, brightness_hz, low: f64,
+	peak_db, level_db: f64,
 	levels: []u8,
 }
 
@@ -41,11 +42,12 @@ Map_Point :: struct {
 	rank: int,  // among those found, closest first
 	id, name, path: string,
 	attack_ms, tail_ms, active_ms, brightness_hz, low: f64,
+	peak_db, level_db: f64,
 	levels: []u8,
 }
 
 map_shape_of :: proc(p: Map_Point) -> Map_Shape {
-	return {p.attack_ms, p.tail_ms, p.active_ms, p.brightness_hz, p.low, p.levels}
+	return {p.attack_ms, p.tail_ms, p.active_ms, p.brightness_hz, p.low, p.peak_db, p.level_db, p.levels}
 }
 
 // Map_Axis is a measurement that an axis can stand for.

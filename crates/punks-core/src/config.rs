@@ -168,6 +168,9 @@ pub struct PunksConfig {
     /// Marked sounds, newest first.
     #[serde(default)]
     pub favorites: Vec<PathBuf>,
+    /// Lenses kept for searches by sound, newest first.
+    #[serde(default)]
+    pub lenses: Vec<crate::Lens>,
     #[serde(default)]
     pub settings: Settings,
 }
@@ -182,6 +185,7 @@ impl Default for PunksConfig {
             active_tab: 0,
             inspector_visible: default_true(),
             favorites: Vec::new(),
+            lenses: Vec::new(),
             settings: Settings::default(),
         }
     }

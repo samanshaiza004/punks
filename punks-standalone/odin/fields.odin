@@ -82,5 +82,6 @@ render_range_fields :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 fields_destroy :: proc(app: ^App) {
 	nf.destroy(&app.volume_field)
 	picking_destroy(&app.picking)
+	nf.destroy(&app.lens.longest)
 	for &field in app.range_fields { nf.destroy(&field) }
 }

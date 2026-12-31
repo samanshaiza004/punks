@@ -92,6 +92,9 @@ Entry :: struct {
 	thumbnail: string,
 	seconds: f64,
 	favorite: bool,
+	// Matches only: the share of the others that have less of each Quality. Empty
+	// where it is not measured.
+	standing: []f32,
 }
 
 Entry_Window :: struct {
@@ -194,6 +197,8 @@ Similar :: struct {
 	// How many were found, how many of those the person picked, which are then the
 	// only ones listed, and how many of these are favorites.
 	found, picked, picked_favorites: int,
+	lens: Lens,
+	lenses: []Lens, // kept for later
 }
 
 Indexing :: struct {
@@ -247,6 +252,7 @@ Command :: struct {
 	tab_target_id: u64,
 	after: bool,
 	picks: []int `json:"picks,omitempty"`, // of the sounds found, by rank
+	lens: Lens,
 	part: string `json:"part,omitempty"`,
 	kinds: []string `json:"kinds,omitempty"`,
 	min_seconds: f64 `json:"min_seconds,omitempty"`,

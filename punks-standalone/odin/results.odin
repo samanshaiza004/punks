@@ -152,14 +152,17 @@ punks_entry_button :: proc(
 	}
 	// The rows that stay move first, so that none passes over a name coming in.
 	_ = ui.motion_presence(ctx, id, delay=ROW_CLEARS)
+	reason := lens_reason(app, item)
+	described := "Favorite" if item.favorite else ""
+	if len(reason) > 0 { described = fmt.tprintf("Favorite. %s", reason) if item.favorite else reason }
 	states: alicorn.Semantic_States
 	if selected { states = alicorn.semantic_states_add(states, .Selected) }
 	_ = alicorn.semantic_collection_item(ctx, list, u64(position), alicorn.Semantic_Node_Description{
 		id=punks_row_semantic_id(item.id), role=.List_Box_Option, label=item.name,
-		description="Favorite" if item.favorite else "",
+		description=described,
 		states=states, actions=alicorn.semantic_actions_add({}, .Press),
 	})
-	_ = alicorn.tooltip(ctx, item.name)
+	_ = alicorn.tooltip(ctx, reason if len(reason) > 0 else item.name)
 	if !item.directory { drag_out(app, ctx, item.path) }
 
 	if selected || app.map_hover_row == position && app.state.similar.listed {
@@ -175,7 +178,9 @@ punks_entry_button :: proc(
 			lamp := ui.rgb(PLAY)
 			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else CLEAR, stroke=ui.border(2, lamp))
 		} else if columns.ranked {
-			_ = say(ctx, .Tick, fmt.tprintf("%d", position+1), "entry-index")
+			// A lens cannot place what is not measured.
+			placed := len(reason) == 0 || len(item.standing) > 0
+			_ = say(ctx, .Tick, fmt.tprintf("%d", position+1) if placed else "–", "entry-index")
 		}
 	}
 	if item.directory {
@@ -246,6 +251,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 	if ui.panel(ctx, key=alicorn.key_string("results-surface"), height=-1, grow=1, clip=true,
 		fill=ui.rgb(PAPER), label="Audio files") {
 		empty := app.state.total == 0 && !app.state.searching
+		render_lens(app, ctx)
 		render_picked(app, ctx)
 		if !empty {
 			render_result_headings(app, ctx, columns)
@@ -330,7 +336,7 @@ render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
 		if searched { message = fmt.tprintf("No names match \"%s\" with these filters", app.state.query) }
 		if app.state.filter.total > 0 { message = "Reading lengths…" }
 	}
-	if app.state.similar.listed { message = "No similar sounds here" }
+	if app.state.similar.listed { message = "No match is that short" if app.state.similar.found > 0 else "No similar sounds here" }
 	scale := text_scale(ctx.runtime)
 	if ui.column(ctx, key="results-empty", height=-1, grow=1, padding=16, gap=12, align=.Center, justify=.Center, clip=true) {
 		_ = say(ctx, .Row, message, "results-empty-message", color=INK_2)

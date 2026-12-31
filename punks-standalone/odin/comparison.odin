@@ -113,13 +113,13 @@ render_side_axis :: proc(ctx: ^ui.UI, longest: f64) {
 
 ACTIVE_TIP :: "How long it sounds, without the silence before and after it"
 
-render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string, tip := "") {
+render_measure :: proc(ctx: ^ui.UI, name, key, a, b, difference: string, tip := "", over := [2]bool{}) {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key=key, height=22*scale, gap=6, align=.Center, clip=true) {
 		_ = say(ctx, .Note, name, "measure-name", grow=1)
 		if len(tip) > 0 { _ = alicorn.tooltip(ctx, tip) }
-		_ = say(ctx, .Figure, a, "measure-a", width=54*scale, color=INK)
-		_ = say(ctx, .Figure, b, "measure-b", width=54*scale, color=INK)
+		_ = say(ctx, .Figure, a, "measure-a", width=54*scale, color=DANGER if over[0] else INK)
+		_ = say(ctx, .Figure, b, "measure-b", width=54*scale, color=DANGER if over[1] else INK)
 		_ = say(ctx, .Note, difference, "measure-difference", width=54*scale, color=INK)
 	}
 }
@@ -143,6 +143,21 @@ format_difference :: proc(a, b: f64) -> string {
 	return fmt.tprintf("%s%.0f ms", sign, abs(ms))
 }
 
+// format_db writes a level; one over full scale has its sign.
+format_db :: proc(db: f64) -> string {
+	tenths := math.round(db*10)/10
+	if tenths > 0 { return fmt.tprintf("+%.1f", tenths) }
+	return fmt.tprintf("−%.1f", -tenths) if tenths < 0 else "0.0"
+}
+
+// level_word says which of the two is louder. Half a decibel is not heard.
+level_word :: proc(a, b: Map_Shape) -> string {
+	if len(a.levels) == 0 || len(b.levels) == 0 { return "" }
+	if abs(b.level_db-a.level_db) < 0.5 { return "Similar" }
+	return "Louder" if b.level_db > a.level_db else "Quieter"
+}
+
+COMPARE_MEASURES :: 7 // with the heading
 COMPARE_KEY_HEIGHT :: 30
 
 // What can be done with the chosen match.
@@ -177,7 +192,7 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	scale := text_scale(ctx.runtime)
 	heading := max(28, 24*scale)
 	// The keys give way first in a low window: R and the row menu do the same.
-	fixed := 24+2*(heading+4)+16*scale+5*22*scale+3*8
+	fixed := 24+2*(heading+4)+16*scale+COMPARE_MEASURES*22*scale+3*8
 	key_line := COMPARE_KEY_HEIGHT*scale+8
 	rows := 2
 	for rows > 0 && fixed+f32(rows)*key_line+2*44 > height { rows -= 1 }
@@ -188,7 +203,7 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		render_side_axis(ctx, longest)
 		ms :: proc(shape: Map_Shape, value: f64) -> string { return format_ms(value) if len(shape.levels) > 0 else "–" }
 		length :: proc(seconds: f64) -> string { return format_ms(seconds*1000) if seconds > 0 else "" }
-		if ui.column(ctx, key="measures", height=5*22*scale) {
+		if ui.column(ctx, key="measures", height=COMPARE_MEASURES*22*scale) {
 			render_measure(ctx, "", "measure-heading", "A", "B", "B is")
 			render_measure(ctx, "Attack", "measure-attack", ms(a.shape, a.shape.attack_ms), ms(b.shape, b.shape.attack_ms),
 				difference_word(a.shape.attack_ms, b.shape.attack_ms, "Softer", "Sharper"))
@@ -198,6 +213,14 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				format_difference(a.shape.active_ms/1000, b.shape.active_ms/1000), ACTIVE_TIP)
 			render_measure(ctx, "File duration", "measure-length", length(a.duration), length(b.duration),
 				format_difference(a.duration, b.duration), "How long the file is, silence included")
+			// Still figures and no moving meter: they compare two sounds before either
+			// is played, whatever the volume is set to.
+			db :: proc(shape: Map_Shape, value: f64) -> string { return format_db(value) if len(shape.levels) > 0 else "–" }
+			render_measure(ctx, "Level, dB", "measure-level", db(a.shape, a.shape.level_db), db(b.shape, b.shape.level_db),
+				level_word(a.shape, b.shape), "The mean power of the sounding part, in dB below full scale and before the volume. Short sounds seem quieter than long ones of the same level.")
+			over :: proc(shape: Map_Shape) -> bool { return math.round(shape.peak_db*10) > 0 }
+			render_measure(ctx, "Peak, dB", "measure-peak", db(a.shape, a.shape.peak_db), db(b.shape, b.shape.peak_db),
+				"Over" if over(b.shape) else "", "The largest sample in the file. Over 0 dB it distorts at full volume.", {over(a.shape), over(b.shape)})
 		}
 		render_match_actions(app, ctx, width-24, scale, rows)
 	}

@@ -12,6 +12,7 @@ use linda::Analyzer;
 use punks_audio::{compute_peaks, decode_file, WaveformPeaks};
 use punks_library::{Shape, SimilarityStore};
 
+use crate::lens::{self, Lens, QUALITIES};
 use crate::similarity::{
     self, IndexReport, Match, MatchPart, PreparedQuery, Progress, Query, SearchMethod,
     SimilarityError, SoundIndex,
@@ -43,6 +44,9 @@ pub struct SimilarSound {
     pub active_ms: f64,
     /// How it starts and fades. An older index may need a moment to add it.
     pub shape: Option<Shape>,
+    /// The share of the others found that have less of each quality of a [`Lens`],
+    /// from 0 to 1. None until it is measured.
+    pub standing: Option<[f32; QUALITIES]>,
 }
 
 /// One stop of an exploration: the sound searched with, and what was chosen
@@ -71,6 +75,9 @@ pub struct SimilarSearch {
     pub(crate) found: Vec<SimilarSound>,
     /// The only ones listed, if the person picked some. See [`pick`](Self::pick).
     picked: Option<HashSet<PathBuf>>,
+    /// What puts them in another order than closest first. It stays from reference
+    /// to reference, until the search is closed.
+    lens: Lens,
     /// What is listed, and where each is in `found`.
     pub(crate) sounds: Vec<SimilarSound>,
     ranks: Vec<usize>,
@@ -114,6 +121,30 @@ impl SimilarSearch {
         rows
     }
 
+    pub fn lens(&self) -> Lens {
+        self.lens
+    }
+
+    /// What is selected stays selected, wherever it goes. Those picked are listed
+    /// whatever their length.
+    pub(crate) fn set_lens(&mut self, lens: Lens) {
+        let lens = lens.sane();
+        if self.lens != lens {
+            self.lens = lens;
+            self.arrange(None);
+        }
+    }
+
+    /// The shapes that an older index lacked, in the order of [`found`](Self::found).
+    pub(crate) fn set_shapes(&mut self, shapes: Vec<Option<Shape>>) {
+        for (sound, shape) in self.found.iter_mut().zip(shapes) {
+            sound.shape = shape;
+        }
+        lens::stand(&mut self.found);
+        self.shapes_revision += 1;
+        self.arrange(None);
+    }
+
     /// How many the person picked. `None` lists everything.
     pub fn picked(&self) -> Option<usize> {
         self.picked.as_ref().map(|_| self.sounds.len())
@@ -137,6 +168,11 @@ impl SimilarSearch {
         let path = sound.entry.path.clone();
         if self.picked.as_ref().is_some_and(|p| !p.contains(&path)) {
             self.picked = None;
+        }
+        if self.picked.is_none() && !self.lens.admits(sound) {
+            self.lens.longest_ms = 0.0;
+        }
+        if self.picked.is_none() && !self.ranks.contains(&rank) {
             self.arrange(Some(path));
         } else {
             self.selected = self.ranks.iter().position(|&r| r == rank);
@@ -148,14 +184,14 @@ impl SimilarSearch {
     fn arrange(&mut self, select: Option<PathBuf>) {
         let selected = self.selected.and_then(|i| self.entries.get(i));
         let selected = select.or(selected.map(|e| e.path.clone()));
-        let found = self.found.iter().enumerate();
-        self.ranks = found
-            .filter(|(_, s)| {
-                let picked = self.picked.as_ref();
-                picked.is_none_or(|p| p.contains(&s.entry.path))
-            })
-            .map(|(rank, _)| rank)
-            .collect();
+        self.ranks = self.lens.order(&self.found);
+        self.ranks.retain(|&rank| {
+            let sound = &self.found[rank];
+            match &self.picked {
+                Some(picked) => picked.contains(&sound.entry.path),
+                None => self.lens.admits(sound),
+            }
+        });
         let listed = self.ranks.iter().map(|&rank| self.found[rank].clone());
         self.sounds = listed.collect();
         self.entries = self.sounds.iter().map(|s| s.entry.clone()).collect();
@@ -204,6 +240,7 @@ impl SimilarSearch {
     pub(crate) fn keep_showing(&mut self, mut old: SimilarSearch) {
         self.found = std::mem::take(&mut old.found);
         self.picked = old.picked.take();
+        self.lens = old.lens;
         self.sounds = std::mem::take(&mut old.sounds);
         self.ranks = std::mem::take(&mut old.ranks);
         self.entries = std::mem::take(&mut old.entries);
@@ -237,6 +274,7 @@ impl SimilarSearch {
                     self.keep_selected && sounds.iter().any(|s| p.contains(&s.entry.path))
                 });
                 self.found = sounds;
+                lens::stand(&mut self.found);
                 // With nothing chosen before, the closest match is, unheard.
                 self.arrange(selected);
                 self.status = SimilarStatus::Ready;
@@ -482,6 +520,7 @@ impl SoundWorker {
             reference_active_ms: 0.0,
             found: Vec::new(),
             picked: None,
+            lens: Lens::default(),
             ranks: Vec::new(),
             arranged: 0,
             sounds: Vec::new(),
@@ -607,6 +646,7 @@ impl Searcher {
                         .into_owned(),
                     active_ms: m.active_ms,
                     shape,
+                    standing: None,
                     entry: FileEntry {
                         name: text(m.path.file_name()),
                         extension: text(m.path.extension()).to_ascii_lowercase(),

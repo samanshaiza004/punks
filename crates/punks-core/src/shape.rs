@@ -37,12 +37,22 @@ pub fn measure(audio: &DecodedAudio) -> Option<Shape> {
         (part.iter().copied().fold(0.0, f32::max) / top * 255.0) as u8
     });
     let frames = start * block..((end + 1) * block).min(audio.interleaved.len() / channels);
-    let (brightness_hz, low) = spectrum(audio, channels, frames);
+    let part = &audio.interleaved[frames.start * channels..frames.end * channels];
+    let power = part.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / part.len() as f64;
+    let Spectrum {
+        brightness_hz,
+        low,
+        noise,
+    } = spectrum(audio, channels, frames);
     Some(Shape {
         brightness_hz,
         low,
         attack_ms: ((full - start).max(1)) as f64 * block_ms,
         tail_ms: ((end - full).max(1)) as f64 * block_ms,
+        peak_db: 20.0 * (top as f64).log10(),
+        level_db: 10.0 * power.log10(),
+        noise,
+        hits: hits(sounding, (HIT_MS / block_ms).round() as usize, top),
         levels: levels.collect(),
     })
 }
@@ -52,16 +62,50 @@ const LOW_HZ: f64 = 200.0;
 /// Below hearing, and where an offset would show.
 const LOWEST_HZ: f64 = 20.0;
 
-/// The power-weighted mean frequency of those frames, and the share of their
-/// power below [`LOW_HZ`]. The channels' powers are added, so that opposite
+/// Longer than half a wave of the lowest tones, so that no wave counts as a hit.
+const HIT_MS: f64 = 25.0;
+
+/// How many times a sound starts: that its level, over [`HIT_MS`], is within 14 dB of
+/// its top and has risen by 10 dB from the least since the last start.
+fn hits(envelope: &[f32], block: usize, top: f32) -> u32 {
+    let (mut hits, mut least) = (0, 0.0f32);
+    for part in envelope.chunks(block.max(1)) {
+        let level = part.iter().copied().fold(0.0, f32::max);
+        if level >= 0.2 * top && level >= 3.16 * least {
+            hits += 1;
+            least = level;
+        }
+        least = least.min(level);
+    }
+    hits.max(1)
+}
+
+#[derive(Default)]
+struct Spectrum {
+    brightness_hz: f64,
+    low: f64,
+    noise: f64,
+}
+
+/// What the flatness of white noise comes to in one look at it: e to the minus
+/// Euler's constant.
+const FLAT: f64 = 0.561;
+
+/// The power-weighted mean frequency of those frames, the share of their power below
+/// [`LOW_HZ`], and how flat it is: the geometric mean of the power over the plain one,
+/// in each octave by itself, so that dull noise is noise too. Octaves and frames
+/// count by their power. The channels' powers are added, so that opposite
 /// channels do not cancel.
-fn spectrum(audio: &DecodedAudio, channels: usize, frames: std::ops::Range<usize>) -> (f64, f64) {
+fn spectrum(audio: &DecodedAudio, channels: usize, frames: std::ops::Range<usize>) -> Spectrum {
     let rate = audio.sample_rate as f64;
     // About 45 ms, whatever the rate.
     let size = ((rate / 22.0) as usize).next_power_of_two();
     let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
     let (mut input, mut bins) = (fft.make_input_vec(), fft.make_output_vec());
-    let (mut sum, mut weighted, mut low) = (0.0, 0.0, 0.0);
+    let (mut sum, mut weighted, mut low, mut flat) = (0.0, 0.0, 0.0, 0.0);
+    // Bins of an octave: up to 8, 16, 32 and so on.
+    let octaves = (3..usize::BITS).map(|n| (if n == 3 { 1 } else { 1 << (n - 1) }, 1 << n));
+    let octaves: Vec<(usize, usize)> = octaves.take_while(|o| o.1 <= size / 2).collect();
     // Starting half a window early gives an attack at the start its full weight.
     let mut at = frames.start as isize - size as isize / 2;
     while at < frames.end as isize {
@@ -77,7 +121,7 @@ fn spectrum(audio: &DecodedAudio, channels: usize, frames: std::ops::Range<usize
                 };
             }
             if fft.process(&mut input, &mut bins).is_err() {
-                return (0.0, 0.0);
+                return Spectrum::default();
             }
             for (k, bin) in bins.iter().enumerate() {
                 let hz = k as f64 * rate / size as f64;
@@ -88,13 +132,26 @@ fn spectrum(audio: &DecodedAudio, channels: usize, frames: std::ops::Range<usize
                     low += if hz < LOW_HZ { power } else { 0.0 };
                 }
             }
+            for &(from, to) in &octaves {
+                let powers = bins[from..to].iter().map(|bin| bin.norm_sqr() as f64);
+                let count = (to - from) as f64;
+                let total: f64 = powers.clone().sum();
+                if total > 0.0 {
+                    let logs: f64 = powers.map(|p| (p / total).max(1e-12).ln()).sum();
+                    flat += total * ((logs / count).exp() * count).min(1.0);
+                }
+            }
         }
         at += size as isize / 2;
     }
     if sum <= 0.0 {
-        return (0.0, 0.0);
+        return Spectrum::default();
     }
-    (weighted / sum, low / sum)
+    Spectrum {
+        brightness_hz: weighted / sum,
+        low: low / sum,
+        noise: (flat / sum / FLAT).clamp(0.0, 1.0),
+    }
 }
 
 #[cfg(test)]
@@ -158,8 +215,48 @@ mod tests {
             interleaved,
             ..sound(1.0, 1.0, 1.0)
         });
-        let hz = noise.unwrap().brightness_hz;
+        let noise = noise.unwrap();
+        let hz = noise.brightness_hz;
         assert!((hz - 11_025.0).abs() < 300.0, "{hz}");
+        assert!(noise.noise > 0.9, "{noise:?}");
+        // Evenly spread from -0.5 to 0.5.
+        assert!((noise.level_db + 10.8).abs() < 0.2, "{noise:?}");
+        assert!((noise.peak_db + 6.02).abs() < 0.1, "{noise:?}");
+        assert_eq!(noise.hits, 1);
+    }
+
+    #[test]
+    fn a_tone_is_no_noise_however_low_it_is() {
+        for tones_in in [
+            &[(55.0, 0.5)][..],
+            &[(1_000.0, 0.5)],
+            &[(110.0, 0.3), (330.0, 0.2), (2_500.0, 0.1)],
+        ] {
+            let tone = tones(44_100, 1, tones_in);
+            assert!(tone.noise < 0.15, "{tone:?}");
+            assert_eq!(tone.hits, 1, "{tone:?}");
+        }
+        // A sine of half of full scale: 6 dB down, and 3 more for its mean power. What
+        // is over full scale says so.
+        let half = tones(48_000, 2, &[(1_000.0, 0.5)]);
+        assert!((half.peak_db + 6.02).abs() < 0.05, "{half:?}");
+        assert!((half.level_db + 9.03).abs() < 0.1, "{half:?}");
+        assert!((tones(48_000, 1, &[(1_000.0, 2.0)]).peak_db - 6.02).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_loop_has_as_many_hits_as_it_starts() {
+        for (count, gap) in [(1, 400.0), (4, 125.0), (8, 100.0)] {
+            let one = sound(1.0, 40.0, 0.8);
+            let frames = (gap * 44.1) as usize;
+            let mut interleaved = Vec::new();
+            for hit in 0..count {
+                let gain = if hit % 2 == 0 { 1.0 } else { 0.5 };
+                interleaved.extend(one.interleaved[..frames].iter().map(|v| v * gain));
+            }
+            let s = measure(&DecodedAudio { interleaved, ..one }).unwrap();
+            assert_eq!(s.hits, count, "{s:?}");
+        }
     }
 
     fn sound(attack: f64, tail: f64, gain: f32) -> DecodedAudio {

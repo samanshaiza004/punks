@@ -1,6 +1,6 @@
 use caliber_ffi::*;
 use punks_core::{
-    clock_ns, FileEntry, ListFilter, MatchPart, PlayClock, PlaybackStatus, PunksConfig,
+    clock_ns, FileEntry, Lens, ListFilter, MatchPart, PlayClock, PlaybackStatus, PunksConfig,
     SampleBrowser, Settings, SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
@@ -315,6 +315,8 @@ struct Command {
     #[serde(default)]
     picks: Vec<usize>,
     #[serde(default)]
+    lens: Lens,
+    #[serde(default)]
     settings: Option<Settings>,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -337,6 +339,10 @@ pub struct Entry {
     pub folder: String,
     #[serde(default)]
     pub active_ms: f64,
+    /// The share of the others found that have less of each quality, in the order of
+    /// [`Lens::leans`]. Empty until it is measured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standing: Vec<f32>,
     #[serde(default)]
     pub favorite: bool,
     /// Rows of the entry window only. Absent while being computed; empty when
@@ -536,6 +542,9 @@ pub struct Similar {
     pub picked: usize,
     /// How many of those picked are favorites.
     pub picked_favorites: usize,
+    /// What orders the list, all at rest when it is closest first, and the ones kept.
+    pub lens: Lens,
+    pub lenses: Vec<Lens>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -547,6 +556,13 @@ pub struct MapShape {
     /// The power-weighted mean frequency, and the share of power below 200 Hz.
     pub brightness_hz: f64,
     pub low: f64,
+    /// The largest sample, and the mean power of the sounding part, in dB relative to
+    /// full scale.
+    pub peak_db: f64,
+    pub level_db: f64,
+    /// From a tone, 0, to noise, 1, and how many times it starts.
+    pub noise: f64,
+    pub hits: u32,
     pub levels: Vec<u8>,
 }
 
@@ -692,6 +708,8 @@ fn listed(b: &SampleBrowser, e: &FileEntry, index: usize) -> Entry {
     if let Some(sound) = b.similar_rows().and_then(|rows| rows.get(index)) {
         row.folder = text(&sound.folder, 1024);
         row.active_ms = sound.active_ms;
+        let standing = sound.standing.iter().flatten();
+        row.standing = standing.map(|v| (v * 1000.0).round() / 1000.0).collect();
     }
     row
 }
@@ -738,6 +756,10 @@ fn map_shape(s: &punks_core::Shape, active_ms: f64) -> MapShape {
         active_ms,
         brightness_hz: s.brightness_hz,
         low: s.low,
+        peak_db: s.peak_db,
+        level_db: s.level_db,
+        noise: s.noise,
+        hits: s.hits,
         attack_ms: s.attack_ms,
         tail_ms: s.tail_ms,
         levels: s.levels.clone(),
@@ -1204,6 +1226,8 @@ impl Publication {
             .into(),
             library: path_text(&s.root),
             found: s.found().len(),
+            lens: s.lens(),
+            lenses: b.lenses().to_vec(),
             picked: s.picked().unwrap_or(0),
             picked_favorites: s.picked().map_or(0, |_| {
                 let picked = s.sounds().iter();
@@ -1504,6 +1528,8 @@ impl Publication {
                     b.play_selected();
                 }
             }
+            "lens" => b.set_lens(c.lens),
+            "keep_lens" => b.keep_lens(c.lens, c.after),
             "favorite_picked" => {
                 let picked = b.similar().filter(|s| s.picked().is_some());
                 let picked = picked.ok_or("Nothing is picked")?.sounds().iter();
@@ -1755,6 +1781,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "enter_folder"
                             | "favorite"
                             | "favorite_picked"
+                            | "keep_lens"
                             | "tab_new"
                             | "tab_close"
                             | "tab_switch"

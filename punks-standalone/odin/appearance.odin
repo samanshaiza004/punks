@@ -57,6 +57,7 @@ punks_styles_ensure :: proc(app: ^App, rt: ^alicorn.Runtime) {
 	if app.theme != 0 { return }
 	app.theme = alicorn.style_theme_register(rt, punks_theme())
 	app.list_theme = alicorn.style_theme_register(rt, list_theme())
+	app.lens_theme = alicorn.style_theme_register(rt, lens_theme())
 	for glyph in Glyph {
 		for color, ink in glyph_inks {
 			app.glyphs[glyph][ink] = glyph_image(rt, glyph, color)
@@ -107,6 +108,15 @@ punks_theme :: proc() -> alicorn.Style_Theme {
 list_theme :: proc() -> alicorn.Style_Theme {
 	theme := punks_theme()
 	theme.colors[int(alicorn.Style_Color_Role.Focus)] = ui.rgb(PAPER)
+	return theme
+}
+
+// lens_theme has sliders that rest in the middle, so none of the track is filled.
+lens_theme :: proc() -> alicorn.Style_Theme {
+	theme := punks_theme()
+	theme.slider_recipe.fill = theme.slider_recipe.track
+	// The color its hidden name is drawn in: the paper of the list.
+	theme.colors[int(alicorn.Style_Color_Role.Window_Background)] = ui.rgb(PAPER)
 	return theme
 }
 
