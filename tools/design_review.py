@@ -153,7 +153,7 @@ SCENES = {
                           + press("escape") + wait("90 BPM Break Loop.wav"), {"no_audio": True}),
     "keyboard": ("Session picks", heard(PICK) + press("shift+Tab") + press("Tab") + AWAY, {}),
     "context-menu": ("Session picks", heard(PICK) + press("Context_Menu"), {}),
-    "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav") + wait("%7s" % "0.05 s"), {}),
+    "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav"), {"varies": True}),
 }
 
 # Changes, drawn as several moments of one run and checked. The last step begins the
