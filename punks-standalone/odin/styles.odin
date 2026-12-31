@@ -64,6 +64,8 @@ SOFT   :: alicorn.Button_Variant.Custom_3 // a key on the body, without an outli
 MARK   :: alicorn.Button_Variant.Custom_4 // a symbol alone; its own color says on
 ROW    :: alicorn.Button_Variant.Custom_5 // a row of the results
 LINK   :: alicorn.Button_Variant.Custom_6 // a row or word that leads somewhere
+AWAY_A :: alicorn.Button_Variant.Custom_7 // the way to A, at the edge of the map
+AWAY_B :: alicorn.Button_Variant.Custom_8 // and to B
 
 // What a key is for a screen reader. A choice is one of a group, a switch is on or
 // off by itself.
@@ -76,8 +78,11 @@ Key_Face :: struct {
 	label: string,
 	tip: string,
 	held, disabled: bool,
+	opens: bool, // it offers a menu, and says so with a mark behind the word
 	kind: Key_Kind,
 }
+
+OPENS_SIZE :: 9
 
 key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32, face: Key_Face, look := SOLID) -> bool {
 	state := alicorn.Button_State{disabled=face.disabled, selected=face.held}
@@ -109,6 +114,7 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 			_ = alicorn.image(ctx, app.glyphs[glyph][ink], key=alicorn.key_string("key-glyph"), style=ui.layout_style(width=size, height=size))
 		}
 		if len(face.label) > 0 { _ = say(ctx, .Body, face.label, "key-label", weight=600, color=glyph_inks[ink], decorative=true) }
+		if face.opens { _ = alicorn.image(ctx, app.glyphs[.Down][ink], key=alicorn.key_string("key-opens"), style=ui.layout_style(width=OPENS_SIZE, height=OPENS_SIZE)) }
 	}
 	return activated && !face.disabled
 }

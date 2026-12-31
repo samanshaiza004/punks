@@ -81,7 +81,9 @@ entry fields, and `favorites_listed` and `favorite_count`. `entries` contains a 
 direct child folders. Its entries retain their index in the current listing so
 navigation is checked against the same revision and asset identity. `tabs`,
 `active_tab`, and `breadcrumbs` provide the current tab strip and location
-navigation. Tab ordering, search text, selection, and directory state remain
+navigation. A tab's `parent` is what tells it from another tab of the same name: the
+shortest part of the path above its folder that does, or empty. Its `path` is cut at 512
+bytes, as it is only to be read. Tab ordering, search text, selection, and directory state remain
 owned by `punks-core`.
 The state also reports playback (`idle`, `loading`, `paused`, or `playing`), selected
 filename, position and duration, audio availability and errors, the most recent

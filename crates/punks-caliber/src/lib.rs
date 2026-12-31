@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     panic::{catch_unwind, AssertUnwindSafe},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -590,6 +590,63 @@ pub struct WaveformWindow {
 pub struct TabView {
     pub id: u64,
     pub title: String,
+    /// What tells it from another tab of the same name: the shortest part of the
+    /// path above it that does. Empty where the name is enough.
+    pub parent: String,
+    pub path: String,
+}
+
+/// The `parent` of each tab, from their folders in tab order. Names that differ
+/// only in case count as the same; tabs of one folder cannot be told apart.
+fn tab_parents(paths: &[Option<&Path>]) -> Vec<String> {
+    let parts: Vec<Vec<String>> = paths
+        .iter()
+        .map(|path| {
+            path.map(|path| {
+                path.components()
+                    .rev()
+                    .filter(|part| !matches!(part, Component::RootDir))
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+        })
+        .collect();
+    let folded: Vec<Vec<String>> = parts
+        .iter()
+        .map(|parts| parts.iter().map(|part| part.to_lowercase()).collect())
+        .collect();
+    folded
+        .iter()
+        .enumerate()
+        .map(|(index, own)| {
+            let others: Vec<&Vec<String>> = folded
+                .iter()
+                .filter(|other| !own.is_empty() && *other != own && other.first() == own.first())
+                .collect();
+            if others.is_empty() {
+                return String::new();
+            }
+            // One folder's name if one will do, and else as many as it takes.
+            if let Some(level) = (1..own.len()).find(|&level| {
+                others
+                    .iter()
+                    .all(|other| other.get(level) != own.get(level))
+            }) {
+                return parts[index][level].clone();
+            }
+            let levels = (1..own.len())
+                .find(|&level| {
+                    others
+                        .iter()
+                        .all(|other| other.get(..=level) != own.get(..=level))
+                })
+                .unwrap_or(own.len() - 1);
+            let mut names = parts[index][1..=levels].to_vec();
+            names.reverse();
+            names.join("/")
+        })
+        .collect()
 }
 fn text(s: &str, max: usize) -> String {
     let mut n = s.len().min(max);
@@ -958,6 +1015,10 @@ impl Publication {
             .and_then(|i| data.get(i).map(|e| listed(b, e, i)))
             .unwrap_or_default();
         let active_tab = self.active_tab(b);
+        let folders: Vec<Option<&Path>> = (0..self.tab_ids.len())
+            .map(|index| b.tab_directory(index))
+            .collect();
+        let parents = tab_parents(&folders);
         let tabs = self
             .tab_ids
             .iter()
@@ -965,6 +1026,10 @@ impl Publication {
             .map(|(index, id)| TabView {
                 id: *id,
                 title: text(&b.tab_title(index), 128),
+                parent: text(&parents[index], 128),
+                path: folders[index]
+                    .map(|path| text(&path.to_string_lossy(), 512))
+                    .unwrap_or_default(),
             })
             .collect();
         let source_peaks = b.waveform_peaks();
@@ -1644,6 +1709,33 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_of_one_name_are_told_apart_by_the_shortest_parent() {
+        let parents = |paths: &[&str]| {
+            let paths: Vec<Option<&Path>> = paths
+                .iter()
+                .map(|path| (!path.is_empty()).then(|| Path::new(*path)))
+                .collect();
+            tab_parents(&paths)
+        };
+        assert_eq!(parents(&["/s/Kicks", "/s/Bass", ""]), ["", "", ""]);
+        assert_eq!(
+            parents(&["/s/Smoke/Kicks", "/s/Drumkit/kicks", "/s/Bass"]),
+            ["Smoke", "Drumkit", ""]
+        );
+        // The nearest folder has one name too, so the one above it speaks.
+        assert_eq!(
+            parents(&["/s/Smoke/One/Kicks", "/s/Vintage/One/Kicks"]),
+            ["Smoke", "Vintage"]
+        );
+        assert_eq!(
+            parents(&["/a/x/Kicks", "/a/y/Kicks", "/b/x/Kicks"]),
+            ["a/x", "y", "b"]
+        );
+        assert_eq!(parents(&["/s/Kicks", "/s/Kicks"]), ["", ""]);
+        assert_eq!(parents(&["/s/Kicks", "/s/Kicks/Kicks"]), ["s", "Kicks"]);
+    }
 
     #[test]
     fn entry_resources_fit_caliber_limit_even_with_expensive_json_escapes() {

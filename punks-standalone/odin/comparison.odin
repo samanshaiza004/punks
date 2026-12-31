@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
@@ -103,7 +104,7 @@ render_side_axis :: proc(ctx: ^ui.UI, longest: f64) {
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key="side-axis", height=16*scale, align=.Center, clip=true) {
 		_ = say(ctx, .Tick, "0", "side-axis-start", grow=1)
-		_ = say(ctx, .Tick, format_length(longest), "side-axis-end")
+		_ = say(ctx, .Tick, format_ms(longest*1000) if longest > 0 else "", "side-axis-end")
 	}
 }
 
@@ -127,10 +128,13 @@ difference_word :: proc(a, b: f64, more, less: string) -> string {
 	return more if b > a else less
 }
 
+// format_difference goes by the lengths as they are written beside it, so that two
+// that read the same do not differ.
 format_difference :: proc(a, b: f64) -> string {
 	if a <= 0 || b <= 0 { return "" }
-	ms := (b-a)*1000
-	if abs(ms) < 0.5 { return "Same" }
+	if format_ms(a*1000) == format_ms(b*1000) { return "Same" }
+	ms := math.round(b*1000)-math.round(a*1000)
+	if ms == 0 { return "Same" }
 	sign := "+" if ms > 0 else "−"
 	if abs(ms) >= 1000 { return fmt.tprintf("%s%.2f s", sign, abs(ms)/1000) }
 	return fmt.tprintf("%s%.0f ms", sign, abs(ms))
@@ -180,6 +184,7 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		if ui.column(ctx, key="side-b", height=wave+heading+4, gap=4) { render_side(app, ctx, b, longest, wave) }
 		render_side_axis(ctx, longest)
 		ms :: proc(shape: Map_Shape, value: f64) -> string { return format_ms(value) if len(shape.levels) > 0 else "–" }
+		length :: proc(seconds: f64) -> string { return format_ms(seconds*1000) if seconds > 0 else "" }
 		if ui.column(ctx, key="measures", height=5*22*scale) {
 			render_measure(ctx, "", "measure-heading", "A", "B", "B is")
 			render_measure(ctx, "Attack", "measure-attack", ms(a.shape, a.shape.attack_ms), ms(b.shape, b.shape.attack_ms),
@@ -188,7 +193,7 @@ render_comparison :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				difference_word(a.shape.tail_ms, b.shape.tail_ms, "Longer", "Shorter"))
 			render_measure(ctx, "Active duration", "measure-active", ms(a.shape, a.shape.active_ms), ms(b.shape, b.shape.active_ms),
 				format_difference(a.shape.active_ms/1000, b.shape.active_ms/1000), ACTIVE_TIP)
-			render_measure(ctx, "File duration", "measure-length", format_length(a.duration), format_length(b.duration),
+			render_measure(ctx, "File duration", "measure-length", length(a.duration), length(b.duration),
 				format_difference(a.duration, b.duration), "How long the file is, silence included")
 		}
 		render_match_actions(app, ctx, width-24, scale, rows)

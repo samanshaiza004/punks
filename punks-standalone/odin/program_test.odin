@@ -1294,3 +1294,71 @@ test_program_spreads_a_crowd_and_puts_it_back :: proc(t: ^testing.T) {
 	testing.expect(t, !app.map_spread.open)
 	testing.expect_value(t, place(app, "twin 3.wav", size), at)
 }
+
+// A and B can always be found, and the map moves only when it is asked to.
+@(test)
+test_program_map_always_shows_the_way_to_a_and_b :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	if !until(t, &f, "the map is measured", map_current) { return }
+	select_row_by_name(t, &f, "low one.wav")
+	settle(t, &f)
+	app, rt := &f.app, f.h.runtime
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	origin, size := [2]f32{info.bounds.x, info.bounds.y}, [2]f32{info.bounds.w, info.bounds.h}
+	key :: proc(rt: ^alicorn.Runtime, name: string) -> bool { _, found := alicorn.node_by_key(rt, alicorn.key_string(name), .Button); return found }
+	pair := map_pair(app, size)
+	testing.expect(t, pair.a.exists && pair.b.exists && !pair.a.away && !pair.b.away && pair.joined, "both show at first")
+	testing.expect(t, !key(rt, "map-away-a") && !key(rt, "map-away-b"))
+
+	// Far in on B, A is at the edge, and its key brings it back at the same zoom.
+	for map_zoom(app.map_view) < 12 { testing.expect_value(t, wheel(&f, origin+pair.b.at, 3), testui.Status.Ok) }
+	pair = map_pair(app, size)
+	testing.expect(t, pair.a.away && !pair.b.away && key(rt, "map-away-a") && !key(rt, "map-away-b"), "A is away")
+	zoom := map_zoom(app.map_view)
+	expect_click(t, &f, "Show A on the map")
+	settle(t, &f)
+	pair = map_pair(app, size)
+	testing.expect(t, !pair.a.away && pair.b.away && map_zoom(app.map_view) == zoom, "now A shows and B is away")
+	testing.expect_value(t, alicorn.focused_node(rt), app.list_node)
+	expect_click(t, &f, "Show B on the map")
+	settle(t, &f)
+	testing.expect(t, !map_pair(app, size).b.away, "and B again")
+
+	// Another ranking of the same sounds, or another choice, leaves the map there.
+	view, range := app.map_view, map_range(app) or_else {}
+	expect_click(t, &f, "Attack")
+	if !until(t, &f, "it is ranked by attack", proc(app: ^App) -> bool { return similar_listed(app) && app.state.similar.part == "attack" && map_current(app) }) { return }
+	select_row_by_name(t, &f, "low two.wav")
+	settle(t, &f)
+	testing.expect(t, app.map_view.center == view.center && app.map_view.zoom == view.zoom && (map_range(app) or_else {}) == range, "it did not move")
+
+	// Shift+F shows both, and so does the line between them when pressed twice.
+	testing.expect_value(t, testui.press_key(&f.h, .F, shift=true), testui.Status.Ok)
+	settle(t, &f)
+	pair = map_pair(app, size)
+	testing.expect(t, !pair.a.away && !pair.b.away && pair.joined && !map_fitted(app.map_view), "both show")
+	testing.expect_value(t, app.state.favorite_count, 0)
+	framed := app.map_view
+	expect_click(t, &f, "Zoom the map in")
+	pair = map_pair(app, size)
+	if testing.expect(t, pair.joined) {
+		at := origin+(pair.from+pair.to)/2
+		selected := app.state.selected_index
+		for clicks in 1..=2 {
+			event := alicorn.Pointer_Event{kind=.Down, x=at.x, y=at.y, button=alicorn.POINTER_BUTTON_PRIMARY, click_count=u8(clicks)}
+			testing.expect_value(t, testui.step(&f.h, testui.Input{kind=.Pointer, pointer=event}), testui.Status.Ok)
+			event.kind = .Up
+			testing.expect_value(t, testui.step(&f.h, testui.Input{kind=.Pointer, pointer=event}), testui.Status.Ok)
+		}
+		testing.expect(t, abs(app.map_view.zoom-framed.zoom) < 0.001 && !map_fitted(app.map_view), "the line fits the two")
+		testing.expect_value(t, app.state.selected_index, selected)
+	}
+	expect_click(t, &f, "Fit the map")
+	testing.expect(t, map_fitted(app.map_view), "Fit shows them all")
+	expect_click(t, &f, "Fit the comparison")
+	testing.expect(t, !map_fitted(app.map_view))
+}

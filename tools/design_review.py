@@ -110,6 +110,11 @@ SCENES = {
     "similar-again": ("Drum kits", SIMILAR + press("r") + REPLAY + FIRST + AWAY, {}),
     "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
     "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
+    # A or B outside what the map shows, both, and the way back to the two of them.
+    # The wheel goes in on a place, so these are where one of them is, or neither.
+    "map-away-one": ("Drum kits", SIMILAR + click("Zoom the map in") * 7 + click("Show B on the map") + AWAY, {}),
+    "map-away-both": ("Drum kits", SIMILAR + ["--scroll", "330,480,9"] * 4 + AWAY, {}),
+    "map-pair": ("Drum kits", SIMILAR + click("Fit the comparison") + AWAY, {}),
     # The other measurements an axis can have.
     "map-axes": ("Drum kits", SIMILAR + click("Measure across: Attack") + click("Brightness") + click("Measure up: Tail") + click("Active duration") + AWAY, {}),
     # Sounds so alike that A and B are one marker, and the same crowd spread out.

@@ -155,7 +155,7 @@ waveform_fraction :: proc(app: ^App) -> f32 {
 // is the map's where there is one, and else the waveform's.
 zoom_step :: proc(app: ^App, way: int) {
 	if app.state.similar.listed && app.workspace.map_fits {
-		if way == 0 { app.map_view = {}; return }
+		if way == 0 { map_fit(app); return }
 		map_zoom_to(&app.map_view, map_zoom(app.map_view)*(1.4 if way > 0 else 1/1.4))
 	} else if waveform_ready(app) {
 		waveform_zoom_to(app, 1 if way == 0 else waveform_zoom_level(&app.waveform_view)*(1.25 if way > 0 else 1/1.25))
@@ -232,7 +232,7 @@ format_audio_time :: proc(seconds: f64) -> string {
 
 WAVE_FADE :: 0.035
 ZOOM_KEY_WIDTH :: 30
-FOCUS_KEY_WIDTH :: 50
+FOCUS_KEY_WIDTH :: 58
 focus_key_share := [Wave_Focus]f32{.File=0.76, .Sound=0.94, .Range=1.30}
 
 // wave_keys_width gives way to the waveform where the deck is narrow.

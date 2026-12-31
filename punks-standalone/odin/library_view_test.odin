@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:testing"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
@@ -631,4 +632,73 @@ test_playing_leaves_the_app_idle_with_and_without_reduced_motion :: proc(t: ^tes
 				"the app must be at rest after %s (reduced=%v)", status, reduced)
 		}
 	}
+}
+
+@(test)
+test_map_marks_what_lies_outside_on_every_edge :: proc(t: ^testing.T) {
+	low, high := [2]f32{24, 64}, [2]f32{476, 336}
+	middle := (low+high)/2
+	marks :: proc(a, b, low, high: [2]f32) -> Map_Pair {
+		outside :: proc(p, low, high: [2]f32) -> bool { return p.x < low.x || p.y < low.y || p.x > high.x || p.y > high.y }
+		pair := Map_Pair{
+			a={exists=true, true_at=a, at=a, away=outside(a, low, high)},
+			b={exists=true, true_at=b, at=b, away=outside(b, low, high)},
+		}
+		map_marks(&pair, low, high)
+		return pair
+	}
+	apart :: proc(a, b: [2]f32) -> f32 { d := a-b; return math.sqrt(d.x*d.x+d.y*d.y) }
+	on_edge :: proc(p, low, high: [2]f32) -> bool {
+		within := p.x >= low.x-0.01 && p.x <= high.x+0.01 && p.y >= low.y-0.01 && p.y <= high.y+0.01
+		return within && (min(abs(p.x-low.x), abs(p.x-high.x)) < 0.01 || min(abs(p.y-low.y), abs(p.y-high.y)) < 0.01)
+	}
+	// All the way around, corners included: the mark is on the edge and on the line.
+	for degree in 0..<360 {
+		angle := f32(degree)*math.PI/180
+		far := middle+[2]f32{math.cos(angle), math.sin(angle)}*900
+		shown := middle+{40, -25}
+		for swapped in ([2]bool{false, true}) {
+			pair := marks(shown, far, low, high) if swapped else marks(far, shown, low, high)
+			away := pair.b if swapped else pair.a
+			testing.expectf(t, away.away && on_edge(away.at, low, high), "%v degrees: %v", degree, away.at)
+			line, way := far-shown, away.at-shown
+			testing.expectf(t, abs(line.x*way.y-line.y*way.x)/900 < 0.1, "%v degrees: off the line at %v", degree, away.at)
+			testing.expect(t, pair.joined && line.x*away.way.x+line.y*away.way.y > 0, "joined, and the arrow leads there")
+		}
+		// Both outside on one side, and in one place: two marks that can both be pressed.
+		for other in ([3][2]f32{far, far+{12, 5}, far+{-60, 40}}) {
+			pair := marks(far, other, low, high)
+			testing.expectf(t, on_edge(pair.a.at, low, high) && on_edge(pair.b.at, low, high), "%v degrees", degree)
+			testing.expectf(t, apart(pair.a.at, pair.b.at) >= 2*MAP_AWAY-6, "%v degrees: %v and %v", degree, pair.a.at, pair.b.at)
+		}
+		// On either side of the map the line between them crosses it.
+		pair := marks(far, 2*middle-far, low, high)
+		testing.expect(t, pair.a.away && pair.b.away && pair.joined && apart(pair.a.at, pair.b.at) > 200)
+	}
+	// One that shows right at the edge is not under the mark of the other.
+	for x := f32(300); x <= 476; x += 4 {
+		pair := marks({x, 200}, {900, 200}, low, high)
+		testing.expectf(t, apart(pair.a.at, pair.b.at) >= MAP_RING+MAP_AWAY, "at %v: %v", x, pair.b.at)
+	}
+	// Both in view: as they are. Only one: straight out from the middle.
+	pair := marks({100, 100}, {400, 300}, low, high)
+	testing.expect(t, !pair.a.away && !pair.b.away && pair.joined && pair.a.at == {100, 100} && pair.b.at == {400, 300})
+	alone := Map_Pair{a={exists=true, away=true, true_at={middle.x, -500}}}
+	map_marks(&alone, low, high)
+	testing.expect(t, alone.a.at == {middle.x, low.y} && alone.a.way == {0, -1} && !alone.joined)
+}
+
+@(test)
+test_differences_agree_with_the_lengths_beside_them :: proc(t: ^testing.T) {
+	testing.expect_value(t, format_ms(0.364*1000), "364 ms")
+	testing.expect_value(t, format_difference(0.364, 0.356), "−8 ms")
+	testing.expect_value(t, format_difference(2.751, 2.754), "Same") // both 2.75 s
+	testing.expect_value(t, format_difference(0.3604, 0.3596), "Same")
+	testing.expect_value(t, format_difference(0.5, 2), "+1.50 s")
+}
+
+@(test)
+test_tabs_of_one_name_say_which_is_which :: proc(t: ^testing.T) {
+	testing.expect_value(t, tab_label({title="Kicks"}), "Kicks")
+	testing.expect_value(t, tab_label({title="Kicks", parent="Smoke"}), "Kicks · Smoke")
 }

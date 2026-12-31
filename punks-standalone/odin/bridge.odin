@@ -73,6 +73,8 @@ Resource :: struct {
 Tab_View :: struct {
 	id: u64,
 	title: string,
+	parent: string, // tells it from another tab of the same name; mostly empty
+	path: string,
 }
 
 Entry :: struct {

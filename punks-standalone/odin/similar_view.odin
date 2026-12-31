@@ -30,6 +30,7 @@ COMMAND_ZOOM_FIT :: alicorn.Action_ID(0x504B0010)
 COMMAND_RANGE_START :: alicorn.Action_ID(0x504B0011)
 COMMAND_RANGE_END :: alicorn.Action_ID(0x504B0012)
 COMMAND_RANGE_CLEAR :: alicorn.Action_ID(0x504B0013)
+COMMAND_ZOOM_PAIR :: alicorn.Action_ID(0x504B0014)
 COMMAND_AXIS :: 0x504B0020 // and the measurements after it
 
 similar_strokes := [][]alicorn.Binding_Key{{{key=.S}}}
@@ -47,6 +48,7 @@ zoom_in_strokes := [][]alicorn.Binding_Key{{{key=.Equal}}}
 zoom_plus_strokes := [][]alicorn.Binding_Key{{{key=.Equal, modifiers={.Shift}}}}
 zoom_out_strokes := [][]alicorn.Binding_Key{{{key=.Minus}}}
 zoom_fit_strokes := [][]alicorn.Binding_Key{{{key=.Zero}}}
+zoom_pair_strokes := [][]alicorn.Binding_Key{{{key=.F, modifiers={.Shift}}}}
 range_start_strokes := [][]alicorn.Binding_Key{{{key=.Left_Bracket}}}
 range_end_strokes := [][]alicorn.Binding_Key{{{key=.Right_Bracket}}}
 range_clear_strokes := [][]alicorn.Binding_Key{{{key=.Backslash}}}
@@ -62,6 +64,7 @@ bindings_init :: proc(app: ^App) {
 		{command=COMMAND_ZOOM_IN, strokes=zoom_plus_strokes, scope="Global", description="Zoom in"},
 		{command=COMMAND_ZOOM_OUT, strokes=zoom_out_strokes, scope="Global", description="Zoom out"},
 		{command=COMMAND_ZOOM_FIT, strokes=zoom_fit_strokes, scope="Global", description="Show everything"},
+		{command=COMMAND_ZOOM_PAIR, strokes=zoom_pair_strokes, scope="Global", description="Show A and B on the map"},
 		{command=COMMAND_RANGE_START, strokes=range_start_strokes, scope="Global", description="Select from the playhead"},
 		{command=COMMAND_RANGE_END, strokes=range_end_strokes, scope="Global", description="Select up to the playhead"},
 		{command=COMMAND_RANGE_CLEAR, strokes=range_clear_strokes, scope="Global", description="Select nothing"},
@@ -82,7 +85,7 @@ bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 }
 
 // The first bindings are keys that also type.
-LETTER_BINDINGS :: 12
+LETTER_BINDINGS :: 13
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
 
@@ -183,6 +186,11 @@ on_command :: proc(app: ^App, window: ui.Application_Context, command: alicorn.A
 	case COMMAND_ZOOM_IN, COMMAND_ZOOM_OUT, COMMAND_ZOOM_FIT:
 		zoom_step(app, 1 if command == COMMAND_ZOOM_IN else -1 if command == COMMAND_ZOOM_OUT else 0)
 		ui.invalidate(window, "the zoom changed")
+	case COMMAND_ZOOM_PAIR:
+		if size, shown := map_size(app, ui.runtime_of(window)); shown {
+			map_frame_pair(app, size)
+			ui.invalidate(window, "the map went to A and B")
+		}
 	case COMMAND_RANGE_START, COMMAND_RANGE_END, COMMAND_RANGE_CLEAR:
 		range_command(app, command)
 		ui.invalidate(window, "another part is selected")

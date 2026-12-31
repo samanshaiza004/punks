@@ -3202,6 +3202,11 @@ impl SampleBrowser {
         }
     }
 
+    /// The folder of a tab. A new tab has none.
+    pub fn tab_directory(&self, index: usize) -> Option<&Path> {
+        self.tabs.get(index)?.history.last().map(PathBuf::as_path)
+    }
+
     /// The active tab's committed search text (for the UI search box to
     /// restore on tab switch).
     pub fn search_query(&self) -> &str {

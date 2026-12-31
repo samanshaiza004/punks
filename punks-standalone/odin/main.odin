@@ -55,7 +55,7 @@ App :: struct {
 	menu_path: string,
 	menu_favorite: bool,
 	menu_axis: int, // 1 or 2 while the menu is for an axis of the map
-	bindings: [17]alicorn.Command_Binding,
+	bindings: [18]alicorn.Command_Binding,
 	// Where the library was when similar sounds covered it: its tab, how far it
 	// was scrolled, and the row that had the keyboard.
 	browse_tab: u64,
@@ -67,6 +67,7 @@ App :: struct {
 	explore_wanted: bool,
 	explore_request: u64,
 	map_view: Map_View,
+	map_scale: f32, // of its text when it was last described
 	map_axes: Maybe([2]Map_Axis), // none until chosen
 	map_spread: Map_Spread,
 	// The place on a row's waveform under the pointer, or pressed.
@@ -640,6 +641,7 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 wake :: proc(app: ^App, window: ui.Application_Context) {
 	listing, listed, tab := app.state.listing_revision, app.state.similar.listed, app.state.active_tab
 	rt := ui.runtime_of(window)
+	reference := strings.clone(app.state.similar.reference, context.temp_allocator)
 	// Its row is not there any more once the results have replaced it.
 	focused_row := ""
 	if !listed {
@@ -650,7 +652,10 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 		same_tab := tab == app.state.active_tab
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
 			// Results start at the closest sound; closing them returns to here.
-			app.map_view, app.map_spread = {}, {}
+			app.map_spread = {}
+			// Another search starts with all of its map. Another ranking of this one
+			// leaves the map where the person moved it.
+			if !listed || !same_tab || app.state.similar.reference != reference { map_fit(app) }
 			if !listed && same_tab {
 				app.browse_tab = tab
 				app.browse_offset = alicorn.scroll_region_offset(rt, app.list_node)

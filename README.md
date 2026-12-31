@@ -103,7 +103,11 @@ In the application, select a sound and press S, choose Find similar in the deck 
 in the sound's right-click menu, or drop a file from outside onto the window. The
 closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
-map can also go by active duration, brightness or low end: press the name on an axis. The
+map can also go by active duration, brightness or low end: press the name on an axis.
+The wheel goes in on a place and a drag moves the map, which then stays where you put
+it. An A or B outside what it shows is marked at its edge, on the line between the two;
+press the mark to go there. Shift+F, A–B, or a double click on that line shows both, and
+Fit, or 0, shows everything. The
 sound you searched with (A) stays beside the chosen match (B); the A and B keys play
 them. Use B as reference (R) searches again from there, and Back returns. Overall,
 Attack and Tail choose what has to match. S again, or Escape, returns to the previous

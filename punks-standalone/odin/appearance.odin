@@ -13,7 +13,7 @@ PAPER   :: u32(0x0C0D0E) // the list and the waveform wells
 KEY     :: u32(0x202224)
 INK     :: u32(0xECEBE6)
 INK_2   :: u32(0xA6A8AA)
-INK_OFF :: u32(0x5E6165) // disabled only
+INK_OFF :: u32(0x7C8085) // disabled only, and still to be read
 EDGE    :: u32(0x73777C) // boundaries of controls
 RULE    :: u32(0x2C2F32) // dividers, which carry no information
 THUMB   :: u32(0x73777C)
@@ -49,7 +49,7 @@ SIZE_LABEL    :: 11
 SIZE_FOLDER   :: 13.5
 SIZE_TIME     :: 17 // the figures in the time window
 
-Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline, Loop, Similar, Pin, Pinned, Gear }
+Glyph :: enum { Previous, Play, Pause, Stop, Next, Up, Back, Forward, Star, Star_Outline, Loop, Similar, Pin, Pinned, Gear, Down }
 Glyph_Ink :: enum { Ink, Quiet, Off, On_Play, Play }
 glyph_inks := [Glyph_Ink]u32{.Ink=INK, .Quiet=INK_2, .Off=INK_OFF, .On_Play=ON_PLAY, .Play=PLAY}
 GLYPH_SIZE :: 14
@@ -114,6 +114,14 @@ punks_theme :: proc() -> alicorn.Style_Theme {
 	row.selected = {surface_role=.Accent, surface_mix=0.14, text_role=.Text, text_mix=1}
 	// The list around them hides .Focus; see list_theme.
 	row.focus_role = .Semantic_Focus
+	// Where A and B are when the map does not show them: round, and ringed as they are.
+	for variant, i in ([2]alicorn.Button_Variant{AWAY_A, AWAY_B}) {
+		away := look(recipes, variant)
+		away.surface_role = .Editor_Background
+		away.shape.corner_radius = MAP_AWAY
+		away.outline = {width=2, role=.Focus if i == 0 else .Accent}
+		away.hovered.surface_mix = 0.25
+	}
 	// Words of Alicorn's own buttons, and its tabs.
 	for variant in ([2]alicorn.Button_Variant{.Quiet, .Tab}) {
 		recipe := look(recipes, variant)
@@ -203,6 +211,7 @@ glyph_image :: proc(rt: ^alicorn.Runtime, glyph: Glyph, hex: u32) -> alicorn.Ima
 			if distance <= 0.115 { return true }
 			if distance >= 0.25 && distance <= 0.36 { return true }
 			return distance > 0.36 && distance <= 0.49 && math.cos(8*math.atan2(dy, dx)) > 0.15
+		case .Down: return abs(x-0.5) <= 0.40 && abs(y-(0.72-abs(x-0.5))) <= 0.10
 		case .Up: return (y >= 0.10 && y <= 0.52 && abs(x-0.5) <= y-0.10) || (abs(x-0.5) <= 0.10 && y >= 0.50 && y <= 0.90)
 		}
 		return false

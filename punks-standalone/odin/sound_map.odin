@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:slice"
+import "core:strings"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -105,7 +106,18 @@ Map_Range :: struct {
 MAP_FEW :: 20
 MAP_LEFT_OUT :: 0.05
 
+// map_range is what the axes cover: what fits the matches, until the person moves
+// the map. Then it stays, so that other matches do not move what they look at.
 map_range :: proc(app: ^App) -> (r: Map_Range, ok: bool) {
+	view := &app.map_view
+	r = map_range_fitted(app) or_return
+	if !map_fitted(view^) && view.range.of != {} && view.range.axes == r.axes { return view.range, true }
+	view.range = r
+	return r, true
+}
+
+@(private="file")
+map_range_fitted :: proc(app: ^App) -> (r: Map_Range, ok: bool) {
 	points := app.sound_map.points
 	shape := app.state.similar.reference_shape
 	measured := len(shape.levels) > 0
@@ -142,6 +154,7 @@ Map_View :: struct {
 	center: [2]f32, // from the middle, in widths and heights of the fitted map
 	pressed, panning: bool,
 	press, press_center: [2]f32,
+	range: Map_Range, // what the axes covered when it was moved
 }
 
 MAP_ZOOM_MOST :: 24
@@ -153,14 +166,57 @@ map_fitted :: proc(view: Map_View) -> bool { return map_zoom(view) == 1 && view.
 
 // map_zoom_to keeps what is at a place of the map there.
 map_zoom_to :: proc(view: ^Map_View, wanted: f32, at := [2]f32{0.5, 0.5}) {
-	old, next := map_zoom(view^), clamp(wanted, MAP_ZOOM_LEAST, MAP_ZOOM_MOST)
+	old, from := map_zoom(view^), view.center
+	next := clamp(wanted, min(MAP_ZOOM_LEAST, old), MAP_ZOOM_MOST)
 	view.center += (at-0.5)*(1/old-1/next)
 	view.zoom = next
-	map_center_limit(view)
+	map_center_limit(view, from)
 }
 
-map_center_limit :: proc(view: ^Map_View) {
-	for &c in view.center { c = clamp(c, -1, 1) }
+// map_center_limit keeps the map from being lost sight of. A or B may lie further
+// out than that, and having gone there is no reason to be pulled back.
+map_center_limit :: proc(view: ^Map_View, from: [2]f32) {
+	for &c, axis in view.center { c = clamp(c, min(-1, from[axis]), max(1, from[axis])) }
+}
+
+// The map moves only when asked to: to all of the matches, to A and B, to one of
+// them, or by hand. Choosing another sound never moves it.
+
+map_fit :: proc(app: ^App) { app.map_view, app.map_spread = {}, {} }
+
+// How far A and B stay from the edges when both are asked for, which is room for
+// their names, and how near the map goes to two that are close together: the
+// sounds around them should show too.
+MAP_FRAME_PAD :: [2]f32{210, 64}
+MAP_FRAME_MOST :: 6
+
+// map_frame_pair shows A and B with what lies around them.
+map_frame_pair :: proc(app: ^App, size: [2]f32) {
+	pair := map_pair(app, size)
+	r, ranged := map_range(app)
+	if !ranged || !pair.a.exists || !pair.b.exists { return }
+	view, inner, pads := &app.map_view, map_inner(size), MAP_FRAME_PAD
+	a := (map_position(r, pair.a.shape, size)-map_from(size))/inner
+	b := (map_position(r, pair.b.shape, size)-map_from(size))/inner
+	zoom := f32(MAP_FRAME_MOST)
+	for axis in 0..<2 {
+		room := size[axis]-2*min(pads[axis], size[axis]*0.3)
+		if span := abs(a[axis]-b[axis])*inner[axis]; span > 0 { zoom = min(zoom, room/span) }
+	}
+	view.zoom = max(zoom, 0.02)
+	view.center = (a+b)/2-0.5-((size/2-map_from(size))/inner-0.5)/view.zoom
+	app.map_spread = {}
+}
+
+// map_reveal moves the map just far enough to show one of them well inside it.
+map_reveal :: proc(app: ^App, mark: Map_Mark, size: [2]f32) {
+	low, high := map_bounds(size, app.map_scale)
+	for axis in 0..<2 {
+		pad := min(60, (high[axis]-low[axis])/3)
+		app.map_view.center[axis] += (mark.true_at[axis]-clamp(mark.true_at[axis], low[axis]+pad, high[axis]-pad))/
+			map_inner(size)[axis]/map_zoom(app.map_view)
+	}
+	app.map_spread = {}
 }
 
 map_inner :: proc(size: [2]f32) -> [2]f32 {
@@ -193,6 +249,188 @@ map_place :: proc(view: Map_View, r: Map_Range, shape: Map_Shape, size: [2]f32) 
 	}
 	place.at = map_from(size)+unit*inner
 	return
+}
+
+// Map_Mark is A or B as the map shows it. What lies outside is marked at the edge,
+// where the line between the two leaves the map, so that the mark tells the way.
+Map_Mark :: struct {
+	exists, away: bool,
+	shape: Map_Shape,
+	true_at, at: [2]f32, // where it lies, and where it is marked
+	way: [2]f32, // to it from its mark, where it is away
+	beyond: [2]f32,
+}
+
+Map_Pair :: struct {
+	a, b: Map_Mark,
+	b_index: int, // in points, or -1
+	joined: bool,
+	from, to: [2]f32, // the line between them, off their marks
+}
+
+MAP_AWAY :: 14 // the radius of a mark at the edge
+MAP_AWAY_ARROW :: 9 // how far its arrow stands out
+MAP_AWAY_GAP :: 2*MAP_AWAY+6
+
+// map_bounds is where A and B are marked: within the edges, and clear of the keys
+// above and the words of the axes at both ends.
+map_bounds :: proc(size: [2]f32, scale: f32) -> (low, high: [2]f32) {
+	edge := f32(MAP_AWAY+MAP_AWAY_ARROW+1)
+	low = {edge, 8+(GROUP_KEY_HEIGHT+2*GROUP_PADDING)*scale+edge}
+	high = {size.x-edge, size.y-8-32*scale-edge}
+	for axis in 0..<2 {
+		if high[axis] < low[axis] { low[axis], high[axis] = size[axis]/2, size[axis]/2 }
+	}
+	return
+}
+
+// map_clip is the part of a line within bounds, as shares of its length.
+map_clip :: proc(from, to, low, high: [2]f32) -> (first, last: f32, ok: bool) {
+	first, last = 0, 1
+	way := to-from
+	for axis in 0..<2 {
+		if way[axis] == 0 {
+			if from[axis] < low[axis] || from[axis] > high[axis] { return 0, 0, false }
+			continue
+		}
+		enter, leave := (low[axis]-from[axis])/way[axis], (high[axis]-from[axis])/way[axis]
+		if enter > leave { enter, leave = leave, enter }
+		first, last = max(first, enter), min(last, leave)
+	}
+	return first, last, first <= last
+}
+
+// The edge as one line, clockwise from the upper left, along which marks make room
+// for each other also around a corner.
+@(private="file")
+edge_along :: proc(low, high, at: [2]f32) -> f32 {
+	w, h := high.x-low.x, high.y-low.y
+	p := [2]f32{clamp(at.x, low.x, high.x), clamp(at.y, low.y, high.y)}
+	top, right, bottom, left := p.y-low.y, high.x-p.x, high.y-p.y, p.x-low.x
+	nearest := min(top, right, bottom, left)
+	switch nearest {
+	case top: return p.x-low.x
+	case right: return w+p.y-low.y
+	case bottom: return w+h+high.x-p.x
+	}
+	return 2*w+h+high.y-p.y
+}
+
+@(private="file")
+edge_at :: proc(low, high: [2]f32, along: f32) -> [2]f32 {
+	w, h := high.x-low.x, high.y-low.y
+	if w+h <= 0 { return low }
+	s := math.mod(along, 2*(w+h))
+	if s < 0 { s += 2*(w+h) }
+	if s <= w { return {low.x+s, low.y} }
+	if s <= w+h { return {high.x, low.y+s-w} }
+	if s <= 2*w+h { return {high.x-(s-w-h), high.y} }
+	return {low.x, high.y-(s-2*w-h)}
+}
+
+// edge_between is how far it is along the edge from one place to another, the
+// shorter way around.
+@(private="file")
+edge_between :: proc(low, high: [2]f32, from, to: f32) -> f32 {
+	round := 2*(high.x-low.x+high.y-low.y)
+	if round <= 0 { return 0 }
+	way := math.mod(to-from, round)
+	if way > round/2 { way -= round }
+	if way < -round/2 { way += round }
+	return way
+}
+
+@(private="file")
+length_of :: proc(v: [2]f32) -> f32 { return math.sqrt(v.x*v.x+v.y*v.y) }
+
+// map_marks finds the places of A and B on a map with those bounds.
+map_marks :: proc(pair: ^Map_Pair, low, high: [2]f32) {
+	a, b := &pair.a, &pair.b
+	crossing := false
+	if a.exists && b.exists && a.true_at != b.true_at {
+		first, last: f32
+		first, last, crossing = map_clip(a.true_at, b.true_at, low, high)
+		if crossing {
+			way := b.true_at-a.true_at
+			if a.away { a.at = a.true_at+way*first }
+			if b.away { b.at = a.true_at+way*last }
+		}
+	}
+	marks := [2]^Map_Mark{a, b}
+	if !crossing {
+		// No line to go by: straight out from the middle of the map.
+		for mark in marks {
+			if !mark.exists || !mark.away { continue }
+			middle := (low+high)/2
+			way := mark.true_at-middle
+			reach := max(f32)
+			for axis in 0..<2 { if way[axis] != 0 { reach = min(reach, (high[axis]-low[axis])/2/abs(way[axis])) } }
+			mark.at = middle+way*reach
+		}
+	}
+	if a.away && b.away {
+		from, to := edge_along(low, high, a.at), edge_along(low, high, b.at)
+		if apart := edge_between(low, high, from, to); abs(apart) < MAP_AWAY_GAP {
+			side := f32(1 if apart >= 0 else -1)
+			short := (MAP_AWAY_GAP-abs(apart))/2*side
+			a.at, b.at = edge_at(low, high, from-short), edge_at(low, high, to+short)
+		}
+	} else if a.exists && b.exists && a.away != b.away {
+		// Near the edge the one that shows would be under the mark of the other.
+		away, shown := a if a.away else b, b if a.away else a
+		along := edge_along(low, high, away.at)
+		side := f32(1 if edge_between(low, high, edge_along(low, high, shown.at), along) >= 0 else -1)
+		for step := 0; step < 40 && length_of(away.at-shown.at) < MAP_RING+MAP_AWAY+10; step += 1 {
+			along += 2*side
+			away.at = edge_at(low, high, along)
+		}
+	}
+	for mark in marks {
+		if !mark.away { continue }
+		way := mark.true_at-mark.at
+		if far := length_of(way); far > 0 { mark.way = way/far }
+	}
+	if a.exists && b.exists && (crossing || !a.away && !b.away) {
+		way := b.at-a.at
+		off := [2]f32{MAP_AWAY if a.away else MAP_RING, MAP_AWAY if b.away else MAP_RING}
+		if far := length_of(way); far > off[0]+off[1]+4 {
+			pair.joined = true
+			pair.from, pair.to = a.at+way*(off[0]/far), b.at-way*(off[1]/far)
+		}
+	}
+}
+
+// map_pair is A and B on the map as it is moved now.
+map_pair :: proc(app: ^App, size: [2]f32) -> (pair: Map_Pair) {
+	pair.b_index = -1
+	r, ranged := map_range(app)
+	if !ranged { return }
+	low, high := map_bounds(size, app.map_scale)
+	mark :: proc(app: ^App, r: Map_Range, shape: Map_Shape, size, low, high: [2]f32) -> Map_Mark {
+		place := map_place(app.map_view, r, shape, size)
+		outside := place.at.x < low.x || place.at.y < low.y || place.at.x > high.x || place.at.y > high.y
+		return {exists=true, away=outside && !map_fitted(app.map_view), shape=shape, true_at=place.at, at=place.at, beyond=place.beyond}
+	}
+	if shape := app.state.similar.reference_shape; len(shape.levels) > 0 { pair.a = mark(app, r, shape, size, low, high) }
+	if map_current(app) {
+		for p, i in app.sound_map.points {
+			if i64(p.index) == app.state.selected_index {
+				pair.b_index = i
+				pair.b = mark(app, r, map_shape_of(p), size, low, high)
+			}
+		}
+	}
+	map_marks(&pair, low, high)
+	return
+}
+
+// map_on_line is whether a place is on the line between A and B.
+@(private="file")
+map_on_line :: proc(pair: Map_Pair, at: [2]f32) -> bool {
+	if !pair.joined { return false }
+	way := pair.to-pair.from
+	along := clamp(((at.x-pair.from.x)*way.x+(at.y-pair.from.y)*way.y)/(way.x*way.x+way.y*way.y), 0, 1)
+	return length_of(at-pair.from-way*along) <= 6
 }
 
 // map_value is what an axis says at a place along it, 0 to 1 from the left or top.
@@ -331,6 +569,12 @@ map_node :: proc(rt: ^alicorn.Runtime) -> alicorn.Node_ID {
 	return node
 }
 
+map_size :: proc(app: ^App, rt: ^alicorn.Runtime) -> (size: [2]f32, ok: bool) {
+	if !app.state.similar.listed { return }
+	info := alicorn.node_info(rt, map_node(rt)) or_return
+	return {info.bounds.w, info.bounds.h}, true
+}
+
 map_current :: proc(app: ^App) -> bool {
 	return app.sound_map.listing_revision == app.state.listing_revision
 }
@@ -352,7 +596,7 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 			if abs(moved.x) > 4 || abs(moved.y) > 4 { view.panning = true }
 			if view.panning {
 				view.center = view.press_center-moved/map_inner({b.w, b.h})/map_zoom(view^)
-				map_center_limit(view)
+				map_center_limit(view, view.press_center)
 				ui.invalidate(window, "the map was moved")
 			}
 		} else if found && target == 0 && event.x >= b.x && event.x < b.x+b.w && event.y >= b.y && event.y < b.y+b.h {
@@ -371,11 +615,18 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 				}
 				frequent_schedule(app, window)
 			}
+			// The line is thin and sounds reach far, so on it only a sound right there counts.
+			on_line := false
+			if !app.map_spread.open && map_on_line(map_pair(app, size), at) {
+				r, _ := map_range(app)
+				on_line = !near || length_of(map_place(app.map_view, r, map_shape_of(point), size).at-at) > MAP_GLYPH.x/2
+				if on_line { near = false }
+			}
 			if near { hover = point.index }
 			if event.kind == .Down && primary {
 				view.pressed, view.press, view.press_center = true, {event.x, event.y}, view.center
 				if !near && event.click_count == 2 {
-					view^ = {}
+					if on_line { map_frame_pair(app, size) } else { map_fit(app) }
 					ui.invalidate(window, "the map was fitted")
 				}
 				if app.map_spread.open { view.pressed = false } // nothing may move in it
@@ -512,6 +763,47 @@ beyond_draw :: proc(c: ^ui.Canvas, at, way: [2]f32, color: ui.Color) {
 	ui.polyline(c, {{back.x+across.x, back.y+across.y}, {to.x, to.y}, {back.x-across.x, back.y-across.y}}, color, 1.5)
 }
 
+// away_draw is the arrow of a mark at the edge. The mark itself is a key; see
+// map_away_keys.
+@(private="file")
+away_draw :: proc(c: ^ui.Canvas, mark: Map_Mark, color: ui.Color) {
+	tip := mark.at+mark.way*(MAP_AWAY+MAP_AWAY_ARROW)
+	across, back := [2]f32{mark.way.y, -mark.way.x}*5, tip-mark.way*5
+	ui.polyline(c, {{back.x+across.x, back.y+across.y}, {tip.x, tip.y}, {back.x-across.x, back.y-across.y}}, color, 2)
+}
+
+// map_away_keys are the marks of A and B at the edge: each names the sound, says
+// how it differs from what the map shows, and brings it into view.
+@(private="file")
+map_away_keys :: proc(app: ^App, ctx: ^ui.UI, range: Map_Range, pair: Map_Pair, size: [2]f32) {
+	low, high := map_bounds(size, app.map_scale)
+	for mark, i in ([2]Map_Mark{pair.a, pair.b}) {
+		if !mark.away { continue }
+		letter := "A" if i == 0 else "B"
+		name := path_basename(app.state.similar.reference) if i == 0 else app.sound_map.points[pair.b_index].name
+		ways := make([dynamic]string, 0, 2, context.temp_allocator)
+		for axis, direction in range.axes {
+			at := mark.true_at[direction]
+			if at >= low[direction] && at <= high[direction] { continue }
+			words := map_axis_words[axis]
+			// Of the ends, the one it is past.
+			append(&ways, words.more if map_more_first(axis, direction) == (at < low[direction]) else words.less)
+		}
+		box: alicorn.Node_ID
+		if ui.row(ctx, key=fmt.tprintf("map-away-%s", letter), width=2*MAP_AWAY, height=2*MAP_AWAY) {
+			box = ui.current_container(ctx)
+			if key_button(app, ctx, fmt.tprintf("Show %s on the map", letter), "map-away-a" if i == 0 else "map-away-b", 2*MAP_AWAY, 2*MAP_AWAY,
+				{label=letter, tip=fmt.tprintf("%s  %s. %s than what is shown. Press to go there.", letter, name, strings.join(ways[:], ", ", context.temp_allocator))},
+				AWAY_A if i == 0 else AWAY_B) {
+				map_reveal(app, mark, size)
+				// The key goes away, and the arrows should go on from match to match.
+				_ = alicorn.focus(ctx.runtime, app.list_node)
+			}
+		}
+		_ = alicorn.position_child(ctx, box, alicorn.positioned(mark.at.x-MAP_AWAY, mark.at.y-MAP_AWAY))
+	}
+}
+
 format_ms :: proc(ms: f64) -> string {
 	if ms >= 1000 { return fmt.tprintf("%.2f s", ms/1000) }
 	if ms >= 10 { return fmt.tprintf("%.0f ms", ms) }
@@ -528,10 +820,12 @@ render_sound_map :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	scale := text_scale(ctx.runtime)
 	size := [2]f32{width, height}
+	app.map_scale = scale
 	range, ranged := map_range(app)
+	pair := map_pair(app, size)
 	labels: [3]Map_Label
 	label_count := 0
-	chosen, hovered := -1, -1
+	chosen, hovered := pair.b_index, -1 // the marker of the chosen one is drawn over it
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
 		_ = alicorn.semantic_description(ctx, .Group, "Map of similar sounds", description="The list has the same sounds, closest first")
 		// From here on positions are logical units.
@@ -550,7 +844,6 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			for p, i in app.sound_map.points {
 				place := map_place(view, range, map_shape_of(p), size)
 				at := place.at
-				if i64(p.index) == app.state.selected_index && map_current(app) { chosen = i } // and its marker is drawn over it
 				if p.index == app.map_hover { hovered = i }
 				if !place.shown { continue }
 				wave.a = 1-0.55*f32(i)/f32(max(1, len(app.sound_map.points)-1))
@@ -588,70 +881,66 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 					label_count += 1
 				}
 			}
-			a, b: Map_Place
-			shape := app.state.similar.reference_shape
-			measured := len(shape.levels) > 0
-			if measured { a = map_place(view, range, shape, size) }
-			if chosen >= 0 {
-				p := app.sound_map.points[chosen]
-				b = map_place(view, range, map_shape_of(p), size)
-			}
+			a, b := pair.a, pair.b
+			a_shown, b_shown := a.exists && !a.away, b.exists && !b.away
 			// A and B are named on their outer sides, so that the names stay apart
-			// however close the sounds are.
+			// however close the sounds are, and off the line between them.
 			side := Map_Side.Left
 			a_lower := false
-			if a.shown && b.shown {
+			if a.exists && b.exists {
 				if b.at.x < a.at.x { side = .Right }
 				a_lower = a.at.y > b.at.y
-				way := b.at-a.at
-				if far := math.sqrt(way.x*way.x+way.y*way.y); far > 2*MAP_RING+4 {
-					step := way*(MAP_RING/far)
-					from, to := a.at+step, b.at-step
-					// White at A and orange at B, like their rings.
-					from_a, to_b := ui.rgb(FOCUS), ui.rgb(CAND)
-					from_a.a = 0.55
-					ui.canvas_gradient_push(&c, {from.x, from.y}, {to.x, to.y}, {from_a, to_b})
-					ui.line(&c, {from.x, from.y}, {to.x, to.y}, ui.rgb(FOCUS), 1.5)
-					ui.canvas_gradient_pop(&c)
-				}
 			}
+			if pair.joined {
+				from, to := pair.from, pair.to
+				// White at A and orange at B, like their rings; quieter where it goes on
+				// past the edge.
+				from_a, to_b := ui.rgb(FOCUS), ui.rgb(CAND)
+				from_a.a = 0.55
+				if a.away || b.away { from_a.a, to_b.a = 0.35, 0.6 }
+				ui.canvas_gradient_push(&c, {from.x, from.y}, {to.x, to.y}, {from_a, to_b})
+				ui.line(&c, {from.x, from.y}, {to.x, to.y}, ui.rgb(FOCUS), 1.5)
+				ui.canvas_gradient_pop(&c)
+			}
+			if a.away { away_draw(&c, a, ui.rgb(FOCUS)) }
+			if b.away { away_draw(&c, b, ui.rgb(CAND)) }
 			status := app.state.playback.status
 			heard := app.state.playback.file if status == "playing" || status == "paused" else ""
 			// Two that overlap are drawn as one: both rings whole, the name of each on
 			// its own side. Neither is moved.
 			apart := b.at-a.at
 			distance := math.sqrt(apart.x*apart.x+apart.y*apart.y)
-			together := a.shown && b.shown && distance < 2*MAP_RING
+			together := a_shown && b_shown && distance < 2*MAP_RING
 			same := together && distance < MAP_SAME
 			b_ring := f32(MAP_RING+5 if same else MAP_RING)
-			disc :: proc(c: ^ui.Canvas, place: Map_Place, ring: f32) {
+			disc :: proc(c: ^ui.Canvas, place: Map_Mark, ring: f32) {
 				ui.circle(c, {place.at.x, place.at.y}, ring, ui.rgb(PAPER))
 			}
-			rings :: proc(c: ^ui.Canvas, place: Map_Place, ring: f32, color: ui.Color, playing: bool, playing_ring: f32) {
+			rings :: proc(c: ^ui.Canvas, place: Map_Mark, ring: f32, color: ui.Color, playing: bool, playing_ring: f32) {
 				ui.ring(c, {place.at.x, place.at.y}, ring, color, 2.5)
 				if place.beyond != {} { beyond_draw(c, place.at+place.beyond*ring, place.beyond, color) }
 				if playing { ui.ring(c, {place.at.x, place.at.y}, playing_ring, ui.rgb(PLAY), 1.5) }
 			}
 			outer := f32(MAP_RING+10 if same else MAP_RING+5)
-			if a.shown {
+			if a_shown {
 				ui.glow(&c, {a.at.x, a.at.y}, 3.2*MAP_RING, {1, 1, 1, 0.10})
 				disc(&c, a, MAP_RING)
 			}
-			if b.shown { disc(&c, b, b_ring) }
-			if a.shown && !same {
+			if b_shown { disc(&c, b, b_ring) }
+			if a_shown && !same {
 				ink := ui.rgb(WAVE)
 				if together { ink.a = 0.4 }
-				glyph_draw(&c, a.at, shape.levels, ink)
+				glyph_draw(&c, a.at, a.shape.levels, ink)
 			}
-			if b.shown { glyph_draw(&c, b.at, app.sound_map.points[chosen].levels, ui.rgb(WAVE)) }
-			if a.shown {
+			if b_shown { glyph_draw(&c, b.at, b.shape.levels, ui.rgb(WAVE)) }
+			if a_shown {
 				reference := app.state.similar.reference
 				rings(&c, a, MAP_RING, ui.rgb(FOCUS), len(heard) > 0 && heard == reference, outer)
 				labels[label_count] = map_label(ctx, fmt.tprintf("A  %s", path_basename(reference)), "map-label-a", a.at, side, width, a_lower, outer+3)
 				leader_draw(&c, a.at, outer, labels[label_count].bounds, ui.rgb(FOCUS))
 				label_count += 1
 			}
-			if b.shown {
+			if b_shown {
 				rings(&c, b, b_ring, ui.rgb(CAND), len(heard) > 0 && heard == app.state.selected.path, outer)
 				labels[label_count] = map_label(ctx, fmt.tprintf("B  %s", app.sound_map.points[chosen].name), "map-label-b", b.at, .Left if side == .Right else .Right, width, !a_lower, outer+3)
 				leader_draw(&c, b.at, outer, labels[label_count].bounds, ui.rgb(CAND))
@@ -705,8 +994,9 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	axis(ctx, right, "map-x-last", width-10, base, .End)
 	axis(ctx, top, "map-y-first", 10, 8, .Start)
 	axis(ctx, bottom, "map-y-last", 10, base-18*scale, .Start)
+	if !app.map_spread.open { map_away_keys(app, ctx, range, pair, size) }
 	map_axis_keys(app, ctx, range, top, width, base, scale)
-	map_zoom_keys(app, ctx, width, scale)
+	map_zoom_keys(app, ctx, pair, size, scale)
 }
 
 @(rodata, private="file")
@@ -718,11 +1008,11 @@ map_axis_keys :: proc(app: ^App, ctx: ^ui.UI, range: Map_Range, top: string, wid
 	for axis, direction in range.axes {
 		words := map_axis_words[axis]
 		way := "across" if direction == 0 else "up"
-		key_width := text_width(ctx.runtime, words.name, SIZE_CONTROL*scale, 600)+20
+		key_width := text_width(ctx.runtime, words.name, SIZE_CONTROL*scale, 600)+20+OPENS_SIZE+6
 		if ui.row(ctx, key=fmt.tprintf("map-axis-%d", direction), width=key_width, height=24*scale) {
 			box := ui.current_container(ctx)
 			if key_button(app, ctx, fmt.tprintf("Measure %s: %s", way, words.name), axis_keys[direction], key_width, 24*scale,
-				{label=words.name, tip=fmt.tprintf("The map goes %s by %s. Press to measure something else.", way, words.tip)}) {
+				{label=words.name, opens=true, tip=fmt.tprintf("The map goes %s by %s. Press to measure something else.", way, words.tip)}) {
 				node, _ := alicorn.node_by_key(ctx.runtime, alicorn.key_string(axis_keys[direction]), .Button)
 				if info, found := alicorn.node_info(ctx.runtime, node); found {
 					app.menu_axis = direction+1
@@ -756,20 +1046,31 @@ map_axis_choose :: proc(app: ^App, direction: int, axis: Map_Axis) {
 	if axes[1-direction] == axis { axes[1-direction] = axes[direction] }
 	axes[direction] = axis
 	app.map_axes = axes
-	app.map_view, app.map_spread = {}, {}
+	map_fit(app)
 }
 
+PAIR_KEY_WIDTH :: 38
+
 @(private="file")
-map_zoom_keys :: proc(app: ^App, ctx: ^ui.UI, width, scale: f32) {
+map_zoom_keys :: proc(app: ^App, ctx: ^ui.UI, pair: Map_Pair, size: [2]f32, scale: f32) {
 	view := &app.map_view
 	zoom := map_zoom(view^)
 	key_height := GROUP_KEY_HEIGHT*scale
 	keys := [?]Segment{
 		{label="−", name="Zoom the map out", key="map-zoom-out", tip="Zoom out (wheel down, or −)", disabled=zoom <= MAP_ZOOM_LEAST},
 		{label="Fit", name="Fit the map", key="map-zoom-fit", tip="Show all the matches again (0, or double-click)", disabled=map_fitted(view^)},
+		{label="A–B", name="Fit the comparison", key="map-zoom-pair", tip="Show A and B, with what lies around them (Shift+F, or double-click the line between them)", disabled=!pair.a.exists || !pair.b.exists, width=PAIR_KEY_WIDTH*scale},
 		{label="+", name="Zoom the map in", key="map-zoom-in", tip="Zoom in (wheel up, or +); drag to move", disabled=zoom >= MAP_ZOOM_MOST},
 	}
 	pressed, group, ok := segments(app, ctx, "map-zoom-group", keys[:], ZOOM_KEY_WIDTH, key_height, .Action, ui.rgb(BODY))
-	if ok { app.map_spread = {}; if pressed == 1 { view^ = {} } else { map_zoom_to(view, zoom/1.4 if pressed == 0 else zoom*1.4) } }
-	_ = alicorn.position_child(ctx, group, alicorn.positioned(width-group_width(3, ZOOM_KEY_WIDTH)-8, 8))
+	if ok {
+		app.map_spread = {}
+		switch pressed {
+		case 0: map_zoom_to(view, zoom/1.4)
+		case 1: map_fit(app)
+		case 2: map_frame_pair(app, size)
+		case 3: map_zoom_to(view, zoom*1.4)
+		}
+	}
+	_ = alicorn.position_child(ctx, group, alicorn.positioned(size.x-group_width(3, ZOOM_KEY_WIDTH)-PAIR_KEY_WIDTH*scale-8, 8))
 }

@@ -1,9 +1,14 @@
 package main
 
+import "core:fmt"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
 TAB_MAX_WIDTH :: 180
+
+tab_label :: proc(tab: Tab_View) -> string {
+	return fmt.tprintf("%s · %s", tab.title, tab.parent) if len(tab.parent) > 0 else tab.title
+}
 
 tab_strip_width :: proc(app: ^App, rt: ^alicorn.Runtime) -> f32 {
 	identity := 104*text_scale(rt)+8 if app.viewport_width >= 520 else 0
@@ -16,8 +21,8 @@ render_tab_strip :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 	for tab, index in app.state.tabs {
 		items[index] = alicorn.Tab_Bar_Item{
 			key=alicorn.key_u64(tab.id),
-			label=tab.title,
-			tooltip=tab.title,
+			label=tab_label(tab),
+			tooltip=tab.path if len(tab.path) > 0 else tab.title,
 			selected=tab.id == app.state.active_tab,
 			closable=len(app.state.tabs) > 1,
 			semantic_id=alicorn.Semantic_ID{namespace=PUNKS_TAB_SEMANTIC_NAMESPACE, value=tab.id},
