@@ -149,6 +149,28 @@ SCENES = {
     "many-files": ("One-shots/Percussion hits", wait("Perc 001.wav"), {}),
 }
 
+# Changes, drawn as several moments of one run and checked. The last step begins the
+# change, or waits for the answer that does.
+FRAMES = "0,50,100,200"
+STILL = ["audition-deck"]
+# All that may change while a sound plays on: the playheads, the figures and the lamp.
+PLAYING = ("thumbnail-heard", "waveform-heard", "waveform-playhead", "audition-status-indicator", "waveform-current-time")
+# No part goes farther than this in a sixtieth of a second, in logical pixels.
+JUMP = 90
+OPENED = INDEX + click("Index sounds") + wait("Overall")
+MOTION = {
+    "similar-opens": ("Drum kits", OPENED, {}),
+    "similar-closes": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location"), {}),
+    "similar-turned-back": ("Drum kits", OPENED + ["--advance", "70"] + press("escape") + wait("Folders in this location"), {}),
+    "ranked-anew": ("Drum kits", SIMILAR + click("Attack") + wait("Tom 01 - Low.wav"), {}),
+    "settings-open": ("Session picks", wait(PICK) + click("Settings"), {}),
+    "settings-close": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "400"] + press("escape"), {}),
+    "settings-turned-back": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "70"] + press("escape"), {}),
+    "another-tab": ("Session picks", wait(PICK) + click("New tab"), {}),
+    # Long enough after the start for the rows to have come in.
+    "plays": ("Session picks", wait("90 BPM Break Loop.wav") + click("90 BPM Break Loop.wav") + wait("Pause") + AWAY + ["--advance", "900"], {"plays": True}),
+}
+
 BASE = ("1100x760", 1.0)
 REQUIRED = [("360x720", 1.0), ("800x600", 1.0), ("1920x1080", 1.0), ("2560x1440", 1.0), ("1100x760", 1.5)]
 FULL = [("960x720", 1.0), ("1280x800", 1.0)]
@@ -229,6 +251,83 @@ def capture(exe, fixture, work, out, job, renderer):
     result["image"] = os.path.exists(os.path.join(destination, "frame.png"))
     shutil.rmtree(os.path.join(work, ident), ignore_errors=True)
     return result
+
+
+def motion_problems(series, options):
+    """What a change must not do, from the report that --frames writes."""
+    problems = []
+    for change in series["changes"]:
+        for name in STILL:
+            for line in change["lines"]:
+                if line.startswith(name + ":") and not line.endswith(": unchanged"):
+                    problems.append(f'{change["from"]} to {change["to"]}: {line}')
+    for frame in series["frames"]:
+        for ghost in frame["unseen_but_reachable"]:
+            problems.append(f'{frame["ms"]} ms: {ghost}')
+    step = series["largest_step"]
+    if step and step["pixels"] > JUMP:
+        problems.append(f'{step["part"]} jumped {step["pixels"]} px at {step["ms"]} ms')
+    rest = series["frames"][-1]
+    if options.get("plays"):
+        for change in series["changes"][1:]:
+            problems += [f'{change["from"]} to {change["to"]}, while it plays: {line}' for line in change["lines"]
+                         if not line.startswith(PLAYING + tuple(STILL))]
+        return problems
+    if rest["moving"]:
+        problems.append(f'never came to rest: {", ".join(rest["moving"])}')
+    if rest["waits_for"]:
+        problems.append(f'at rest it still waits for {", ".join(rest["waits_for"])}')
+    return problems
+
+
+def motion_capture(exe, fixture, work, out, name):
+    folder, steps, options = MOTION[name]
+    library = os.path.join(work, name, "Home", "Producer", "Samples")
+    shutil.copytree(fixture, library)
+    destination = os.path.join(out, name)
+    shutil.rmtree(destination, ignore_errors=True)
+    os.makedirs(destination)
+    path = os.path.join(destination, "motion")
+    command = [exe, "--no-settings", "--folder", os.path.join(library, *folder.split("/")), "--capture", path,
+               "--size", BASE[0], "--frames", FRAMES] + [a for s in STILL for a in ("--watch", s)] + EXTRA + steps
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=TIMEOUT, cwd=ROOT)
+        problems = [done.stderr.decode("utf-8", "replace").strip().splitlines()[-1]] if done.returncode else []
+    except subprocess.TimeoutExpired:
+        problems = [f"timed out after {TIMEOUT} s"]
+    series = load(path + ".json") if not problems else None
+    if series:
+        problems = motion_problems(series, options)
+    shutil.rmtree(os.path.join(work, name), ignore_errors=True)
+    return {"id": name, "problems": problems, "series": series}
+
+
+def motion_run(exe, out, names):
+    os.makedirs(out, exist_ok=True)
+    work = tempfile.mkdtemp(prefix="punks-motion-")
+    try:
+        fixture = os.path.join(work, "fixture")
+        generate(fixture)
+        # One after another: a busy disk would put the answers at other moments.
+        results = [motion_capture(exe, fixture, work, out, name) for name in names]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    body = []
+    for r in results:
+        bad = "".join(f'<p class="bad">{html.escape(p)}</p>' for p in r["problems"])
+        lines = []
+        for change in (r["series"] or {}).get("changes", []):
+            lines += [f'{change["from"]} to {change["to"]}:'] + ["  " + line for line in change["lines"]]
+        strip = f'<a href="{r["id"]}/motion.png"><img src="{r["id"]}/motion.png" loading="lazy"></a>' if r["series"] else ""
+        text = html.escape("\n".join(lines))
+        body.append(f'<h2>{r["id"]}</h2>{bad}{strip}<details><summary>what changed</summary><pre>{text}</pre></details>')
+    page(os.path.join(out, "index.html"), f"Punks in motion, {FRAMES} ms and at rest", "\n".join(body))
+    failed = [r for r in results if r["problems"]]
+    print(f"{len(results) - len(failed)}/{len(results)} changes are sound -> {os.path.join(out, 'index.html')}")
+    for r in failed:
+        for problem in r["problems"]:
+            print(f"FAILED {r['id']}: {problem}")
+    return 1 if failed else 0
 
 
 # --- Metrics -----------------------------------------------------------------
@@ -509,6 +608,7 @@ def compare(base, candidate, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scene", default="all", help="all, or names: " + ", ".join(SCENES))
+    parser.add_argument("--motion", action="store_true", help="check changes at several moments: " + ", ".join(MOTION))
     parser.add_argument("--matrix", choices=["required", "full"], default="required")
     parser.add_argument("--exe")
     parser.add_argument("--out", help="output folder (default out/design-review)")
@@ -524,12 +624,15 @@ def main():
         base, candidate = map(os.path.abspath, args.compare)
         compare(base, candidate, os.path.abspath(args.out or os.path.join(candidate, "compare")))
         return 0
-    names = list(SCENES) if args.scene == "all" else args.scene.split(",")
-    unknown = [n for n in names if n not in SCENES]
+    scenes = MOTION if args.motion else SCENES
+    names = list(scenes) if args.scene == "all" else args.scene.split(",")
+    unknown = [n for n in names if n not in scenes]
     if unknown:
         parser.error(f"unknown scene {', '.join(unknown)}")
     exe = os.path.abspath(args.exe) if args.exe else find_exe()
     out = os.path.abspath(args.out or os.path.join(ROOT, "out", "design-review"))
+    if args.motion:
+        return motion_run(exe, os.path.abspath(args.out or os.path.join(ROOT, "out", "motion-review")), names)
     jobs = [(name, *BASE) for name in names] if args.extra else plan(names, args.matrix)
     results = run(exe, out, jobs, args.label, args.renderer)
     failed = any(r["problem"] for r in results)

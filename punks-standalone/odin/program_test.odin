@@ -562,11 +562,7 @@ exits :: proc(f: ^Library_Fixture) -> int { return alicorn.motion_exit_stats(f.h
 
 // settle lets the workspace finish its change.
 settle :: proc(t: ^testing.T, f: ^Library_Fixture, loc := #caller_location) {
-	for _ in 0..<60 {
-		if !moving(f) { return }
-		testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok, loc=loc)
-	}
-	testing.expect(t, false, "the workspace never settled", loc=loc)
+	testui.expect_settled(t, &f.h, within=960*time.Millisecond, loc=loc)
 }
 
 // explore lists the sounds like that row's.
@@ -595,7 +591,9 @@ test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing
 	if !fixture_open(t, &f) { return }
 	defer fixture_close(&f)
 	if !until(t, &f, "the folder lists", browsing) { return }
-	deck := deck_bounds(&f)
+	select_row_by_name(t, &f, "bright.wav")
+	before := testui.moment(&f.h)
+	defer testui.moment_destroy(&before)
 	if !explore(t, &f, "bright.wav") { return }
 
 	// Every frame of the change keeps the deck where it was.
@@ -604,21 +602,19 @@ test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing
 	_, sidebar := alicorn.node_by_key(rt, alicorn.key_string("library-sidebar"), .Container)
 	testing.expect(t, !sidebar && f.app.folder_node == 0, "the folders take no input")
 	testing.expect(t, moving(&f) && exits(&f) > 0, "the change takes time")
-	for _ in 0..<5 {
-		if !testing.expect_value(t, testui.advance_time(&f.h, 16*time.Millisecond), testui.Status.Ok) { return }
-		testing.expect_value(t, f.h.last_turn.descriptions, 0)
-		testing.expect_value(t, deck_bounds(&f), deck)
-		for command in rt.display {
-			if command.owner == deck_node(&f) { testing.expect(t, command.translation == {} && command.opacity == 1, "the deck stays") }
-		}
-	}
-	testing.expect(t, moving(&f), "it is half way")
+	described := f.h.description_epoch
+	if !testui.expect_still(t, &f.h, "audition-deck", during=80*time.Millisecond, since=&before) { return }
+	midway := testui.moment(&f.h)
+	defer testui.moment_destroy(&midway)
+	testing.expect(t, len(midway.moving) > 0, "it is half way")
+	testing.expect_value(t, midway.description, described)
+	testing.expect_value(t, len(testui.moment_ghosts(midway)), 0)
 	// Turned back half way, the folders return from where they are.
 	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
 	if !until(t, &f, "the folder returns", browsing) { return }
 	testing.expect(t, exits(&f) > 0, "the map and the comparison leave in turn")
 	settle(t, &f)
-	testing.expect_value(t, deck_bounds(&f), deck)
+	testui.expect_still(t, &f.h, "audition-deck", since=&before)
 	testing.expect_value(t, f.app.state.selected.name, "bright.wav")
 	testing.expect(t, map_node(f.h.runtime) == 0, "nothing of the map is left")
 
@@ -628,7 +624,7 @@ test_program_similar_workspace_opens_turns_back_and_restores :: proc(t: ^testing
 	testing.expect(t, map_node(f.h.runtime) != 0, "the map is there")
 	testing.expect(t, f.app.folder_node == 0, "the folders are folded away")
 	testing.expect_value(t, len(f.app.sound_map.points), f.app.state.total)
-	testing.expect_value(t, deck_bounds(&f), deck)
+	testui.expect_still(t, &f.h, "audition-deck", since=&before)
 	// At rest it asks for no more frames, and holds nothing of what left.
 	testing.expect(t, alicorn.motion_exit_stats(rt).resources == 0 && kept(&f) == 0, "no exit or motion is kept")
 	builds := f.app.builds
@@ -1611,4 +1607,25 @@ test_paths_leave_the_application_as_people_write_them :: proc(t: ^testing.T) {
 	testing.expect_value(t, path_plain(`\\?\UNC\server\a.wav`), `\\server\a.wav`)
 	testing.expect_value(t, path_plain(`\\?\Volume{1}\a.wav`), `\\?\Volume{1}\a.wav`)
 	testing.expect_value(t, path_plain("/home/a.wav"), "/home/a.wav")
+}
+
+// Turning a change round goes on from what is on screen, without a jump, and it comes
+// to rest with nothing left to wait for.
+@(test)
+test_program_settings_turn_back_without_a_jump :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	settle(t, &f)
+	expect_click(t, &f, "Settings")
+	testui.expect_no_jump(t, &f.h, 90, during=70*time.Millisecond)
+	for _ in 0..<3 {
+		midway := testui.moment(&f.h)
+		defer testui.moment_destroy(&midway)
+		if f.app.settings_open { _ = testui.press_key(&f.h, .Escape) } else { expect_click(t, &f, "Settings") }
+		testui.expect_no_jump(t, &f.h, 1, since=&midway)
+		testui.expect_no_jump(t, &f.h, 90, during=40*time.Millisecond)
+	}
+	testui.expect_settled(t, &f.h, within=1*time.Second)
 }
