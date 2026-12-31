@@ -31,6 +31,7 @@ COMMAND_RANGE_START :: alicorn.Action_ID(0x504B0011)
 COMMAND_RANGE_END :: alicorn.Action_ID(0x504B0012)
 COMMAND_RANGE_CLEAR :: alicorn.Action_ID(0x504B0013)
 COMMAND_ZOOM_PAIR :: alicorn.Action_ID(0x504B0014)
+COMMAND_NEAR :: alicorn.Action_ID(0x504B0015)
 COMMAND_AXIS :: 0x504B0020 // and the measurements after it
 
 similar_strokes := [][]alicorn.Binding_Key{{{key=.S}}}
@@ -39,6 +40,7 @@ back_strokes := [][]alicorn.Binding_Key{{{key=.Left, modifiers={.Alt}}}}
 forward_strokes := [][]alicorn.Binding_Key{{{key=.Right, modifiers={.Alt}}}}
 reference_strokes := [][]alicorn.Binding_Key{{{key=.A}}}
 match_strokes := [][]alicorn.Binding_Key{{{key=.B}}}
+near_strokes := [][]alicorn.Binding_Key{{{key=.N}}}
 use_strokes := [][]alicorn.Binding_Key{{{key=.R}}}
 settings_strokes := [][]alicorn.Binding_Key{{{key=.Comma, modifiers={.Primary}}}}
 search_strokes := [][]alicorn.Binding_Key{{{key=.F, modifiers={.Primary}}}}
@@ -60,6 +62,7 @@ bindings_init :: proc(app: ^App) {
 		{command=COMMAND_PLAY_REFERENCE, strokes=reference_strokes, scope="Global", description="Listen to A"},
 		{command=COMMAND_PLAY_MATCH, strokes=match_strokes, scope="Global", description="Listen to B"},
 		{command=COMMAND_USE_MATCH, strokes=use_strokes, scope="Global", description="Use B as the reference"},
+		{command=COMMAND_NEAR, strokes=near_strokes, scope="Global", description="List only what lies near B on the map"},
 		{command=COMMAND_ZOOM_IN, strokes=zoom_in_strokes, scope="Global", description="Zoom in"},
 		{command=COMMAND_ZOOM_IN, strokes=zoom_plus_strokes, scope="Global", description="Zoom in"},
 		{command=COMMAND_ZOOM_OUT, strokes=zoom_out_strokes, scope="Global", description="Zoom out"},
@@ -85,7 +88,7 @@ bindings_update :: proc(app: ^App, rt: ^alicorn.Runtime) {
 }
 
 // The first bindings are keys that also type.
-LETTER_BINDINGS :: 13
+LETTER_BINDINGS :: 14
 
 similar_open :: proc(app: ^App) -> bool { return len(app.state.similar.status) > 0 }
 
@@ -177,6 +180,7 @@ on_command :: proc(app: ^App, window: ui.Application_Context, command: alicorn.A
 	case COMMAND_PLAY_MATCH:
 		if app.state.similar.listed && len(app.state.selected.path) > 0 { send(app, Command{op="play_file", path=app.state.selected.path}) }
 	case COMMAND_USE_MATCH: use_match(app)
+	case COMMAND_NEAR: pick_near(app, ui.runtime_of(window), app.state.selected.path)
 	case COMMAND_SETTINGS:
 		settings_toggle(app, ui.runtime_of(window), from_keyboard=true)
 		ui.invalidate(window, "the settings opened or closed")
@@ -214,6 +218,7 @@ render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 	if menu, open := ui.context_menu_begin(ctx, "sound-row-menu"); open {
 		exploring := app.state.similar.listed
 		ui.context_menu_item(ctx, COMMAND_FIND_SIMILAR, "Use as reference" if exploring else "Find similar")
+		if exploring && app.workspace.map_fits { ui.context_menu_item(ctx, COMMAND_NEAR, "List only what is near it") }
 		ui.context_menu_item(ctx, COMMAND_PLAY_ROW, "Play")
 		ui.context_menu_item(ctx, COMMAND_FAVORITE, "Remove from favorites" if app.menu_favorite else "Add to favorites")
 		if exploring || app.state.favorites_listed || len(app.state.query) > 0 {
@@ -223,6 +228,8 @@ render_overlays :: proc(app: ^App, ctx: ^ui.UI) {
 		switch ui.context_menu_end(ctx, menu) {
 		case COMMAND_FIND_SIMILAR:
 			find_similar(app, app.menu_path)
+		case COMMAND_NEAR:
+			pick_near(app, ctx.runtime, app.menu_path)
 		case COMMAND_PLAY_ROW:
 			send(app, Command{op="play_file", path=app.menu_path})
 		case COMMAND_FAVORITE:

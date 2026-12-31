@@ -191,6 +191,9 @@ Similar :: struct {
 	map_: Resource `json:"map"`,
 	reference_shape: Map_Shape,
 	can_go_back, can_go_forward: bool,
+	// How many were found, how many of those the person picked, which are then the
+	// only ones listed, and how many of these are favorites.
+	found, picked, picked_favorites: int,
 }
 
 Indexing :: struct {
@@ -243,6 +246,7 @@ Command :: struct {
 	tab_id: u64,
 	tab_target_id: u64,
 	after: bool,
+	picks: []int `json:"picks,omitempty"`, // of the sounds found, by rank
 	part: string `json:"part,omitempty"`,
 	kinds: []string `json:"kinds,omitempty"`,
 	min_seconds: f64 `json:"min_seconds,omitempty"`,

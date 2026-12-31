@@ -488,6 +488,83 @@ fn closing_similar_sounds_returns_to_the_place_in_a_long_folder() {
 }
 
 #[test]
+fn picked_sounds_are_the_only_ones_listed_until_others_are() {
+    let f = Fixture::new(0);
+    for i in 0..8 {
+        std::fs::write(f.0.join(format!("{i}.wav")), tone(60.0 + 9.0 * i as f32)).unwrap();
+    }
+    let c = Client::new();
+    c.open(&f);
+    c.send(json!({"v":1,"op":"index_sounds"}));
+    c.wait(|s| s.indexing.indexed && !s.indexing.active);
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("0.wav")}));
+    let s = c.wait(|s| s.similar.listed && s.total == 7).1;
+    assert_eq!((s.similar.found, s.similar.picked), (7, 0));
+    let map = c.map(s.similar.map);
+    let ranks: Vec<_> = map.points.iter().map(|p| (p.index, p.rank)).collect();
+    assert_eq!(ranks, (0..7).map(|i| (i as i64, i)).collect::<Vec<_>>());
+
+    let picks = |s: &punks_caliber::State, ranks: &[usize]| {
+        c.send(json!({"v":1,"op":"pick","picks":ranks,"listing_revision":s.listing_revision}))
+    };
+    picks(&s, &[4, 1, 5]);
+    let s = c.wait(|s| s.similar.picked == 3).1;
+    assert_eq!((s.total, s.similar.found, s.selected_index), (3, 7, 0));
+    let w = c.window(s.entries);
+    let listed: Vec<_> = w.entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(
+        listed,
+        [1, 4, 5].map(|r: usize| map.points[r].name.clone()),
+        "closest first"
+    );
+    // The map keeps all of them, and says which are listed.
+    let now = c.map(s.similar.map);
+    let rows: Vec<_> = now.points.iter().map(|p| p.index).collect();
+    assert_eq!(rows, [-1, 0, -1, -1, 1, 2, -1]);
+
+    // They step in turn, and are marked together.
+    c.send(json!({"v":1,"op":"step","delta":1}));
+    let s = c.wait(|s| s.selected_index == 1).1;
+    assert_eq!(s.selected.name, map.points[4].name);
+    c.send(json!({"v":1,"op":"favorite_picked","after":true}));
+    let s = c.wait(|s| s.favorite_count == 3).1;
+    assert_eq!(s.similar.picked_favorites, 3);
+
+    // Another ranking of the same search keeps them; a stale one is refused.
+    picks(&s, &[99]);
+    c.wait(|s| s.error.contains("out of bounds"));
+    c.send(json!({"v":1,"op":"find_similar","part":"attack"}));
+    let ready = |s: &punks_caliber::State| s.similar.status == "ready";
+    let s = c
+        .wait(|s| ready(s) && s.similar.part == punks_core::MatchPart::Attack)
+        .1;
+    assert_eq!((s.similar.picked, s.total), (3, 3));
+    assert_eq!(s.selected.name, map.points[4].name);
+
+    // Choosing one that is listed keeps them, and one beside them lists all.
+    let now = c.map(s.similar.map);
+    let choose = |p: &punks_caliber::MapPoint| {
+        c.send(json!({"v":1,"op":"choose","index":p.rank,"id":p.id,"listing_revision":s.listing_revision}))
+    };
+    choose(now.points.iter().find(|p| p.index == 2).unwrap());
+    assert_eq!(c.wait(|s| s.selected_index == 2).1.similar.picked, 3);
+    let other = now.points.iter().find(|p| p.index < 0).unwrap();
+    choose(other);
+    let s = c.wait(|s| s.similar.picked == 0).1;
+    assert_eq!((s.total, s.selected_index), (7, other.rank as i64));
+    assert_eq!(s.selected.name, other.name);
+
+    // Another reference is another search.
+    picks(&s, &[0, 1]);
+    c.wait(|s| s.similar.picked == 2);
+    c.send(json!({"v":1,"op":"find_similar","path":f.0.join("5.wav")}));
+    let s = c
+        .wait(|s| ready(s) && s.similar.reference.ends_with("5.wav"))
+        .1;
+    assert_eq!((s.similar.picked, s.total), (0, 7));
+}
+
+#[test]
 fn settings_are_published_and_refused_when_unknown() {
     let c = Client::new();
     let s = c.wait(|s| s.ready).1;

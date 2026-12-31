@@ -114,6 +114,8 @@ SCENES = {
     # The wheel goes in on a place, so these are where one of them is, or neither.
     "map-away-one": ("Drum kits", SIMILAR + click("Zoom the map in") * 7 + click("Show B on the map") + AWAY, {}),
     "map-away-both": ("Drum kits", SIMILAR + ["--scroll", "330,480,9"] * 4 + AWAY, {}),
+    # What lies near B is all that is listed.
+    "map-picked": ("Drum kits", SIMILAR + press("n") + wait("List all the matches again") + REPLAY + AWAY, {}),
     "map-pair": ("Drum kits", SIMILAR + click("Fit the comparison") + AWAY, {}),
     # The other measurements an axis can have.
     "map-axes": ("Drum kits", SIMILAR + click("Measure across: Attack") + click("Brightness") + click("Measure up: Tail") + click("Active duration") + AWAY, {}),

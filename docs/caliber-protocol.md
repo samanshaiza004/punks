@@ -57,6 +57,9 @@ rejected.
 | `back` / `forward` | — | Return to the folder shown before, or after, this one. |
 | `show_favorites` / `close_favorites` | — | List the favorites in place of the folder, or return to it. |
 | `favorite` | `path`, `after` | Mark a sound as a favorite, or with `after` false remove the mark. |
+| `pick` | `picks`, `listing_revision`, `path` | List only these of the similar sounds, by their `rank` on the map, or without any all of them again, and select the file `path` if given. They stay while the same reference is ranked another way. |
+| `choose` | `index`, `id`, `listing_revision`, `audition` | Select a similar sound by its `rank`. One that is not listed lists all of them again. |
+| `favorite_picked` | `after` | Mark all of those picked as favorites, or remove the marks. |
 | `close_similar` | — | Return to the listing the search covered. |
 | `reveal` | `path` | Open the folder of a file with the file selected. |
 | `settings` | `settings` | Replace and save the person's settings: `restore_session`, `density` (`compact`, `comfortable`, `spacious`), `reduce_motion`, `preview_on_click`, `preview_on_keys`, `loop_preview`, `skip_silence`, `show_waveforms`, `show_size`, `spread_map`, `always_on_top`. The state publishes them as `settings`. |
@@ -131,8 +134,10 @@ search runs. Similarity scores are not published, because they are not calibrate
 `tail_ms`, `active_ms` (how long it sounds, without the silence around it),
 `brightness_hz` (the power-weighted mean frequency), `low` (the share of its power
 below 200 Hz) and a few `levels` for a small drawing. The map has one point for every
-listed sound whose shape is known, with its `path`, closest first, under the `listing_revision` it
-belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
+sound found whose shape is known, with its `path`, closest first, under the `listing_revision` it
+belongs to: `rank` is its place among those found, and `index` its row, or -1 while it is not
+listed. `found` counts them, `picked` those the person picked, which are then the only ones
+listed (0 when nothing is), and `picked_favorites` the favorites of these. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
 last finished one in `report`, including what it left out. `report.unreadable` is

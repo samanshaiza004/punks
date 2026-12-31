@@ -107,6 +107,9 @@ and how long they fade; Up and Down, or a click on the map, audition them. The
 map can also go by active duration, brightness or low end: press the name on an axis,
 and watch each sound go to its new place.
 With the keyboard on the map the arrows go to the sound that lies that way.
+Hold Shift and draw around some of the sounds, or press N for those near B, and only they
+are listed: step through them, mark them all as favorites, or drag them all out. Shift adds
+more, Ctrl takes away, and Escape lists every match again.
 The wheel goes in on a place and a drag on empty ground moves the map, which then stays where you put
 it. An A or B outside what it shows is marked at its edge, on the line between the two;
 press the mark to go there. Shift+F, A–B, or a double click on that line shows both, and

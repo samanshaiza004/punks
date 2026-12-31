@@ -703,7 +703,7 @@ test_program_explores_from_match_to_match_and_back :: proc(t: ^testing.T) {
 	testing.expect(t, near, "there is a sound there")
 	name := strings.clone(expected.name, context.temp_allocator)
 	testing.expect_value(t, pointer(&f, .Move, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
-	testing.expect_value(t, f.app.map_hover, expected.index)
+	testing.expect_value(t, f.app.map_hover_row, expected.index)
 	testing.expect_value(t, pointer(&f, .Down, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
 	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+at.x, info.bounds.y+at.y), testui.Status.Ok)
 	wait_selected(t, &f, name)
@@ -1368,7 +1368,7 @@ test_program_spreads_a_crowd_and_puts_it_back :: proc(t: ^testing.T) {
 	target := app.sound_map.points[crowd.members[4]]
 	name := strings.clone(target.name, context.temp_allocator)
 	rest(t, &f, origin+spots[4])
-	testing.expect_value(t, app.map_hover, target.index)
+	testing.expect_value(t, app.map_hover, target.rank)
 	testing.expect(t, app.map_spread.open && app.map_spread.middle == crowd.middle)
 	testing.expect_value(t, pointer(&f, .Down, origin.x+spots[4].x, origin.y+spots[4].y), testui.Status.Ok)
 	testing.expect_value(t, pointer(&f, .Up, origin.x+spots[4].x, origin.y+spots[4].y), testui.Status.Ok)
@@ -1702,4 +1702,113 @@ test_program_settings_turn_back_without_a_jump :: proc(t: ^testing.T) {
 		testui.expect_no_jump(t, &f.h, 90, during=40*time.Millisecond)
 	}
 	testui.expect_settled(t, &f.h, within=1*time.Second)
+}
+
+// Drawn around with Shift, sounds are picked: the list has only those, until Escape.
+// Without a pointer it is what lies within a number of the chosen one.
+@(test)
+test_program_picks_a_neighbourhood_of_the_map :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	for i in 0..<8 {
+		path, _ := filepath.join({f.root, "Kicks", fmt.tprintf("zz %d.wav", i)}, context.temp_allocator)
+		write_tone(t, path, 90*f64(1+i), 0.05+0.04*f64(i))
+	}
+	if !explore(t, &f, "bright.wav") { return }
+	if !until(t, &f, "the map is measured", map_current) { return }
+	settle(t, &f)
+	app, rt := &f.app, f.h.runtime
+	found := app.state.total
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	size, origin := [2]f32{info.bounds.w, info.bounds.h}, [2]f32{info.bounds.x, info.bounds.y}
+	place :: proc(app: ^App, p: Map_Point, size: [2]f32) -> [2]f32 {
+		range, _ := map_range(app)
+		return map_place(app.map_view, range, map_shape_of(p), size).at
+	}
+	// A square about one of them that has some of the others too, but not all.
+	low, high: [2]f32
+	inside, other := 0, -1
+	search: for reach := f32(40); reach < 400; reach += 20 {
+		for pivot in app.sound_map.points {
+			at := place(app, pivot, size)
+			low = {max(20, at.x-reach), max(56, at.y-reach)}
+			high = {min(size.x-20, at.x+reach), min(size.y-44, at.y+reach)}
+			inside, other = 0, -1
+			for p, i in app.sound_map.points {
+				q := place(app, p, size)
+				if q.x > low.x && q.y > low.y && q.x < high.x && q.y < high.y { inside += 1 } else { other = i }
+			}
+			if inside > 1 && other >= 0 { break search }
+		}
+	}
+	if !testing.expectf(t, inside > 1 && inside < found, "%d of %d lie together", inside, found) { return }
+	center := app.map_view.center
+	low, high = low+origin, high+origin
+	path := [?][2]f32{{low.x, high.y}, low, {high.x, low.y}, high}
+	testing.expect_value(t, testui.drag_through(&f.h, path[:], {shift=true}), testui.Status.Ok)
+	if !until(t, &f, "they are picked", picked) { return }
+	testing.expect_value(t, app.state.similar.picked, inside)
+	testing.expect_value(t, app.state.total, inside)
+	testing.expect_value(t, app.map_view.center, center)
+	testing.expect_value(t, len(app.sound_map.points), found)
+	said := testui.find(&f.h, {name=fmt.tprintf("%d of %d sounds picked", inside, found), match_name=true})
+	defer testui.destroy_find_result(&said)
+	testing.expect(t, said.match == .Unique && said.element.role == .Status)
+
+	// Ctrl and a click takes one away, Shift and a click adds one.
+	want :: proc(t: ^testing.T, f: ^Library_Fixture, count: int, what: string) {
+		for _ in 0..<400 {
+			if f.app.state.similar.picked == count { break }
+			if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(5*time.Millisecond) }
+		}
+		testing.expect_value(t, f.app.state.similar.picked, count)
+		testing.expect(t, f.app.state.similar.picked == count, what)
+	}
+	away := origin+place(app, app.sound_map.points[other], size)
+	testing.expect_value(t, testui.drag_through(&f.h, {away}, {shift=true}), testui.Status.Ok)
+	want(t, &f, inside+1, "one was added")
+	settle(t, &f)
+	testing.expect_value(t, testui.drag_through(&f.h, {away}, {control=true}), testui.Status.Ok)
+	want(t, &f, inside, "and taken away")
+
+	// Moving the map, or measuring otherwise, keeps them.
+	map_zoom_to(&app.map_view, 2)
+	map_axis_choose(app, 0, .Brightness)
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	settle(t, &f)
+	testing.expect_value(t, app.state.similar.picked, inside)
+
+	// Dragged from over the list, all of them go.
+	row, _ := alicorn.node_by_key(rt, alicorn.key_string("picked-count"), .Text)
+	if box, ok := alicorn.node_info(rt, row); testing.expect(t, ok, "the count is shown") {
+		at := [2]f32{box.bounds.x+4, box.bounds.y+box.bounds.h/2}
+		testing.expect_value(t, testui.drag_through(&f.h, {at, at+{30, 0}}), testui.Status.Ok)
+		testing.expect_value(t, len(testui.dragged_files(&f.h)), inside)
+	}
+	expect_click(t, &f, "Add the picked sounds to favorites")
+	if !until(t, &f, "they are favorites", proc(app: ^App) -> bool { return app.state.similar.picked_favorites == app.state.similar.picked }) { return }
+
+	// Escape lists all of them, and is still in the similar sounds.
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	want(t, &f, 0, "nothing is picked")
+	testing.expect(t, app.state.similar.listed && app.state.total == found)
+	settle(t, &f)
+
+	// Everything near the chosen one, and further with a larger number.
+	testing.expect_value(t, testui.press_key(&f.h, .N), testui.Status.Ok)
+	if !until(t, &f, "what is near is picked", picked) { return }
+	settle(t, &f)
+	near := app.state.similar.picked
+	chosen := strings.clone(app.state.selected.path, context.temp_allocator)
+	field := testui.find(&f.h, {name="Reach on the map", match_name=true})
+	defer testui.destroy_find_result(&field)
+	if !testing.expect(t, field.match == .Unique && alicorn.focus(rt, field.element.visual_node), "the reach is a number") { return }
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	testing.expect_value(t, testui.type_text(&f.h, "100"), testui.Status.Ok)
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	for _ in 0..<200 { if app.state.similar.picked > near { break }; if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) } else { time.sleep(5*time.Millisecond) } }
+	testing.expectf(t, app.state.similar.picked > near, "%d, then %d", near, app.state.similar.picked)
+	testing.expect_value(t, app.state.selected.path, chosen)
 }

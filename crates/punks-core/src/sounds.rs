@@ -2,7 +2,7 @@
 //! worker that answers one search at a time, and indexing in the background.
 //! What is compared and how is [`crate::similarity`]'s business.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -67,7 +67,15 @@ pub struct SimilarSearch {
     pub reference_shape: Option<Shape>,
     /// Length of its sounding part.
     pub reference_active_ms: f64,
+    /// Everything found, closest first.
+    pub(crate) found: Vec<SimilarSound>,
+    /// The only ones listed, if the person picked some. See [`pick`](Self::pick).
+    picked: Option<HashSet<PathBuf>>,
+    /// What is listed, and where each is in `found`.
     pub(crate) sounds: Vec<SimilarSound>,
+    ranks: Vec<usize>,
+    /// Changes when other sounds of those found are listed.
+    arranged: u32,
     pub(crate) entries: Vec<FileEntry>,
     pub(crate) selected: Option<usize>,
     /// Whether there are results to list. Until then the tab shows what it did.
@@ -87,8 +95,74 @@ pub struct SimilarSearch {
 }
 
 impl SimilarSearch {
+    /// What is listed, in that order.
     pub fn sounds(&self) -> &[SimilarSound] {
         &self.sounds
+    }
+
+    /// Everything found, closest first, whatever is listed of it.
+    pub fn found(&self) -> &[SimilarSound] {
+        &self.found
+    }
+
+    /// The row of each sound in [`found`](Self::found), if it is listed.
+    pub fn rows_of_found(&self) -> Vec<Option<usize>> {
+        let mut rows = vec![None; self.found.len()];
+        for (row, &rank) in self.ranks.iter().enumerate() {
+            rows[rank] = Some(row);
+        }
+        rows
+    }
+
+    /// How many the person picked. `None` lists everything.
+    pub fn picked(&self) -> Option<usize> {
+        self.picked.as_ref().map(|_| self.sounds.len())
+    }
+
+    /// List only these of [`found`](Self::found), or everything again for none.
+    /// They are kept by file, so they outlive another ranking of the same search.
+    pub(crate) fn pick(&mut self, ranks: &[usize], select: Option<PathBuf>) {
+        let paths = ranks.iter().filter_map(|&i| self.found.get(i));
+        let paths: HashSet<PathBuf> = paths.map(|s| s.entry.path.clone()).collect();
+        self.picked = (!paths.is_empty()).then_some(paths);
+        self.arrange(select);
+    }
+
+    /// Select a sound of [`found`](Self::found). One that is not listed ends the
+    /// picking, as a click beside a selection does.
+    pub(crate) fn choose(&mut self, rank: usize) {
+        let Some(sound) = self.found.get(rank) else {
+            return;
+        };
+        let path = sound.entry.path.clone();
+        if self.picked.as_ref().is_some_and(|p| !p.contains(&path)) {
+            self.picked = None;
+            self.arrange(Some(path));
+        } else {
+            self.selected = self.ranks.iter().position(|&r| r == rank);
+        }
+    }
+
+    /// Bring the rows in line with what was found and picked. What was selected
+    /// stays so if it is listed; otherwise the closest is, unheard.
+    fn arrange(&mut self, select: Option<PathBuf>) {
+        let selected = self.selected.and_then(|i| self.entries.get(i));
+        let selected = select.or(selected.map(|e| e.path.clone()));
+        let found = self.found.iter().enumerate();
+        self.ranks = found
+            .filter(|(_, s)| {
+                let picked = self.picked.as_ref();
+                picked.is_none_or(|p| p.contains(&s.entry.path))
+            })
+            .map(|(rank, _)| rank)
+            .collect();
+        let listed = self.ranks.iter().map(|&rank| self.found[rank].clone());
+        self.sounds = listed.collect();
+        self.entries = self.sounds.iter().map(|s| s.entry.clone()).collect();
+        self.selected = selected
+            .and_then(|path| self.entries.iter().position(|e| e.path == path))
+            .or((!self.entries.is_empty()).then_some(0));
+        self.arranged = self.arranged.wrapping_add(1);
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -100,9 +174,9 @@ impl SimilarSearch {
     }
 
     /// Changes with [`revision`](Self::revision) or when a sound's shape arrives.
-    pub fn shapes_revision(&self) -> (u64, bool, u32) {
-        let (ticket, ready) = self.revision();
-        (ticket, ready, self.shapes_revision)
+    pub fn shapes_revision(&self) -> (u64, bool, u32, u32) {
+        let (ticket, ready, arranged) = self.revision();
+        (ticket, ready, arranged, self.shapes_revision)
     }
 
     /// Note what is selected now, for when the person comes back here.
@@ -116,8 +190,9 @@ impl SimilarSearch {
     }
 
     /// Changes whenever the listed results may have.
-    pub fn revision(&self) -> (u64, bool) {
-        (self.ticket, self.status == SimilarStatus::Ready)
+    pub fn revision(&self) -> (u64, bool, u32) {
+        let ready = self.status == SimilarStatus::Ready;
+        (self.ticket, ready, self.arranged)
     }
 
     /// Keep the selected sound selected in the results that replace these.
@@ -127,7 +202,10 @@ impl SimilarSearch {
 
     /// Leave the previous results up while this search runs.
     pub(crate) fn keep_showing(&mut self, mut old: SimilarSearch) {
+        self.found = std::mem::take(&mut old.found);
+        self.picked = old.picked.take();
         self.sounds = std::mem::take(&mut old.sounds);
+        self.ranks = std::mem::take(&mut old.ranks);
         self.entries = std::mem::take(&mut old.entries);
         self.selected = old.selected;
         self.showing = old.showing;
@@ -154,17 +232,19 @@ impl SimilarSearch {
         self.showing = found.result.is_ok();
         match found.result {
             Ok(sounds) => {
-                self.entries = sounds.iter().map(|s| s.entry.clone()).collect();
-                self.sounds = sounds;
+                // Of the same reference those picked stay, as far as they are found.
+                self.picked = self.picked.take().filter(|p| {
+                    self.keep_selected && sounds.iter().any(|s| p.contains(&s.entry.path))
+                });
+                self.found = sounds;
                 // With nothing chosen before, the closest match is, unheard.
-                self.selected = selected
-                    .and_then(|path| self.entries.iter().position(|e| e.path == path))
-                    .or((!self.entries.is_empty()).then_some(0));
+                self.arrange(selected);
                 self.status = SimilarStatus::Ready;
             }
             Err(status) => {
-                self.entries.clear();
-                self.sounds.clear();
+                self.picked = None;
+                self.found.clear();
+                self.arrange(None);
                 self.status = status;
             }
         }
@@ -400,6 +480,10 @@ impl SoundWorker {
             reference_seconds: 0.0,
             reference_shape: None,
             reference_active_ms: 0.0,
+            found: Vec::new(),
+            picked: None,
+            ranks: Vec::new(),
+            arranged: 0,
             sounds: Vec::new(),
             entries: Vec::new(),
             selected: None,

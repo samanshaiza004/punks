@@ -162,7 +162,7 @@ punks_entry_button :: proc(
 	_ = alicorn.tooltip(ctx, item.name)
 	if !item.directory { drag_out(app, ctx, item.path) }
 
-	if selected || app.map_hover == position && app.state.similar.listed {
+	if selected || app.map_hover_row == position && app.state.similar.listed {
 		edge := ui.box(ctx, key="entry-edge", width=3, height=height, fill=ui.rgb(PLAY if selected else HOVER))
 		_ = alicorn.position_child(ctx, edge, alicorn.positioned(-ROW_PADDING, -ROW_PADDING))
 	}
@@ -246,6 +246,7 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 	if ui.panel(ctx, key=alicorn.key_string("results-surface"), height=-1, grow=1, clip=true,
 		fill=ui.rgb(PAPER), label="Audio files") {
 		empty := app.state.total == 0 && !app.state.searching
+		render_picked(app, ctx)
 		if !empty {
 			render_result_headings(app, ctx, columns)
 			focused := app.list_node != 0 && ctx.runtime.focus_visible && alicorn.focused_node(ctx.runtime) == app.list_node
@@ -397,8 +398,8 @@ star_at :: proc(app: ^App, rt: ^alicorn.Runtime, row: alicorn.Node_ID, x: f32) -
 
 // drag_out makes what was just described a place to drag the sound's file from,
 // into another application. The file goes whole: a part has no file of its own.
-drag_out :: proc(app: ^App, ctx: ^ui.UI, path: string, target: ui.Canvas_Target_ID = 0) {
-	switch ui.drag_file(ctx, path, target=target) {
+drag_out :: proc(app: ^App, ctx: ^ui.UI, paths: ..string, target: ui.Canvas_Target_ID = 0) {
+	switch ui.drag_file(ctx, ..paths, target=target) {
 	case .None:
 	case .Copied, .Refused, .Cancelled: app.file_drag_problem = ""
 	case .Unavailable: app.file_drag_problem = "Files cannot be dragged out on this system; copy the path instead"

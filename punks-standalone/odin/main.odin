@@ -46,6 +46,7 @@ App :: struct {
 	map_memory: [2]arena.Arena,
 	map_slot: int,
 	map_hover: int, // the match to show as pointed at, or -1; see map_hover_follow
+	map_hover_row: int, // its row, or -1
 	row_hover: int, // the match whose row is under the pointer, or -1
 	candidate: Candidate,
 	workspace: Workspace,
@@ -63,7 +64,7 @@ App :: struct {
 	menu_path: string,
 	menu_favorite: bool,
 	menu_axis: int, // 1 or 2 while the menu is for an axis of the map
-	bindings: [18]alicorn.Command_Binding,
+	bindings: [19]alicorn.Command_Binding,
 	// Where the library was when similar sounds covered it: its tab, how far it
 	// was scrolled, and the row that had the keyboard.
 	browse_tab: u64,
@@ -78,6 +79,7 @@ App :: struct {
 	map_scale: f32, // of its text when it was last described
 	map_axes: Maybe([2]Map_Axis), // none until chosen
 	map_spread: Map_Spread,
+	picking: Picking,
 	// The place on a row's waveform under the pointer, or pressed.
 	shape_hover, shape_press: Shape_Spot,
 	settings_open, settings_focus, motion_reduced: bool,
@@ -730,7 +732,7 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 		// On the map the arrows go to the sound that lies that way.
 		#partial switch key {
 		case .Up, .Down, .Return: return false
-		case .Escape: if app.map_view.pressed { return false }
+		case .Escape: if app.map_view.pressed || alicorn.canvas_area_active(rt) != 0 { return false }
 		}
 	}
 	#partial switch key {
@@ -778,6 +780,10 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 		if app.settings_open {
 			settings_toggle(app, rt)
 			ui.invalidate(window, "the settings were closed")
+			return true
+		}
+		if picked(app) && exploring_wanted(app) {
+			pick_clear(app)
 			return true
 		}
 		if exploring_wanted(app) {
@@ -877,7 +883,7 @@ capture_start :: proc(app: ^App, window: ui.Application_Context) {
 // releases it after the host has returned.
 app_init :: proc(app: ^App) {
 	app.requested_offset = -1
-	app.map_hover, app.row_hover = -1, -1
+	app.map_hover, app.map_hover_row, app.row_hover = -1, -1, -1
 	bindings_init(app)
 	app.search, _ = ui.text_buffer("", context.allocator)
 	for index in 0..<2 {

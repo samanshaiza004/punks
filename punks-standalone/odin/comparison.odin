@@ -62,7 +62,7 @@ comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 	}
 	if map_current(app) {
 		for p in app.sound_map.points {
-			if i64(p.index) == app.state.selected_index { b.shape = map_shape_of(p) }
+			if map_chosen(app, p) { b.shape = map_shape_of(p) }
 		}
 	}
 	return

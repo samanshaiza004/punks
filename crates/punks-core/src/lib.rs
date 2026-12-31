@@ -1808,6 +1808,24 @@ impl SampleBrowser {
         self.similar().filter(|s| s.showing)
     }
 
+    /// List only these of the sounds [found](SimilarSearch::found), by their rank,
+    /// or all of them again for none. Selects the file given, if it is among them.
+    pub fn pick_similar(&mut self, ranks: &[usize], select: Option<PathBuf>) {
+        if self.similar_covering().is_some() {
+            let similar = self.active_mut().similar.as_mut().expect("checked above");
+            similar.pick(ranks, select);
+        }
+    }
+
+    /// Select a sound by its rank among those found, listed or not.
+    pub fn choose_similar(&mut self, rank: usize) {
+        if self.similar_covering().is_some() {
+            let similar = self.active_mut().similar.as_mut().expect("checked above");
+            similar.choose(rank);
+            self.last_error = None;
+        }
+    }
+
     /// Similar sounds behind [`rows`](Self::rows), when that is what it lists.
     pub fn similar_rows(&self) -> Option<&[SimilarSound]> {
         self.similar_covering().map(SimilarSearch::sounds)
@@ -1924,7 +1942,7 @@ impl SampleBrowser {
                 match answer {
                     sounds::Answer::Found(found) => similar.apply(found),
                     sounds::Answer::Shapes { shapes, .. } => {
-                        for (sound, shape) in similar.sounds.iter_mut().zip(shapes) {
+                        for (sound, shape) in similar.found.iter_mut().zip(shapes) {
                             sound.shape = shape;
                         }
                         similar.shapes_revision += 1;

@@ -37,7 +37,8 @@ Map_Shape :: struct {
 }
 
 Map_Point :: struct {
-	index: int,
+	index: int, // its row, or -1 while only others are listed
+	rank: int,  // among those found, closest first
 	id, name, path: string,
 	attack_ms, tail_ms, active_ms, brightness_hz, low: f64,
 	levels: []u8,
@@ -415,7 +416,7 @@ map_pair :: proc(app: ^App, size: [2]f32) -> (pair: Map_Pair) {
 	if shape := app.state.similar.reference_shape; len(shape.levels) > 0 { pair.a = mark(app, r, shape, size, low, high) }
 	if map_current(app) {
 		for p, i in app.sound_map.points {
-			if i64(p.index) == app.state.selected_index {
+			if map_chosen(app, p) {
 				pair.b_index = i
 				pair.b = mark(app, r, map_shape_of(p), size, low, high)
 			}
@@ -470,12 +471,13 @@ map_target_point :: proc(app: ^App, target: ui.Canvas_Target_ID) -> (point: Map_
 // map_hover_follow is the sound to show as pointed at: the one on the map, or the one
 // whose row the pointer is over.
 map_hover_follow :: proc(app: ^App, rt: ^alicorn.Runtime) {
-	app.map_hover = -1
+	app.map_hover, app.map_hover_row = -1, -1
 	if !app.state.similar.listed || !map_current(app) { return }
-	app.map_hover = app.row_hover
+	app.map_hover_row = app.row_hover
+	if app.row_hover >= 0 { for p in app.sound_map.points { if p.index == app.row_hover { app.map_hover = p.rank } } }
 	if node, target := alicorn.canvas_hovered(rt); node != 0 && node == map_node(rt) {
 		point, found := map_target_point(app, target)
-		app.map_hover = point.index if found else -1
+		app.map_hover, app.map_hover_row = point.rank if found else -1, point.index if found else -1
 	}
 }
 
@@ -613,14 +615,15 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 // map_events does what was asked of the map: a press chooses a sound and plays it when
 // it is let go, since it may become a drag of its file (see drag_out). A drag from
 // anywhere else moves the map, and a second press on the ground or on the line between A and B
-// fits the map to all of it or to the two.
+// fits the map to all of it or to the two. With Shift or Ctrl a drag draws around sounds
+// to pick them; see picking.odin.
 @(private="file")
 map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
 	view := &app.map_view
 	choose :: proc(app: ^App, target: ui.Canvas_Target_ID, audition: bool) {
 		point, found := map_target_point(app, target)
 		if !found { return }
-		send(app, Command{op="select", id=point.id, index=point.index, listing_revision=app.sound_map.listing_revision, audition=audition})
+		send(app, Command{op="choose", id=point.id, index=point.rank, listing_revision=app.sound_map.listing_revision, audition=audition})
 		app.keyboard_selection = true // bring its row into view
 	}
 	for event in ui.canvas_event_next(c) {
@@ -638,7 +641,13 @@ map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
 			map_center_limit(view, view.press_center)
 		case .Release:
 			view.pressed, view.panning = false, false
-			if event.target > MAP_CROWD && !event.dragged { choose(app, event.target, settings_now(app).preview_on_click) }
+			if event.target <= MAP_CROWD || event.dragged { continue }
+			if event.modifiers.shift || event.modifiers.control || event.modifiers.super {
+				// With the keys that select an area, a click is for one sound.
+				pick_change(app, {event.target}, .Add if event.modifiers.shift else .Remove)
+			} else { choose(app, event.target, settings_now(app).preview_on_click) }
+		case .Area:
+			if event.done { pick_change(app, ui.canvas_area_targets(c), event.operation) }
 		case .Cancel:
 			if view.panning { view.center = view.press_center }
 			view.pressed, view.panning = false, false
@@ -671,7 +680,7 @@ map_targets :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, pair: Map_Pair, 
 			if at == place.at && length_of(at-s.middle) < reach { continue points } // the crowd covers it
 		} else if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= size.x && at.y <= size.y { continue }
 		if at == place.at { ui.canvas_part_push(c, map_part_of(p.path), {at.x, at.y}) }
-		_ = ui.canvas_target(c, map_target_of(p), {at.x, at.y}, radius, p.name, -i32(i))
+		_ = ui.canvas_target(c, map_target_of(p), {at.x, at.y}, radius, p.name, -i32(i), pointer_only=p.index < 0)
 		if at == place.at { ui.canvas_part_pop(c) }
 	}
 }
@@ -750,8 +759,8 @@ spread_draw :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, size: [2]f32) ->
 		ui.circle(c, {true_place.x, true_place.y}, MAP_DOT, ui.rgb(WAVE))
 		ui.circle(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(PAPER))
 		glyph_draw(c, spot, p.levels, ui.rgb(WAVE))
-		if i64(p.index) == app.state.selected_index { ui.ring(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(CAND), 2) }
-		if p.index == app.map_hover {
+		if map_chosen(app, p) { ui.ring(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(CAND), 2) }
+		if p.rank == app.map_hover {
 			ui.ring(c, {spot.x, spot.y}, MAP_RING-2, ui.rgb(HOVER), 1.5)
 			at, name, over = spot, p.name, true
 		}
@@ -871,13 +880,14 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		node, target := ui.canvas_hovered(ctx)
 		point: Map_Point
 		if node == c.node { point, _ = map_target_point(app, target) }
-		drag_out(app, ctx, point.path, target)
+		drag_out(app, ctx, point.path, target=target)
 		selected: ui.Canvas_Target_ID
 		if map_current(app) {
-			for p in app.sound_map.points { if i64(p.index) == app.state.selected_index { selected = map_target_of(p) } }
+			for p in app.sound_map.points { if map_chosen(app, p) { selected = map_target_of(p) } }
 		}
 		_ = ui.canvas_targets(&c, {label="Map of similar sounds", description="The list has the same sounds, closest first",
-			current=selected, reach=MAP_REACH-MAP_GLYPH.x/2})
+			current=selected, reach=MAP_REACH-MAP_GLYPH.x/2,
+			area={shape=.Outline, with_modifier=true, color=ui.rgb(HOVER)}})
 		// First, since it can move the map.
 		map_events(app, &c, size)
 		by_hand = app.map_view.by_hand
@@ -903,12 +913,13 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			for p, i in app.sound_map.points {
 				place := map_place(view, range, map_shape_of(p), size)
 				at := place.at
-				if p.index == app.map_hover { hovered = i }
+				if p.rank == app.map_hover { hovered = i }
 				ui.canvas_part_push(&c, map_part_of(p.path), {at.x, at.y}, moves=!by_hand)
 				defer ui.canvas_part_pop(&c)
 				// One outside is only seen on its way there.
 				if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height { continue }
 				wave.a = 1-0.55*f32(i)/f32(max(1, len(app.sound_map.points)-1))
+				if p.index < 0 { wave.a *= 0.35 } // others are picked
 				if place.beyond != {} {
 					ui.circle(&c, {at.x, at.y}, MAP_DOT, wave)
 					beyond_draw(&c, at, place.beyond, wave)
@@ -1168,7 +1179,7 @@ map_zoom_keys :: proc(app: ^App, ctx: ^ui.UI, pair: Map_Pair, size: [2]f32, scal
 		{label="−", name="Zoom the map out", key="map-zoom-out", tip="Zoom out (wheel down, or −)", disabled=zoom <= MAP_ZOOM_LEAST},
 		{label="Fit", name="Fit the map", key="map-zoom-fit", tip="Show all the matches again (0, or double-click)", disabled=map_fitted(view^)},
 		{label="A–B", name="Fit the comparison", key="map-zoom-pair", tip="Show A and B, with what lies around them (Shift+F, or double-click the line between them)", disabled=!pair.a.exists || !pair.b.exists, width=PAIR_KEY_WIDTH*scale},
-		{label="+", name="Zoom the map in", key="map-zoom-in", tip="Zoom in (wheel up, or +); drag to move", disabled=zoom >= MAP_ZOOM_MOST},
+		{label="+", name="Zoom the map in", key="map-zoom-in", tip="Zoom in (wheel up, or +); drag to move, with Shift to draw around sounds and pick them", disabled=zoom >= MAP_ZOOM_MOST},
 	}
 	pressed, group, ok := segments(app, ctx, "map-zoom-group", keys[:], ZOOM_KEY_WIDTH, key_height, .Action, ui.rgb(BODY))
 	if ok {

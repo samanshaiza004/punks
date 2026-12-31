@@ -313,6 +313,8 @@ struct Command {
     #[serde(default)]
     max_seconds: f64,
     #[serde(default)]
+    picks: Vec<usize>,
+    #[serde(default)]
     settings: Option<Settings>,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -528,6 +530,12 @@ pub struct Similar {
     /// Whether there is a sound searched with before this one, or after it.
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// How many were found, and how many of them the person picked, which are then
+    /// the only ones listed. 0 when nothing is picked.
+    pub found: usize,
+    pub picked: usize,
+    /// How many of those picked are favorites.
+    pub picked_favorites: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -552,7 +560,10 @@ pub struct SoundMap {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MapPoint {
-    pub index: usize,
+    /// Its row, or -1 while only other sounds are listed.
+    pub index: i64,
+    /// Its place among the sounds found, closest first.
+    pub rank: usize,
     pub id: String,
     pub name: String,
     pub path: String,
@@ -826,7 +837,7 @@ struct Publication {
     reference_resource: Resource,
     reference_key: Option<(String, usize)>,
     map_resource: Resource,
-    map_key: Option<(u64, (u64, bool, u32))>,
+    map_key: Option<(u64, (u64, bool, u32, u32))>,
     favorites_revision: u64,
     /// The kinds of file in the listing, and the epoch they were gathered in.
     kinds: (u64, Vec<String>),
@@ -1138,11 +1149,13 @@ impl Publication {
             .similar()
             .filter(|_| b.similar_rows().is_some())
             .map(|s| (self.epoch, s.shapes_revision()));
-        let fresh_map = match b.similar_rows() {
-            Some(sounds) if self.map_key != map_key => {
-                let point = |(index, s): (usize, &punks_core::SimilarSound)| {
+        let fresh_map = match b.similar().filter(|_| map_key.is_some()) {
+            Some(similar) if self.map_key != map_key => {
+                let rows = similar.rows_of_found();
+                let point = |(rank, s): (usize, &punks_core::SimilarSound)| {
                     Some(MapPoint {
-                        index,
+                        index: rows[rank].map_or(-1, |row| row as i64),
+                        rank,
                         id: b.asset_identity(&s.entry.path),
                         name: text(&s.entry.name, 256),
                         path: path_text(&s.entry.path),
@@ -1152,7 +1165,12 @@ impl Publication {
                 let bytes = serde_json::to_vec(&SoundMap {
                     v: PROTOCOL,
                     listing_revision: self.epoch,
-                    points: sounds.iter().enumerate().filter_map(point).collect(),
+                    points: similar
+                        .found()
+                        .iter()
+                        .enumerate()
+                        .filter_map(point)
+                        .collect(),
                 })
                 .map_err(|_| CaliberStatus::Internal)?;
                 Some(t.resource(&bytes)?)
@@ -1185,6 +1203,12 @@ impl Publication {
             }
             .into(),
             library: path_text(&s.root),
+            found: s.found().len(),
+            picked: s.picked().unwrap_or(0),
+            picked_favorites: s.picked().map_or(0, |_| {
+                let picked = s.sounds().iter();
+                picked.filter(|s| b.is_favorite(&s.entry.path)).count()
+            }),
             waveform: match reference {
                 Some(_) => fresh_reference.unwrap_or(self.reference_resource),
                 None => Resource::default(),
@@ -1341,6 +1365,13 @@ impl Publication {
     fn old_window_key(&self) -> String {
         self.window_key.clone()
     }
+    fn of_this_listing(&self, revision: u64) -> Result<(), String> {
+        if revision == self.epoch {
+            return Ok(());
+        }
+        let now = self.epoch;
+        Err(format!("Stale listing revision {revision} (current {now})"))
+    }
     fn apply(&mut self, b: &mut SampleBrowser, c: Command) -> Result<(), String> {
         self.request = c.request_id;
         if c.v != PROTOCOL {
@@ -1447,6 +1478,39 @@ impl Publication {
                     b.select_row(c.index);
                     if c.audition && !is_dir {
                         b.play_selected_from(c.seconds);
+                    }
+                }
+            }
+            // `picks` are ranks among the sounds found; none lists them all again.
+            "pick" => {
+                self.of_this_listing(c.listing_revision)?;
+                let found = b.similar().map_or(0, |s| s.found().len());
+                if c.picks.iter().any(|&rank| rank >= found) {
+                    return Err("A picked sound is out of bounds".into());
+                }
+                let select = (!c.path.is_empty()).then(|| PathBuf::from(&c.path));
+                b.pick_similar(&c.picks, select);
+            }
+            // `index` is a rank among the sounds found, listed or not.
+            "choose" => {
+                self.of_this_listing(c.listing_revision)?;
+                let sound = b.similar().and_then(|s| s.found().get(c.index));
+                let sound = sound.ok_or("Selection is out of bounds")?;
+                if !b.is_identity(&sound.entry.path, &c.id) {
+                    return Err("Selection identity changed".into());
+                }
+                b.choose_similar(c.index);
+                if c.audition {
+                    b.play_selected();
+                }
+            }
+            "favorite_picked" => {
+                let picked = b.similar().filter(|s| s.picked().is_some());
+                let picked = picked.ok_or("Nothing is picked")?.sounds().iter();
+                let paths: Vec<_> = picked.map(|s| s.entry.path.clone()).collect();
+                for path in paths {
+                    if !c.after || path.is_file() {
+                        b.set_favorite(&path, c.after);
                     }
                 }
             }
@@ -1690,6 +1754,7 @@ fn run(t: Transport, signal: Arc<Signal>, flags: u32) {
                             | "forward"
                             | "enter_folder"
                             | "favorite"
+                            | "favorite_picked"
                             | "tab_new"
                             | "tab_close"
                             | "tab_switch"
