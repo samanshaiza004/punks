@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 pub enum LibraryError {
     Io(String),
     Db(String),
+    /// Another connection held the write lock for longer than this one waits.
+    /// Nothing was changed, and the same call can be made again.
+    Busy,
     NotALibrary(PathBuf),
 }
 
@@ -19,6 +22,7 @@ impl fmt::Display for LibraryError {
         match self {
             LibraryError::Io(e) => write!(f, "library io error: {e}"),
             LibraryError::Db(e) => write!(f, "library db error: {e}"),
+            LibraryError::Busy => write!(f, "library db error: another program is writing to it"),
             LibraryError::NotALibrary(p) => write!(f, "not a library: {}", p.display()),
         }
     }
@@ -28,7 +32,12 @@ impl std::error::Error for LibraryError {}
 
 impl From<rusqlite::Error> for LibraryError {
     fn from(e: rusqlite::Error) -> Self {
-        LibraryError::Db(e.to_string())
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                LibraryError::Busy
+            }
+            _ => LibraryError::Db(e.to_string()),
+        }
     }
 }
 
@@ -765,6 +774,35 @@ impl Library {
             missing: bool,
         }
 
+        // Files are read before the lock is taken: reading thousands of them takes
+        // seconds, or minutes on an external drive, and nothing else could write.
+        let known: HashMap<String, (u64, i64)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT relative_path, size, mtime_ms FROM assets")?;
+            let it = stmt.query_map([], |r| {
+                Ok((r.get(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?)))
+            })?;
+            it.collect::<Result<_, _>>()?
+        };
+        let mut hashes: HashMap<usize, Result<String, LibraryError>> = HashMap::new();
+        for (fi, f) in files.iter().enumerate() {
+            if cancelled() {
+                return Err(LibraryError::Io("scan cancelled".into()));
+            }
+            if escapes(&f.relative_path) {
+                return Err(LibraryError::Io("scan path escapes library".into()));
+            }
+            on_progress(fi + 1);
+            if known.get(&rel_to_str(&f.relative_path)) != Some(&(f.size, f.mtime_ms)) {
+                hashes.insert(fi, hash_file(&self.root.join(&f.relative_path), f.size));
+            }
+        }
+        // Whatever another scan changed since is not in `hashes`, and is read then.
+        let mut hash_of = |fi: usize, abs: &Path, size: u64| {
+            hashes.remove(&fi).unwrap_or_else(|| hash_file(abs, size))
+        };
+
         // The write lock up front: a reader that upgrades fails at once if the
         // application's workers committed in between, without waiting.
         let tx = self
@@ -801,14 +839,6 @@ impl Library {
             if cancelled() {
                 return Err(LibraryError::Io("scan cancelled".into()));
             }
-            if f.relative_path.is_absolute()
-                || f.relative_path
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err(LibraryError::Io("scan path escapes library".into()));
-            }
-            on_progress(fi + 1);
             let key = rel_to_str(&f.relative_path);
             let abs = self.root.join(&f.relative_path);
 
@@ -821,7 +851,7 @@ impl Library {
                     }
                     summary.unchanged += 1;
                 } else {
-                    let hash = match hash_file(&abs, f.size) {
+                    let hash = match hash_of(fi, &abs, f.size) {
                         Ok(h) => h,
                         Err(e) => {
                             log::warn!("scan: hashing {} failed, skipping: {e}", abs.display());
@@ -852,7 +882,7 @@ impl Library {
                     continue;
                 }
                 if file_hash.is_none() {
-                    file_hash = match hash_file(&abs, f.size) {
+                    file_hash = match hash_of(fi, &abs, f.size) {
                         Ok(h) => Some(h),
                         Err(e) => {
                             log::warn!("scan: hashing {} failed, skipping: {e}", abs.display());
@@ -869,7 +899,7 @@ impl Library {
 
             if matched.is_none() {
                 if file_hash.is_none() {
-                    file_hash = match hash_file(&abs, f.size) {
+                    file_hash = match hash_of(fi, &abs, f.size) {
                         Ok(h) => Some(h),
                         Err(e) => {
                             log::warn!("scan: hashing {} failed, skipping: {e}", abs.display());
@@ -921,6 +951,14 @@ impl Library {
         tx.commit()?;
         Ok(summary)
     }
+}
+
+/// Whether a path from a scan leads out of the library.
+fn escapes(path: &Path) -> bool {
+    path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 fn row_to_asset(r: &rusqlite::Row) -> Result<Asset, rusqlite::Error> {

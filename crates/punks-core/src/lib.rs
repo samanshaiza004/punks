@@ -559,11 +559,33 @@ enum AnalysisMsg {
     },
 }
 
+/// Makes a write again for as long as another program holds the library, until the
+/// worker is to stop. Giving up would leave the rest of the queue unmeasured, or
+/// lose a result whose job is already marked as running.
+fn when_free<T>(
+    cancel: &AtomicBool,
+    mut write: impl FnMut() -> Result<T, LibraryError>,
+) -> Result<T, LibraryError> {
+    loop {
+        match write() {
+            Err(LibraryError::Busy) if !cancel.load(Ordering::Acquire) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Decode, analyze, and store results for one already-claimed asset (its job is
 /// already `running`); on decode failure, mark it `error` instead. Shared by
 /// both the FIFO backlog loop and priority jumps so claiming and analyzing stay
 /// decoupled — only *how* a path was selected differs between callers.
-fn analyze_claimed(lib: &mut Library, path: &Path, done_tx: &Completion<PathBuf>) {
+fn analyze_claimed(
+    lib: &mut Library,
+    path: &Path,
+    done_tx: &Completion<PathBuf>,
+    cancel: &AtomicBool,
+) {
     let t = std::time::Instant::now();
     match decode_file(path) {
         Ok(d) => {
@@ -602,7 +624,7 @@ fn analyze_claimed(lib: &mut Library, path: &Path, done_tx: &Completion<PathBuf>
                     facts.push(("creator", Fact::Text(creator)));
                 }
             }
-            match lib.store_analysis(path, &facts, dur) {
+            match when_free(cancel, || lib.store_analysis(path, &facts, dur)) {
                 Ok(()) => {
                     let _ = done_tx.send(path.to_path_buf()); // receiver dropped: app closing
                 }
@@ -613,7 +635,7 @@ fn analyze_claimed(lib: &mut Library, path: &Path, done_tx: &Completion<PathBuf>
             }
         }
         Err(e) => {
-            if let Err(e2) = lib.fail_analysis(path, &e.to_string()) {
+            if let Err(e2) = when_free(cancel, || lib.fail_analysis(path, &e.to_string())) {
                 log::warn!("analysis fail-mark {path:?}: {e2}");
             }
             let _ = done_tx.send(path.to_path_buf());
@@ -628,13 +650,14 @@ fn handle_priority(
     root: PathBuf,
     path: PathBuf,
     done_tx: &Completion<PathBuf>,
+    cancel: &AtomicBool,
 ) {
     if open.as_ref().is_none_or(|(r, _)| *r != root) {
         *open = Library::open(&root).ok().map(|lib| (root, lib));
     }
     let Some((_, lib)) = open else { return };
-    match lib.claim_path(&path) {
-        Ok(Some(claimed)) => analyze_claimed(lib, &claimed, done_tx),
+    match when_free(cancel, || lib.claim_path(&path)) {
+        Ok(Some(claimed)) => analyze_claimed(lib, &claimed, done_tx, cancel),
         Ok(None) => {} // already done/running/error, or no job — nothing to jump
         Err(e) => log::warn!("analysis priority claim {path:?}: {e}"),
     }
@@ -671,7 +694,7 @@ fn spawn_analysis_worker(
                     Ok(AnalysisMsg::Drain(root)) => root,
                     Ok(AnalysisMsg::Priority { root, path }) => {
                         let mut open = None;
-                        handle_priority(&mut open, root, path, &done_tx);
+                        handle_priority(&mut open, root, path, &done_tx, &cancel);
                         continue;
                     }
                     Err(_) => return, // channel closed: app shutting down
@@ -696,11 +719,13 @@ fn spawn_analysis_worker(
                         AnalysisMsg::Shutdown => return,
                         AnalysisMsg::Priority { root: proot, path } => {
                             if proot == root {
-                                if let Ok(Some(claimed)) = lib.claim_path(&path) {
-                                    analyze_claimed(&mut lib, &claimed, &done_tx);
+                                if let Ok(Some(claimed)) =
+                                    when_free(&cancel, || lib.claim_path(&path))
+                                {
+                                    analyze_claimed(&mut lib, &claimed, &done_tx, &cancel);
                                 }
                             } else {
-                                handle_priority(&mut priority_lib, proot, path, &done_tx);
+                                handle_priority(&mut priority_lib, proot, path, &done_tx, &cancel);
                             }
                         }
                         AnalysisMsg::Drain(r) => {
@@ -710,8 +735,8 @@ fn spawn_analysis_worker(
                         }
                     }
                 }
-                match lib.claim_next_pending() {
-                    Ok(Some(path)) => analyze_claimed(&mut lib, &path, &done_tx),
+                match when_free(&cancel, || lib.claim_next_pending()) {
+                    Ok(Some(path)) => analyze_claimed(&mut lib, &path, &done_tx, &cancel),
                     Ok(None) => break, // drained
                     Err(e) => {
                         log::warn!("analysis claim ({}): {e}", root.display());

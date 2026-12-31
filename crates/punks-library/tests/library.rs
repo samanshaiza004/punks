@@ -1,4 +1,4 @@
-use punks_library::{scan_files, Fact, Library};
+use punks_library::{scan_files, Fact, Library, LibraryError};
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 use std::sync::{
@@ -312,10 +312,16 @@ fn concurrent_claims_never_claim_the_same_job_twice() {
                 let mut lib = Library::open(&root).unwrap();
                 b.wait();
                 let mut got = vec![];
-                while let Some(path) = lib.claim_next_pending().unwrap() {
-                    got.push(path);
+                // A disk that is busy with something else can hold the first write
+                // for longer than a connection waits. That claims nothing.
+                loop {
+                    match lib.claim_next_pending() {
+                        Ok(Some(path)) => got.push(path),
+                        Ok(None) => return got,
+                        Err(LibraryError::Busy) => {}
+                        Err(e) => panic!("{e}"),
+                    }
                 }
-                got
             })
         })
         .collect();
@@ -326,6 +332,37 @@ fn concurrent_claims_never_claim_the_same_job_twice() {
     let unique: std::collections::HashSet<_> = paths.iter().collect();
     assert_eq!(paths.len(), 40);
     assert_eq!(unique.len(), 40);
+}
+
+#[test]
+fn a_claim_that_finds_the_library_locked_changes_nothing() {
+    let f = Fixture::historical(6);
+    let mut lib = Library::open(&f.0).unwrap();
+    lib.enqueue_all(8).unwrap();
+    let other = f.db();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(lib.claim_next_pending(), Err(LibraryError::Busy)));
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(lib.claim_next_pending().unwrap().is_some());
+}
+
+#[test]
+fn a_scan_reads_files_without_locking_the_library() {
+    let f = Fixture::new();
+    f.write("old.wav", b"old");
+    let mut lib = Library::create(&f.0).unwrap();
+    lib.reconcile(&scan_files(&f.0).unwrap()).unwrap();
+    lib.enqueue_all(1).unwrap();
+    f.write("new.wav", b"new");
+    let files = scan_files(&f.0).unwrap();
+    let mut other = Library::open(&f.0).unwrap();
+    let mut claimed = 0;
+    let summary = lib
+        .reconcile_with_progress(&files, |_| {
+            claimed += usize::from(other.claim_next_pending().unwrap().is_some());
+        })
+        .unwrap();
+    assert_eq!((claimed, summary.added, summary.unchanged), (1, 1, 1));
 }
 
 #[test]
