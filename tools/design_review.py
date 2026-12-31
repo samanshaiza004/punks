@@ -71,7 +71,7 @@ def arrowed(downs):
 
 # The pick is the first file in "Session picks", and the first after one folder in "Drum kits".
 INDEX = arrowed(2) + press("s") + wait("Index sounds")
-# "Overall" appears once indexing is done. Nothing is played until then: caching a
+# "Fit the map" appears with the matches. Nothing is played until then: caching a
 # waveform writes to the library's database while the indexer is using it. Playing
 # the reference afterwards gives the search and the status line time to arrive; the
 # second time leaves focus in the same place however early the results came.
@@ -82,8 +82,9 @@ EXTRA = [] # more options for every capture, from --extra
 OPEN = ["--advance", "300"]
 FIRST = press("b") + wait("Pause") + wait("Start")
 TWINS = (wait("Pluck take 01.wav") + press("Down") + wait("Pause") + wait("Start") + press("s") + wait("Index sounds")
-         + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST)
-SIMILAR = INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + FIRST
+         + click("Index sounds") + wait("Fit the map") + OPEN + REPLAY + FIRST)
+# A row, since a narrow window has no map.
+SIMILAR = INDEX + click("Index sounds") + wait("Kick 07 - Sub.wav") + OPEN + REPLAY + FIRST
 LENS = (SIMILAR + press("l") + click("Darker to brighter") + press("right") * 6 + click("Short tail to long tail") + press("left") * 3
         + wait("Hat 05 - Pedal.wav") + click("Kept lenses") + click("Keep this lens") + ["--advance", "300"])
 
@@ -105,12 +106,12 @@ SCENES = {
     "similar": ("Drum kits", SIMILAR + AWAY, {}),
     "similar-attack": ("Drum kits", SIMILAR + click("Attack") + REPLAY + FIRST + AWAY, {}),
     # Part of the way through each change. Alicorn moves these, not Punks.
-    "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + ["--advance", "70"], {"varies": True, "running": True}),
+    "similar-opening": ("Drum kits", INDEX + click("Index sounds") + wait("Fit the map") + ["--advance", "70"], {"varies": True, "running": True}),
     "similar-closing": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location") + ["--advance", "70"], {"varies": True, "running": True}),
     "similar-reranking": ("Drum kits", SIMILAR + press("l") + click("Darker to brighter") + press("right") * 6 + wait("Hat 05 - Pedal.wav") + ["--advance", "60"], {"varies": True, "running": True}),
     # From match to match: the second reference, with the first behind it.
     "similar-again": ("Drum kits", SIMILAR + press("r") + REPLAY + FIRST + AWAY, {}),
-    "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Overall") + OPEN + REPLAY + AWAY, {}),
+    "similar-unheard": ("Drum kits", INDEX + click("Index sounds") + wait("Fit the map") + OPEN + REPLAY + AWAY, {}),
     "map-zoomed": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + AWAY, {}),
     # A or B outside what the map shows, both, and the way back to the two of them.
     # The wheel goes in on a place, so these are where one of them is, or neither.
@@ -164,8 +165,26 @@ STILL = ["audition-deck"]
 PLAYING = ("thumbnail-heard", "waveform-heard", "waveform-playhead", "audition-status-indicator", "waveform-current-time")
 # No part goes farther than this in a sixtieth of a second, in logical pixels.
 JUMP = 90
-OPENED = INDEX + click("Index sounds") + wait("Overall")
+OPENED = INDEX + click("Index sounds") + wait("Fit the map")
+# A search by sound that is held up for a while ("delay", in milliseconds), a frame every
+# 33 ms: what is seen while it goes on, and how its results come. They are also joined to
+# a film, motion.mp4, where ffmpeg is installed. BACK is the library, once indexed.
+BACK = OPENED + ["--advance", "900"] + press("escape") + wait("Folders in this location") + ["--advance", "900"]
+ASKED = press("s") + wait("Overall")
 MOTION = {
+    "search-instant": ("Drum kits", BACK + press("s") + wait("Fit the map"), {"film": True}),
+    "search-100-ms": ("Drum kits", BACK + ASKED + ["--advance", "100"] + wait("Fit the map"), {"film": True, "delay": 100}),
+    "search-500-ms": ("Drum kits", BACK + ASKED + ["--advance", "500"] + wait("Fit the map"), {"film": True, "delay": 500}),
+    "search-5-s": ("Drum kits", BACK + ASKED + ["--advance", "5000"] + wait("Fit the map"), {"film": True, "delay": 5000}),
+    "search-goes-on": ("Drum kits", BACK + ASKED, {"film": True, "delay": 5000, "goes_on": True}),
+    "search-cancelled": ("Drum kits", BACK + ASKED + ["--advance", "110"] + press("escape") + wait("Folders in this location"), {"film": True, "delay": 5000}),
+    # The next sound is asked about while the first search is still under way.
+    "search-replaced": ("Drum kits", BACK + ASKED + ["--advance", "300"] + press("escape") + wait("Folders in this location") + click("Clap 01 - Wide.wav")
+                        + wait("Pause") + wait("Start") + press("s") + wait("Overall") + ["--advance", "400"] + wait("Fit the map"), {"film": True, "delay": 400}),
+    "search-from-match": ("Drum kits", BACK + press("s") + wait("Fit the map") + ["--advance", "900"] + press("r") + wait(PICK), {"film": True, "delay": 700}),
+    "search-refused": ("Session picks", wait(PICK) + click("90 BPM Break Loop.wav") + wait("Pause") + click("Stop") + wait("Start") + press("s") + wait("key:similar-state-message"), {"film": True}),
+    "search-reduced-motion": ("Drum kits", wait(PICK) + click("Settings") + ["--advance", "400"] + click("Reduce motion") + press("escape") + ["--advance", "400"]
+                              + BACK + ASKED + ["--advance", "500"] + wait("Fit the map"), {"film": True, "delay": 500}),
     "similar-opens": ("Drum kits", OPENED, {}),
     "similar-closes": ("Drum kits", SIMILAR + press("escape") + wait("Folders in this location"), {}),
     "similar-turned-back": ("Drum kits", OPENED + ["--advance", "70"] + press("escape") + wait("Folders in this location"), {}),
@@ -285,11 +304,26 @@ def motion_problems(series, options):
             problems += [f'{change["from"]} to {change["to"]}, while it plays: {line}' for line in change["lines"]
                          if not line.startswith(PLAYING + tuple(STILL))]
         return problems
+    if options.get("goes_on"):
+        return problems
     if rest["moving"]:
         problems.append(f'never came to rest: {", ".join(rest["moving"])}')
     if rest["waits_for"]:
         problems.append(f'at rest it still waits for {", ".join(rest["waits_for"])}')
     return problems
+
+
+def make_film(folder):
+    """The moments as they pass, then the last for a second."""
+    listing = os.path.join(folder, "film.txt")
+    moments = [f"motion-{33 * i}.png" for i in range(24)] + ["motion-rest.png"]
+    with open(listing, "w", encoding="utf-8") as f:
+        for name in moments:
+            f.write(f"file '{name}'\nduration {1 if name == moments[-1] else 0.033}\n")
+        f.write(f"file '{moments[-1]}'\n")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-i", listing, "-vf", "fps=30,format=yuv420p",
+                    os.path.join(folder, "motion.mp4")], check=False)
+    os.remove(listing)
 
 
 def motion_capture(exe, fixture, work, out, name):
@@ -300,8 +334,10 @@ def motion_capture(exe, fixture, work, out, name):
     shutil.rmtree(destination, ignore_errors=True)
     os.makedirs(destination)
     path = os.path.join(destination, "motion")
-    command = [exe, "--no-settings", "--folder", os.path.join(library, *folder.split("/")), "--capture", path,
-               "--size", BASE[0], "--frames", FRAMES] + [a for s in STILL for a in ("--watch", s)] + EXTRA + steps
+    frames = ",".join(str(33 * i) for i in range(24)) if options.get("film") else FRAMES
+    command = [exe, "--no-settings", f'--search-delay={options.get("delay", 0)}',
+               "--folder", os.path.join(library, *folder.split("/")), "--capture", path,
+               "--size", BASE[0], "--frames", frames] + [a for s in STILL for a in ("--watch", s)] + EXTRA + steps
     try:
         done = subprocess.run(command, capture_output=True, timeout=TIMEOUT, cwd=ROOT)
         problems = [done.stderr.decode("utf-8", "replace").strip().splitlines()[-1]] if done.returncode else []
@@ -310,6 +346,8 @@ def motion_capture(exe, fixture, work, out, name):
     series = load(path + ".json") if not problems else None
     if series:
         problems = motion_problems(series, options)
+        if options.get("film") and shutil.which("ffmpeg"):
+            make_film(destination)
     shutil.rmtree(os.path.join(work, name), ignore_errors=True)
     return {"id": name, "problems": problems, "series": series}
 
@@ -332,6 +370,8 @@ def motion_run(exe, out, names):
             lines += [f'{change["from"]} to {change["to"]}:'] + ["  " + line for line in change["lines"]]
         strip = f'<a href="{r["id"]}/motion.png"><img src="{r["id"]}/motion.png" loading="lazy"></a>' if r["series"] else ""
         text = html.escape("\n".join(lines))
+        if os.path.exists(os.path.join(out, r["id"], "motion.mp4")):
+            strip = f'<video src="{r["id"]}/motion.mp4" controls loop muted></video>' + strip
         body.append(f'<h2>{r["id"]}</h2>{bad}{strip}<details><summary>what changed</summary><pre>{text}</pre></details>')
     page(os.path.join(out, "index.html"), f"Punks in motion, {FRAMES} ms and at rest", "\n".join(body))
     failed = [r for r in results if r["problems"]]
@@ -510,7 +550,7 @@ def run(exe, out, jobs, label, renderer):
         # Indexing keeps the disk busy: several at once are slower than one after
         # another, and slow enough for a step to give up waiting.
         with concurrent.futures.ThreadPoolExecutor(2) as quick, concurrent.futures.ThreadPoolExecutor(1) as indexing:
-            started_jobs = [(indexing if "Overall" in SCENES[job[0]][1] else quick)
+            started_jobs = [(indexing if "Fit the map" in SCENES[job[0]][1] else quick)
                             .submit(capture, exe, fixture, work, out, job, renderer) for job in jobs]
             results = [f.result() for f in started_jobs]
     finally:

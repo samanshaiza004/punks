@@ -124,8 +124,13 @@ map_range_fitted :: proc(app: ^App) -> (r: Map_Range, ok: bool) {
 	points := app.sound_map.points
 	shape := app.state.similar.reference_shape
 	measured := len(shape.levels) > 0
-	if len(points) == 0 && !measured { return }
 	r.axes = map_axes(app)
+	if len(points) == 0 && !measured {
+		// Until the reference is measured it is in the middle of nothing in particular.
+		if !app.state.similar.listed { return }
+		r.of = {{1, 4}, {1, 4}}
+		return r, true
+	}
 	values := make([]f64, len(points), context.temp_allocator)
 	for axis, direction in r.axes {
 		for p, i in points { values[i] = map_measure(map_shape_of(p), axis) }
@@ -415,10 +420,18 @@ map_pair :: proc(app: ^App, size: [2]f32) -> (pair: Map_Pair) {
 		outside := place.at.x < low.x || place.at.y < low.y || place.at.x > high.x || place.at.y > high.y
 		return {exists=true, away=outside && !map_fitted(app.map_view), shape=shape, true_at=place.at, at=place.at, beyond=place.beyond}
 	}
-	if shape := app.state.similar.reference_shape; len(shape.levels) > 0 { pair.a = mark(app, r, shape, size, low, high) }
+	shape := app.state.similar.reference_shape
+	known := len(shape.levels) > 0
+	if len(app.sound_map.points) == 0 && (known || len(app.state.similar.reference) > 0) {
+		// The map is there before anything is known of A but what the deck shows.
+		place := map_alone_at(size, app.map_scale)
+		pair.a = {exists=true, true_at=place, at=place, shape=shape if known else Map_Shape{levels=deck_levels(app)}}
+	} else if known {
+		pair.a = mark(app, r, shape, size, low, high)
+	}
 	if map_current(app) {
 		for p, i in app.sound_map.points {
-			if map_chosen(app, p) {
+			if map_chosen(app, p) && p.path != app.state.similar.reference {
 				pair.b_index = i
 				pair.b = mark(app, r, map_shape_of(p), size, low, high)
 			}
@@ -426,6 +439,110 @@ map_pair :: proc(app: ^App, size: [2]f32) -> (pair: Map_Pair) {
 	}
 	map_marks(&pair, low, high)
 	return
+}
+
+// map_alone_at is where A waits while there is nothing else: in the middle, or higher
+// where the words and the key under it would not fit.
+map_alone_at :: proc(size: [2]f32, scale: f32) -> [2]f32 {
+	middle := map_from(size)+map_inner(size)/2
+	most := size.y-similar_state_height(scale)-MAP_RING-12
+	return {middle.x, max(MAP_RING+6, min(middle.y, most))}
+}
+
+// deck_levels is the shape of A by the waveform in the deck.
+@(private="file")
+deck_levels :: proc(app: ^App) -> []u8 {
+	LEVELS :: 8
+	peaks := app.waveform.peaks
+	if app.waveform.file != app.state.similar.reference || len(peaks) < LEVELS { return nil }
+	levels := make([]u8, LEVELS, context.temp_allocator)
+	most := 1
+	loudest: [LEVELS]int
+	for &level, i in loudest {
+		for peak in peaks[i*len(peaks)/LEVELS:(i+1)*len(peaks)/LEVELS] { level = max(level, abs(int(peak[0])), abs(int(peak[1]))) }
+		most = max(most, level)
+	}
+	for level, i in loudest { levels[i] = u8(level*255/most) }
+	return levels
+}
+
+// The sounds found come to be seen outward from A, nearest first, over this long. Each
+// takes a little longer or shorter than the next, by which sound it is, so that they
+// do not march.
+MAP_REVEAL_SPREAD :: 180
+MAP_REVEAL_TRAVEL :: 6
+
+@(private="file")
+map_reveal_of :: proc(part: ui.Canvas_Part_ID, at, from: [2]f32, farthest: f32) -> ui.Canvas_Part_Show {
+	way := at-from
+	far := length_of(way)
+	own := f32((u64(part)>>7)&0xff)/255
+	share := far/max(1, farthest)
+	return ui.canvas_part_reveal(
+		delay=MAP_REVEAL_SPREAD*(0.85*share+0.15*own), duration=160+60*own, scale=0.75,
+		offset=-way*(MAP_REVEAL_TRAVEL/max(1, far)))
+}
+
+MAP_PULSE_REACH :: 230
+MAP_PULSE_LONG :: 1500
+MAP_PULSE_EVERY :: 800
+MAP_PULSE_END :: 300 // for what is under way when the results come
+// A search that is answered sooner is not seen searching.
+MAP_PULSE_WAIT :: 140
+
+// map_pulse shows that sounds are being looked for: rings that leave A, one after the
+// other, and the grid lighting up where they pass. When there are results the last
+// ring runs out with A, that goes to its place. A search that was not seen searching
+// has a quick ring instead, ahead of the sounds it uncovers. Alicorn keeps the time
+// of all of it.
+@(private="file")
+map_pulse :: proc(app: ^App, ctx: ^ui.UI, a: Map_Mark, size: [2]f32, farthest: f32, by_hand: bool) {
+	if !a.exists || a.away { return }
+	who := sound_identity(app.state.similar.reference)
+	busy := similar_busy(app)
+	if busy { app.map_pulsed = who }
+	if c := ui.canvas(ctx, "sound-map-pulse", width=size.x, height=size.y); c.open {
+		_ = alicorn.position_child(ctx, c.node, alicorn.positioned(0, 0))
+		ui.canvas_transform_push(&c, {0, 0}, {1/size.x, 1/size.y})
+		map_rings(app, &c, a, size, farthest, by_hand, who, busy)
+		ui.canvas_transform_pop(&c)
+	}
+}
+
+@(private="file")
+map_rings :: proc(app: ^App, c: ^ui.Canvas, a: Map_Mark, size: [2]f32, farthest: f32, by_hand: bool, who: u64, busy: bool) {
+	ring :: proc(c: ^ui.Canvas, id: u64, a: Map_Mark, reach: f32, by_hand: bool, show: ui.Canvas_Part_Show) {
+		ui.canvas_part_push(c, ui.Canvas_Part_ID(id), {a.at.x, a.at.y}, !by_hand, show)
+		ui.ring(c, {a.at.x, a.at.y}, reach, ui.rgb(WAVE), 1.5)
+		ui.canvas_part_pop(c)
+	}
+	if app.map_pulsed == who {
+		start := f32(MAP_RING)/MAP_PULSE_REACH
+		// Of what is under way the rest is seen. Anything new, as about A in another
+		// place, is not.
+		end := ui.canvas_part_pulse(MAP_PULSE_END, opacity=0)
+		for i in 0..<2 {
+			ring(c, who+u64(i)+1, a, MAP_PULSE_REACH, by_hand, ui.canvas_part_pulse(MAP_PULSE_LONG,
+				2*MAP_PULSE_EVERY, MAP_PULSE_WAIT+f32(i)*MAP_PULSE_EVERY, opacity=0.5, scale=start) if busy else end)
+		}
+		// The dots of the grid that a ring reaches, when it does.
+		for y := map_from(size).y; y <= size.y-map_to(size).y+1; y += 32 {
+			for x := f32(MAP_MARGIN); x <= size.x-MAP_MARGIN+1; x += 32 {
+				far := length_of([2]f32{x, y}-a.at)
+				if far < MAP_RING || far > MAP_PULSE_REACH { continue }
+				share := (far-MAP_RING)/(MAP_PULSE_REACH-MAP_RING)
+				// A pulse slows down as it goes: this is when it has gone so far.
+				when_there := MAP_PULSE_LONG*(1-math.pow(1-share, f32(1)/3))
+				ui.canvas_part_push(c, ui.Canvas_Part_ID(who~(u64(x)<<20|u64(y)<<4|7)), {x, y},
+					show=ui.canvas_part_pulse(500, MAP_PULSE_EVERY, MAP_PULSE_WAIT+when_there, opacity=0.75*(1-share)) if busy else end)
+				ui.circle(c, {x, y}, 1.4, ui.rgb(WAVE))
+				ui.canvas_part_pop(c)
+			}
+		}
+	} else if len(app.sound_map.points) > 0 {
+		reach := max(farthest, 2*MAP_RING)
+		ring(c, who+3, a, reach, by_hand, ui.canvas_part_pulse(2*MAP_REVEAL_SPREAD, opacity=0.4, scale=MAP_RING/reach))
+	}
 }
 
 // map_value is what an axis says at a place along it, 0 to 1 from the left or top.
@@ -875,6 +992,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	labels: [3]Map_Label
 	label_count := 0
 	sounds, marks: ui.Node_ID
+	farthest: f32 // of the sounds, from A
 	by_hand := false
 	chosen, hovered := -1, -1 // the marker of the chosen one is drawn over it
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
@@ -910,13 +1028,16 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			wave := ui.rgb(WAVE)
 			// A is drawn over these, and may not be one of them. It goes with them.
 			if pair.a.exists && !pair.a.away { _ = ui.canvas_part(&c, map_part_of(app.state.similar.reference), {pair.a.at.x, pair.a.at.y}, !by_hand) }
+			from := pair.a.at if pair.a.exists else size/2
+			for p in app.sound_map.points { farthest = max(farthest, length_of(map_place(view, range, map_shape_of(p), size).at-from)) }
 			// Closest first: a sound gets its shape where nothing closer has.
 			taken := make([dynamic][2]f32, 0, 64, context.temp_allocator)
 			for p, i in app.sound_map.points {
 				place := map_place(view, range, map_shape_of(p), size)
 				at := place.at
 				if p.rank == app.map_hover { hovered = i }
-				ui.canvas_part_push(&c, map_part_of(p.path), {at.x, at.y}, moves=!by_hand)
+				part := map_part_of(p.path)
+				ui.canvas_part_push(&c, part, {at.x, at.y}, moves=!by_hand, show=map_reveal_of(part, at, from, farthest))
 				defer ui.canvas_part_pop(&c)
 				// One outside is only seen on its way there.
 				if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height { continue }
@@ -942,6 +1063,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		}
 		ui.canvas_transform_pop(&c)
 	}
+	map_pulse(app, ctx, pair.a, size, farthest, by_hand)
 	// What the pointer and the selection change is drawn over the sounds, on its own,
 	// so that the sounds stay as they are.
 	if c := ui.canvas(ctx, "sound-map-marks", width=width, height=height); c.open {
@@ -1086,13 +1208,19 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			max_width=label.bounds.w+2, text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=600})
 		if label.part != 0 { _ = ui.motion_with_part(ctx, text, marks, label.part) }
 	}
-	message := ""
-	if !ranged { message = "Measuring how these sounds start and fade…" if app.state.total > 0 else "No similar sounds here" }
-	if len(message) > 0 {
-		_ = ui.positioned_text(ctx, message, width/2, height/2, key="map-message", size=SIZE_CONTROL,
-			color=ui.rgb(INK_2), horizontal=.Center)
-		return
+	// Under A, which is in the middle while it is alone; else under the sounds.
+	alone := len(app.sound_map.points) == 0
+	if alone || similar_busy(app) && app.state.similar.status != "searching" {
+		room := min(width-24, STATE_WIDTH*scale*1.4)
+		state: ui.Node_ID
+		if ui.column(ctx, key="map-state", width=room) {
+			state = ui.current_container(ctx)
+			render_similar_state(app, ctx, room)
+		}
+		y := min(map_alone_at(size, scale).y+MAP_RING+24*scale, height-similar_state_height(scale)-4) if alone else height-map_to(size).y-30*scale
+		_ = alicorn.position_child(ctx, state, alicorn.positioned((width-room)/2, y))
 	}
+	if !ranged || alone { return }
 	axis :: proc(ctx: ^ui.UI, text, key: string, x, y: f32, horizontal: alicorn.Positioned_Horizontal) {
 		_ = ui.positioned_text(ctx, text, x, y, key=key, size=SIZE_META, color=ui.rgb(INK_2), horizontal=horizontal)
 	}

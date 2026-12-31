@@ -105,7 +105,6 @@ render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
 	if app.state.filter.total > 0 {
 		busy = fmt.tprintf("Reading lengths: %d / %d", app.state.filter.done, app.state.filter.total)
 	}
-	if app.state.similar.status == "searching" { busy = "Searching by sound…" }
 	if app.state.scanning && app.state.scan_total > 0 {
 		busy = fmt.tprintf("Reading the folder: %s of %s", grouped(app.state.scan_done), grouped(app.state.scan_total))
 	}
@@ -113,7 +112,7 @@ render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
 	if len(view.message) > 0 { busy = view.message }
 	if len(app.file_drag_problem) > 0 { busy = app.file_drag_problem } // until the next press
 	if len(busy) > 0 { message, offer = busy, "" }
-	// The strip offers it already, in the middle of the window.
+	// It is offered already, in the middle of the window.
 	if app.state.similar.status == "not_indexed" { offer = "" }
 	scale := text_scale(ctx.runtime)
 	height := status_height(app, ctx.runtime)

@@ -197,7 +197,7 @@ render_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 			}
 			if ui.row(ctx, key="search-toolbar", grow=1, height=height, gap=8, align=.Center, justify=.End if exploring else .Start, clip=true, label="search-toolbar") {
 				if exploring {
-					if width >= 860*scale { _ = say(ctx, .Heading, "MATCH", "similar-match-label") }
+					if width >= 860*scale && app.state.similar.status != "not_indexed" && app.state.similar.status != "failed" { _ = say(ctx, .Heading, "MATCH", "similar-match-label") }
 					similar_choices(app, ctx, scale)
 					toolbar_count(app, ctx)
 				} else {
@@ -264,7 +264,12 @@ toolbar_count :: proc(app: ^App, ctx: ^ui.UI) {
 	count := app.state.total
 	thing := "match" if app.state.similar.listed else "result"
 	plural := "es" if app.state.similar.listed else "s"
-	message := similar_message(app) if app.state.similar.listed else ""
+	message := ""
+	if app.state.similar.listed {
+		// What it asks for, and why it failed, is in the middle of the window.
+		if app.state.similar.status == "searching" { message = "Finding similar sounds…" }
+		if similar_waiting(app) && len(message) == 0 { return }
+	}
 	if len(message) == 0 { message = fmt.tprintf("%s %s%s", grouped(count), thing, "" if count == 1 else plural) }
 	_ = say(ctx, .Figure, message, "result-count")
 	if app.state.similar.listed { _ = alicorn.tooltip(ctx, fmt.tprintf("From %s, closest first", app.state.similar.library)) }

@@ -43,7 +43,7 @@ pub use punks_audio::{
 };
 pub use punks_library::{Fact, LibraryError, ScanSummary, Shape, TagCount};
 pub use similarity::{IndexReport, MatchPart};
-pub use sounds::{SimilarSearch, SimilarSound, SimilarStatus};
+pub use sounds::{SearchStage, SimilarSearch, SimilarSound, SimilarStatus};
 pub use thumbs::Thumbnail;
 
 use punks_audio::{decode_file, MetadataBackend, PlaybackEngine, RequestSlot};
@@ -1574,7 +1574,7 @@ impl SampleBrowser {
 
     /// What the active tab lists now: similar sounds, text results or a folder.
     pub fn rows(&self) -> &[FileEntry] {
-        if let Some(similar) = self.similar_covering() {
+        if let Some(similar) = self.similar() {
             &similar.entries
         } else if let Some(filtered) = self.filtered() {
             &filtered.entries
@@ -1643,8 +1643,7 @@ impl SampleBrowser {
     /// for one into another listing.
     fn filtered(&self) -> Option<&Filtered> {
         let filtered = self.active().filtered.as_ref()?;
-        (self.similar_covering().is_none() && filtered.base == self.filter_base())
-            .then_some(filtered)
+        (self.similar().is_none() && filtered.base == self.filter_base()).then_some(filtered)
     }
 
     /// Apply the filter to what the active tab lists now. [`poll`](Self::poll)
@@ -1676,7 +1675,7 @@ impl SampleBrowser {
 
     /// The selected index into [`rows`](Self::rows).
     pub fn selected_row(&self) -> Option<usize> {
-        if let Some(similar) = self.similar_covering() {
+        if let Some(similar) = self.similar() {
             return similar.selected;
         }
         let selected = if let Some(favorites) = &self.active().favorites {
@@ -1693,7 +1692,7 @@ impl SampleBrowser {
     }
 
     pub fn select_row(&mut self, index: usize) {
-        if self.similar_covering().is_some() {
+        if self.similar().is_some() {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             if index < similar.entries.len() {
                 similar.selected = Some(index);
@@ -1775,6 +1774,12 @@ impl SampleBrowser {
         self.active_mut().similar = Some(next);
     }
 
+    /// Hold every later search up for this long, to see what is shown meanwhile. For
+    /// tests and pictures of the interface.
+    pub fn hold_searches(&mut self, held: Duration) {
+        self.sounds.held = held;
+    }
+
     /// Return to the sound searched with before this one, with the result that
     /// was chosen there, or forward again.
     pub fn similar_back(&mut self) {
@@ -1813,14 +1818,10 @@ impl SampleBrowser {
         self.active().similar.as_ref()
     }
 
-    fn similar_covering(&self) -> Option<&SimilarSearch> {
-        self.similar().filter(|s| s.showing)
-    }
-
     /// List only these of the sounds [found](SimilarSearch::found), by their rank,
     /// or all of them again for none. Selects the file given, if it is among them.
     pub fn pick_similar(&mut self, ranks: &[usize], select: Option<PathBuf>) {
-        if self.similar_covering().is_some() {
+        if self.similar().is_some() {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             similar.pick(ranks, select);
         }
@@ -1828,7 +1829,7 @@ impl SampleBrowser {
 
     /// Select a sound by its rank among those found, listed or not.
     pub fn choose_similar(&mut self, rank: usize) {
-        if self.similar_covering().is_some() {
+        if self.similar().is_some() {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             similar.choose(rank);
             self.last_error = None;
@@ -1837,7 +1838,7 @@ impl SampleBrowser {
 
     /// Put the sounds found in the order of a lens, or closest first again.
     pub fn set_lens(&mut self, lens: Lens) {
-        if self.similar_covering().is_some() {
+        if self.similar().is_some() {
             let similar = self.active_mut().similar.as_mut().expect("checked above");
             similar.set_lens(lens);
         }
@@ -1858,9 +1859,10 @@ impl SampleBrowser {
         }
     }
 
-    /// Similar sounds behind [`rows`](Self::rows), when that is what it lists.
+    /// Similar sounds behind [`rows`](Self::rows), when that is what it lists: from the
+    /// moment a search is asked for, before there are any, until it is closed.
     pub fn similar_rows(&self) -> Option<&[SimilarSound]> {
-        self.similar_covering().map(SimilarSearch::sounds)
+        self.similar().map(SimilarSearch::sounds)
     }
 
     /// The library that a search by sound covers, or the folder that would
@@ -1966,12 +1968,14 @@ impl SampleBrowser {
         let mut changed = false;
         while let Ok(answer) = self.sounds.rx.try_recv() {
             let ticket = match &answer {
+                sounds::Answer::Reference { ticket, .. } => *ticket,
                 sounds::Answer::Found(found) => found.ticket,
                 sounds::Answer::Shapes { ticket, .. } => *ticket,
             };
             let mut open = self.tabs.iter_mut().filter_map(|t| t.similar.as_mut());
             if let Some(similar) = open.find(|s| s.ticket == ticket) {
                 match answer {
+                    sounds::Answer::Reference { sound, .. } => similar.set_reference(sound),
                     sounds::Answer::Found(found) => similar.apply(found),
                     sounds::Answer::Shapes { shapes, .. } => {
                         similar.set_shapes(shapes);
@@ -1979,6 +1983,9 @@ impl SampleBrowser {
                 }
                 changed = true;
             }
+        }
+        for similar in self.tabs.iter_mut().filter_map(|t| t.similar.as_mut()) {
+            changed |= similar.stage_changed();
         }
         let Some(result) = self.indexing.as_ref().and_then(Indexing::finished) else {
             return changed;

@@ -250,7 +250,9 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 	columns := result_columns(app, text_scale(ctx.runtime))
 	if ui.panel(ctx, key=alicorn.key_string("results-surface"), height=-1, grow=1, clip=true,
 		fill=ui.rgb(PAPER), label="Audio files") {
-		empty := app.state.total == 0 && !app.state.searching
+		// While a search by sound has nothing yet, beside the map that says so, the list
+		// waits with its headings, and keeps the keyboard.
+		empty := app.state.total == 0 && !app.state.searching && !(similar_waiting(app) && app.workspace.map_fits)
 		render_lens(app, ctx)
 		render_picked(app, ctx)
 		if !empty {
@@ -324,6 +326,12 @@ render_results :: proc(app: ^App, ctx: ^ui.UI) {
 }
 
 render_empty_results :: proc(app: ^App, ctx: ^ui.UI) {
+	if similar_waiting(app) {
+		if ui.column(ctx, key="results-empty", height=-1, grow=1, padding=16, align=.Center, justify=.Center, clip=true) {
+			render_similar_state(app, ctx, max(40, main_width(app)-32))
+		}
+		return
+	}
 	first := len(app.state.breadcrumbs) == 0
 	searched := len(app.state.query) > 0 && !app.state.similar.listed && !app.state.favorites_listed
 	message := "Open a folder of samples to hear and search them."

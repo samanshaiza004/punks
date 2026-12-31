@@ -46,20 +46,27 @@ Side :: struct {
 	shape: Map_Shape,
 }
 
+// sound_peaks is what the deck, B or a row has of a sound.
+@(private="file")
+sound_peaks :: proc(app: ^App, path: string) -> (peaks: [][2]i16, duration: f64) {
+	if len(path) == 0 { return }
+	if app.candidate.file == path && len(app.candidate.peaks) > 0 { return app.candidate.peaks[:], app.candidate.duration }
+	if app.waveform.file == path && len(app.waveform.peaks) > 0 { return app.waveform.peaks, app.waveform.duration }
+	// Not played yet: its thumbnail will do.
+	for row in app.window.entries { if row.path == path { return thumbnail_peaks(row.thumbnail), row.seconds } }
+	return
+}
+
 comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 	similar := app.state.similar
 	a = {letter="A", name=path_basename(similar.reference), path=similar.reference, play="Play reference", color=REF,
 		peaks=app.reference.peaks, duration=app.reference.duration, shape=similar.reference_shape}
-	b = {letter="B", name=app.state.selected.name, path=app.state.selected.path, play="Play match", color=CAND}
-	if len(b.path) > 0 && app.candidate.file == b.path {
-		b.peaks, b.duration = app.candidate.peaks[:], app.candidate.duration
-	}
-	if len(b.peaks) == 0 {
-		// Not played yet: its thumbnail will do.
-		for row in app.window.entries {
-			if row.path == b.path && len(b.path) > 0 { b.peaks, b.duration = thumbnail_peaks(row.thumbnail), row.seconds }
-		}
-	}
+	// Something else has it already while the search is only being asked for.
+	if len(a.peaks) == 0 { a.peaks, a.duration = sound_peaks(app, a.path) }
+	b = {letter="B", play="Play match", color=CAND}
+	// The match that was made the reference is A from then on, and B is still to come.
+	if app.state.selected.path != a.path { b.name, b.path = app.state.selected.name, app.state.selected.path }
+	b.peaks, b.duration = sound_peaks(app, b.path)
 	if map_current(app) {
 		for p in app.sound_map.points {
 			if map_chosen(app, p) { b.shape = map_shape_of(p) }

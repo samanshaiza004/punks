@@ -185,7 +185,11 @@ Filter :: struct {
 // Similar is the active tab's search by sound. status is empty when there is none.
 Similar :: struct {
 	status: string,
+	// It has the list from the moment it is asked for, before there is anything in it.
 	listed: bool,
+	// What it is doing: "finding", "opening" or "measuring", and how far the last is.
+	stage: string,
+	measured, missing: int,
 	reference: string,
 	part: string,
 	message: string,

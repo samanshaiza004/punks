@@ -412,6 +412,14 @@ fn analyze(linda: &Analyzer, asset: &AssetContent) -> (Outcome, Option<Shape>) {
     (outcome, shape)
 }
 
+/// How long a sound sounds, without the silence around it. 0 for one that never does.
+pub(crate) fn sounding_ms(audio: &DecodedAudio) -> f64 {
+    AudioView::interleaved(&audio.interleaved, audio.channels, audio.sample_rate)
+        .ok()
+        .and_then(|view| active_ms(&linda::measure(&view)))
+        .unwrap_or(0.0)
+}
+
 fn active_ms(m: &linda::Measurements) -> Option<f64> {
     Some(m.active.value()?.milliseconds(m.sample_rate))
 }
@@ -631,17 +639,22 @@ impl SoundIndex {
         found: &[Match],
         shapes: &mut [Option<Shape>],
         cancelled: &(dyn Fn() -> bool + Sync),
+        measured: &(dyn Fn() + Sync),
     ) {
         let missing: Vec<usize> = (0..found.len()).filter(|&i| shapes[i].is_none()).collect();
-        let measured = parallel(missing.len(), |n| {
+        let shapes_read = parallel(missing.len(), |n| {
             if cancelled() {
                 return None;
             }
-            shape::measure(&decode_file(&found[missing[n]].path).ok()?)
+            let shape = decode_file(&found[missing[n]].path)
+                .ok()
+                .and_then(|audio| shape::measure(&audio));
+            measured();
+            shape
         });
         let new: Vec<(usize, Shape)> = missing
             .into_iter()
-            .zip(measured)
+            .zip(shapes_read)
             .filter_map(|(i, s)| Some((i, s?)))
             .collect();
         let rows: Vec<(&str, &Shape)> = new

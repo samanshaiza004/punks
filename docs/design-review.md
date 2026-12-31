@@ -33,9 +33,13 @@ similar and filters at 360x720, 800x600, 1920x1080 and 1100x760 with text at 1.5
 python tools/design_review.py --motion
 ```
 
-draws nine changes, each at 0, 50, 100 and 200 ms and at rest, from one run: the similar
+draws the changes in `MOTION`, most at 0, 50, 100 and 200 ms and at rest, from one run: the similar
 sounds opening, closing and turned back midway, a new ranking, Settings, another tab, and a
-sound playing. `out/motion-review/index.html` shows the strips and says in words what moved.
+sound playing. The `search-…` ones are searches by sound that are held up for a time
+(`--search-delay`), answered at once, cancelled, replaced by another, refused, or shown with
+Reduced Motion. They have a frame every 33 ms and, where ffmpeg is installed, a film,
+`motion.mp4`. All of them take about seven minutes; `--scene` picks some.
+`out/motion-review/index.html` shows the strips and says in words what moved.
 It fails when
 
 - the deck moves, fades or is redrawn in any frame;

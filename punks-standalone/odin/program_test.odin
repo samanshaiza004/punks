@@ -155,9 +155,9 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, testui.drop_file(&f.h, f.outside), testui.Status.Ok)
 	if !until(t, &f, "indexing is offered", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" }) { return }
-	expect_shown(t, &f, "Sounds like mine.wav")
+	testing.expect(t, map_node(f.h.runtime) != 0 && path_basename(f.app.state.similar.reference) == "mine.wav", "the map is there, with A")
 	expect_shown(t, &f, "Not indexed yet. Covers sounds up to 4 seconds.")
-	testing.expect_value(t, f.app.state.total, 3)
+	testing.expect_value(t, f.app.state.total, 0)
 
 	expect_click(t, &f, "Index sounds")
 	if !until(t, &f, "results", similar_listed) { return }
@@ -166,7 +166,8 @@ test_program_finds_similar_sounds_to_a_dropped_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.app.window.entries[0].folder, "Kicks")
 	testing.expect(t, len(f.app.reference.peaks) > 0, "the reference has a waveform")
 	expect_shown(t, &f, "3 matches")
-	testing.expect_value(t, alicorn.focused_node(f.h.runtime), f.app.list_node)
+	focused_key, _ := alicorn.node_identity_key(f.h.runtime, alicorn.focused_node(f.h.runtime))
+	testing.expectf(t, alicorn.focused_node(f.h.runtime) == f.app.list_node, "focused: %v", focused_key)
 	// The status line itself is showing that this session has no audio.
 	report := f.app.state.indexing.report
 	testing.expect(t, library_reported(&f.app) && report.sounds == 3 && report.too_long == 1 && report.failed == 0, "the report says what was left out")
@@ -212,8 +213,8 @@ test_program_finds_similar_from_a_row_and_by_key :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, menu.match, testui.Find_Match.Unique) { return }
 	testing.expect_value(t, testui.click(&f.h, &menu.element), testui.Status.Ok)
 	if !until(t, &f, "indexing is offered", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" }) { return }
-	expect_shown(t, &f, "Sounds like bright.wav")
-	expect_click(t, &f, "Close similar sounds")
+	testing.expect(t, map_node(f.h.runtime) != 0, "the map is there")
+	expect_click(t, &f, "Back to library")
 	until(t, &f, "the search closes", browsing)
 
 	expect_click(t, &f, "bright.wav")
@@ -221,15 +222,17 @@ test_program_finds_similar_from_a_row_and_by_key :: proc(t: ^testing.T) {
 	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
 	until(t, &f, "the key searches", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" })
 
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	until(t, &f, "Escape goes back", browsing)
 	// A sound over the limit is refused with the reason, and stays playable.
 	expect_click(t, &f, "long.wav")
 	until(t, &f, "the long file selects", proc(app: ^App) -> bool { return app.state.selected.name == "long.wav" })
 	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
-	until(t, &f, "S goes back too", browsing)
-	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
 	until(t, &f, "it is refused", proc(app: ^App) -> bool { return app.state.similar.status == "failed" })
-	expect_shown(t, &f, "Longer than 4 seconds. Punks can play this sound but not search by it yet.")
-	testing.expect_value(t, f.app.state.total, 3)
+	expect_shown(t, &f, "Longer than 4 seconds, so Punks can't search by it yet.")
+	testing.expect_value(t, f.app.state.total, 0)
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	until(t, &f, "S goes back too", browsing)
 }
 
 // expect_gone asserts that nothing of that name is left in the semantic tree.
@@ -1549,9 +1552,11 @@ test_program_reference_waveform_travels_to_the_comparison :: proc(t: ^testing.T)
 	select_row_by_name(t, &f, "bright.wav")
 	if !until(t, &f, "the waveforms arrive", bright_drawn) { return }
 	settle(t, &f)
-	if !explore(t, &f, "bright.wav") { return }
+	testing.expect_value(t, testui.press_key(&f.h, .S), testui.Status.Ok)
+	if !until(t, &f, "the workspace opens", proc(app: ^App) -> bool { return app.state.similar.listed }) { return }
 	if !f.app.workspace.beside { testing.expect(t, false, "the window is wide enough for the comparison"); return }
 	testing.expect(t, travels(&f) > 0, "the waveform is on its way")
+	if !until(t, &f, "it has answered", proc(app: ^App) -> bool { return app.state.similar.status == "not_indexed" }) { return }
 	settle(t, &f)
 	testing.expect_value(t, travels(&f), 0)
 	close_similar(&f.app)
@@ -1869,4 +1874,73 @@ test_program_leans_the_matches_by_a_lens :: proc(t: ^testing.T) {
 	if !until(t, &f, "the library is back", browsing) { return }
 	testing.expect(t, len(app.window.entries[0].standing) == 0)
 	testing.expect_value(t, lens_reason(app, app.window.entries[0]), "")
+}
+
+// The map opens when it is asked for, with A in it, and looks alive for as long as the
+// search takes. What comes then comes outward from A, and all of it comes to rest.
+@(test)
+test_program_opens_the_map_before_there_is_an_answer :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) || !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	close_similar(&f.app)
+	if !until(t, &f, "the folder is back", browsing) { return }
+	settle(t, &f)
+	rt := f.h.runtime
+	canvas :: proc(rt: ^alicorn.Runtime, key: string) -> alicorn.Node_ID {
+		node, _ := alicorn.node_by_key(rt, alicorn.key_string(key), .Custom_Surface)
+		return node
+	}
+	f.app.search_delay = 0.6
+	find_similar(&f.app, f.app.state.selected.path)
+	if !until(t, &f, "it opens", proc(app: ^App) -> bool { return app.state.similar.listed }) { return }
+	testing.expect_value(t, f.app.state.similar.status, "searching")
+	testing.expect_value(t, len(f.app.sound_map.points), 0)
+	size, _ := map_size(&f.app, rt)
+	pair := map_pair(&f.app, size)
+	testing.expect(t, pair.a.exists && !pair.b.exists, "A is alone in it")
+	_ = testui.advance_time(&f.h, 420*time.Millisecond)
+	expect_shown(t, &f, "Finding similar sounds…")
+	pulse := rt.gpu_surface_drawings[canvas(rt, "sound-map-pulse")]
+	if !testing.expect(t, pulse != nil && len(pulse.vertices) > 0, "a ring is on its way") { return }
+	described := f.h.description_epoch
+	for _ in 0..<5 { _ = testui.advance_time(&f.h, 16*time.Millisecond) }
+	testing.expect_value(t, f.h.description_epoch, described)
+
+	if !until(t, &f, "results", similar_listed) { return }
+	sounds := rt.gpu_surface_drawings[canvas(rt, "sound-map")]
+	testing.expectf(t, sounds.motion.showing && len(f.app.sound_map.points) == 2 && f.app.state.total == 2, "the list is whole at once: %v %v %v", sounds.motion.showing, len(f.app.sound_map.points), f.app.state.total)
+	first := sounds.parts[sounds.part_index[map_part_of(f.app.sound_map.points[0].path)]-1]
+	testing.expect(t, first.look.opacity < 0.5, "a sound is not there at once")
+	_ = testui.advance_time(&f.h, 460*time.Millisecond)
+	testing.expect(t, !sounds.motion.showing && !rt.gpu_surface_drawings[canvas(rt, "sound-map-pulse")].motion.showing, "all of it is seen")
+	_ = testui.advance_time(&f.h, 240*time.Millisecond)
+	testing.expect(t, !alicorn.canvas_moving(rt, canvas(rt, "sound-map")) && !alicorn.canvas_moving(rt, canvas(rt, "sound-map-pulse")), "it has settled")
+	settle(t, &f)
+	testing.expect_value(t, alicorn.motion_activity(rt).active_owners, 0)
+
+	// Turned back in the middle of a search, and what it finds stays away.
+	close_similar(&f.app)
+	if !until(t, &f, "the folder is back", browsing) { return }
+	settle(t, &f)
+	find_similar(&f.app, f.app.state.selected.path)
+	if !until(t, &f, "it opens", proc(app: ^App) -> bool { return app.state.similar.listed }) { return }
+	_ = testui.advance_time(&f.h, 60*time.Millisecond)
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	if !until(t, &f, "it turns back before the answer", browsing) { return }
+	time.sleep(700*time.Millisecond)
+	if testui.wake_pending(&f.h) { _ = testui.wake(&f.h) }
+	testing.expect(t, browsing(&f.app), "the library stays")
+	settle(t, &f)
+
+	// With Reduced Motion everything is there at once, and words say what is done.
+	_ = alicorn.style_root_accessibility_set(rt, alicorn.Accessibility_Appearance_Preferences{reduce_motion=true})
+	find_similar(&f.app, f.app.state.selected.path)
+	if !until(t, &f, "it opens", proc(app: ^App) -> bool { return app.state.similar.listed }) { return }
+	expect_shown(t, &f, "Finding similar sounds…")
+	testing.expect(t, !alicorn.canvas_moving(rt, canvas(rt, "sound-map-pulse")) && len(rt.gpu_surface_drawings[canvas(rt, "sound-map-pulse")].vertices) == 0, "no ring")
+	if !until(t, &f, "results", similar_listed) { return }
+	testing.expect(t, !alicorn.canvas_moving(rt, canvas(rt, "sound-map")), "no reveal")
 }

@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
@@ -261,40 +262,99 @@ folder_label :: proc(path: string) -> string {
 	return name if len(name) > 0 else path
 }
 
+// similar_busy is whether something is being done for the search, also after its
+// results are listed.
+similar_busy :: proc(app: ^App) -> bool {
+	similar := app.state.similar
+	return len(similar.stage) > 0 || similar.status == "not_indexed" && app.state.indexing.active
+}
+
+// similar_waiting is whether there is nothing to list yet.
+similar_waiting :: proc(app: ^App) -> bool {
+	similar := app.state.similar
+	return similar.listed && similar.status != "ready" && similar.found == 0
+}
+
 // similar_message says what the search is doing or needs, if it has no results
-// to speak for it.
+// to speak for it. It counts only what the backend has counted.
 similar_message :: proc(app: ^App) -> string {
 	similar := app.state.similar
 	indexing := app.state.indexing
+	switch similar.stage {
+	case "finding": return "Finding similar sounds…"
+	case "opening": return "Opening library…"
+	case "measuring": return fmt.tprintf("Analyzing sounds · %s / %s", grouped(similar.measured), grouped(similar.missing))
+	}
 	switch similar.status {
-	case "searching":
-		return "Searching…"
 	case "failed":
 		return similar.message
 	case "not_indexed":
 		if indexing.active {
 			if indexing.total == 0 { return "Listing sounds…" }
-			return fmt.tprintf("Indexing %d / %d. Results appear when it is done.", indexing.done, indexing.total)
+			return fmt.tprintf("Analyzing sounds · %s / %s", grouped(indexing.done), grouped(indexing.total))
 		}
 		return "Not indexed yet. Covers sounds up to 4 seconds."
 	}
 	return ""
 }
 
-// The strip speaks for a search that has no results to show yet, or for the
-// reference where the window is too narrow for the comparison.
+// similar_progress is how much of what is counted is done.
+similar_progress :: proc(app: ^App) -> (share: f32, counted: bool) {
+	similar, indexing := app.state.similar, app.state.indexing
+	if similar.stage == "measuring" && similar.missing > 0 { return f32(similar.measured)/f32(similar.missing), true }
+	if similar.status == "not_indexed" && indexing.active && indexing.total > 0 { return f32(indexing.done)/f32(indexing.total), true }
+	return
+}
+
+STATE_WIDTH :: 300
+
+// similar_state_height is that of the words with the key under them.
+similar_state_height :: proc(scale: f32) -> f32 { return (SIZE_CONTROL*1.5+32)*scale+10 }
+
+// render_similar_state says in the middle of things why there is nothing there yet,
+// and offers what there is to do about it.
+render_similar_state :: proc(app: ^App, ctx: ^ui.UI, width: f32) {
+	similar := app.state.similar
+	scale := text_scale(ctx.runtime)
+	message := similar_message(app)
+	if len(message) == 0 && similar.found == 0 { message = "No similar sounds here" }
+	// The count of the matches says this one already.
+	if len(message) == 0 || similar.stage == "finding" { return }
+	asking := similar.status == "not_indexed" && !app.state.indexing.active
+	if ui.column(ctx, key="similar-state", width=width, gap=10, align=.Center) {
+		// A search that is answered in a moment is not worth words.
+		wait := 180*time.Millisecond if similar.status == "searching" else 0
+		_ = ui.motion_presence(ctx, ui.current_container(ctx), {0, 4}, delay=wait)
+		if ui.row(ctx, key="similar-state-words", width=width, height=SIZE_CONTROL*scale*1.5, justify=.Center, align=.Center, clip=true) {
+			_ = ui.semantic_live_region(ctx, .Polite)
+			_ = say(ctx, .Row, message, "similar-state-message", color=DANGER if similar.status == "failed" else INK_2)
+			_ = alicorn.tooltip(ctx, message)
+		}
+		if share, counted := similar_progress(app); counted {
+			done := clamp(share, 0.01, 0.99)
+			if ui.row(ctx, key="similar-progress", width=min(width, 180*scale), height=3) {
+				if ui.panel(ctx, key="similar-progress-done", height=3, grow=done, fill=ui.rgb(REF)) {}
+				if ui.panel(ctx, key="similar-progress-left", height=3, grow=1-done, fill=ui.rgb(RULE)) {}
+			}
+		}
+		if asking {
+			if key_button(app, ctx, "Index sounds", "similar-index", 112*scale, 32*scale, {label="Index sounds", tip=fmt.tprintf("Analyze the sounds in %s once. Your files are not changed; the index is kept in a .punks folder.", similar.library)}) {
+				send(app, Command{op="index_sounds"})
+				// The key goes away, and the arrows should audition what is found.
+				_ = alicorn.focus(ctx.runtime, app.list_node)
+			}
+		}
+	}
+}
+
+// The strip speaks for the reference where the window is too narrow for the
+// comparison.
 render_similar_strip :: proc(app: ^App, ctx: ^ui.UI) {
 	similar := app.state.similar
-	listed := similar.listed && !app.workspace.map_fits
-	asking := similar.status == "not_indexed" || similar.status == "failed"
-	if !listed && !(asking && !similar.listed) { return }
+	if !similar.listed || app.workspace.map_fits { return }
 	scale := text_scale(ctx.runtime)
-	compact := main_width(app) < 560*scale
 	line := max(36, 38*scale)
-	second := compact && similar.status == "not_indexed" && !app.state.indexing.active
-	height := line+2*SIMILAR_PADDING
-	if second { height += line+DECK_GAP }
-	if ui.panel(ctx, key="similar-strip", height=height, padding=SIMILAR_PADDING, gap=DECK_GAP, clip=true,
+	if ui.panel(ctx, key="similar-strip", height=line+2*SIMILAR_PADDING, padding=SIMILAR_PADDING, gap=DECK_GAP, clip=true,
 		fill=ui.rgb(BODY), label="Similar sounds") {
 		if ui.row(ctx, key="similar-strip-row", height=line, gap=10, align=.Center, clip=true) {
 			badge(ctx, "A", "similar-reference-badge", REF, scale*1.3)
@@ -303,19 +363,6 @@ render_similar_strip :: proc(app: ^App, ctx: ^ui.UI) {
 			}
 			if main_width(app) >= 440 { similar_waveform(app, ctx, line) }
 			similar_text(app, ctx, line)
-			if !listed {
-				if !compact { similar_choices(app, ctx, scale) }
-				if ui.icon_button(ctx, "Close similar sounds", .Close, key="similar-strip-close",
-					style=ui.layout_style(width=32, height=32)) {
-					close_similar(app)
-				}
-				_ = alicorn.tooltip(ctx, "Back to the library (Esc)")
-			}
-		}
-		if second {
-			if ui.row(ctx, key="similar-strip-second", height=line, gap=10, align=.Center, clip=true) {
-				similar_choices(app, ctx, scale)
-			}
 		}
 	}
 	rule(ctx, "similar-rule")
@@ -349,43 +396,25 @@ similar_text :: proc(app: ^App, ctx: ^ui.UI, height: f32) {
 		if main_width(app) >= 560*text_scale(ctx.runtime) { name = fmt.tprintf("Sounds like %s", name) }
 		_ = say(ctx, .Row, name, "similar-reference", width=-1, weight=700)
 		_ = alicorn.tooltip(ctx, similar.reference)
-		message := similar_message(app)
-		if len(message) == 0 { message = fmt.tprintf("Closest first, from %s", folder_label(similar.library)) }
-		color := DANGER if similar.status == "failed" else INK_2
-		_ = say(ctx, .Note, message, "similar-strip-message", color=color)
-		_ = alicorn.tooltip(ctx, message)
-		indexing := app.state.indexing
-		if similar.status == "not_indexed" && indexing.active && indexing.total > 0 {
-			done := clamp(f32(indexing.done)/f32(indexing.total), 0.01, 0.99)
-			if ui.row(ctx, key="similar-progress", height=3) {
-				if ui.panel(ctx, key="similar-progress-done", height=3, grow=done, fill=ui.rgb(REF)) {}
-				if ui.panel(ctx, key="similar-progress-left", height=3, grow=1-done, fill=ui.rgb(RULE)) {}
-			}
-		}
+		note := fmt.tprintf("Closest first, from %s", folder_label(similar.library))
+		_ = say(ctx, .Note, note, "similar-strip-message", color=INK_2)
+		_ = alicorn.tooltip(ctx, note)
 		alicorn.container_end(ctx)
 	}
 }
 
-// What the search can be asked for next: indexing first, then which part of
-// the sound to match.
+// Which part of the sound to match.
 similar_choices :: proc(app: ^App, ctx: ^ui.UI, scale: f32) {
 	similar := app.state.similar
-	if similar.status == "not_indexed" {
-		if !app.state.indexing.active {
-			if key_button(app, ctx, "Index sounds", "similar-index", 112*scale, 32, {label="Index sounds", tip=fmt.tprintf("Analyze the sounds in %s once. Your files are not changed; the index is kept in a .punks folder.", similar.library)}) {
-				send(app, Command{op="index_sounds"})
-			}
-		}
-	} else if similar.status != "failed" {
-		keys := [?]Segment{
-			{label="Overall", key="all", tip="Match the whole sound"},
-			{label="Attack", key="attack", tip="Match only how it starts"},
-			{label="Tail", key="tail", tip="Match only how it fades"},
-		}
-		for &k in keys { k.held = similar.part == k.key }
-		if pressed, _, ok := segments(app, ctx, "similar-parts-group", keys[:], 66*scale, GROUP_KEY_HEIGHT*scale, .Choice); ok {
-			// The backend keeps the reference when no path is given.
-			send(app, Command{op="find_similar", part=keys[pressed].key})
-		}
+	if similar.status == "not_indexed" || similar.status == "failed" { return }
+	keys := [?]Segment{
+		{label="Overall", key="all", tip="Match the whole sound"},
+		{label="Attack", key="attack", tip="Match only how it starts"},
+		{label="Tail", key="tail", tip="Match only how it fades"},
+	}
+	for &k in keys { k.held = similar.part == k.key }
+	if pressed, _, ok := segments(app, ctx, "similar-parts-group", keys[:], 66*scale, GROUP_KEY_HEIGHT*scale, .Choice); ok {
+		// The backend keeps the reference when no path is given.
+		send(app, Command{op="find_similar", part=keys[pressed].key})
 	}
 }

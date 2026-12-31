@@ -371,16 +371,17 @@ fn a_search_by_sound_lists_neighbours_with_their_folders_and_reference() {
     }
     let reference = f.0.join("kicks").join("a.wav");
     let c = Client::new();
-    c.open(&f);
+    let folder = c.open(&f);
+    let folder_row = &c.window(folder.entries).entries[0];
     c.send(json!({"v":1,"op":"find_similar","path":reference}));
     let s = c.wait(|s| s.similar.status == "not_indexed").1;
-    assert!(!s.similar.listed);
-    assert_eq!(s.total, 1, "the folder stays listed");
+    assert!(s.similar.listed, "it is open before it can answer");
+    assert_eq!((s.total, s.similar.stage.as_str()), (0, ""));
 
-    let folder = c.wait(|s| s.ready).1;
-    let folder_row = &c.window(folder.entries).entries[0];
     c.send(json!({"v":1,"op":"index_sounds"}));
-    let s = c.wait(|s| s.similar.listed && !s.indexing.active).1;
+    let s = c
+        .wait(|s| s.similar.status == "ready" && !s.indexing.active)
+        .1;
     assert_eq!(s.indexing.report.as_ref().unwrap().sounds, 3);
     let w = c.window(s.entries);
     let names: Vec<_> = w.entries.iter().map(|e| e.name.as_str()).collect();
@@ -469,7 +470,7 @@ fn closing_similar_sounds_returns_to_the_place_in_a_long_folder() {
         json!({"v":1,"op":"select","id":row.id,"index":255,"listing_revision":s.listing_revision}),
     );
     c.send(json!({"v":1,"op":"find_similar","path":f.0.join("255.wav")}));
-    let s = c.wait(|s| s.similar.listed).1;
+    let s = c.wait(|s| s.similar.status == "ready").1;
     assert_eq!(s.offset, 0);
     c.send(json!({"v":1,"op":"close_similar"}));
     let s = c.wait(|s| s.similar.status.is_empty()).1;
@@ -477,7 +478,7 @@ fn closing_similar_sounds_returns_to_the_place_in_a_long_folder() {
 
     // Another folder is not a return.
     c.send(json!({"v":1,"op":"find_similar","path":f.0.join("255.wav")}));
-    c.wait(|s| s.similar.listed);
+    c.wait(|s| s.similar.status == "ready");
     c.send(json!({"v":1,"op":"reveal","path":f.0.join("007.wav")}));
     let s = c.wait(|s| s.similar.status.is_empty()).1;
     assert_eq!((s.offset, s.selected.name.as_str()), (0, "007.wav"));

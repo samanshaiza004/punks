@@ -1,7 +1,7 @@
 use caliber_ffi::*;
 use punks_core::{
     clock_ns, FileEntry, Lens, ListFilter, MatchPart, PlayClock, PlaybackStatus, PunksConfig,
-    SampleBrowser, Settings, SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
+    SampleBrowser, SearchStage, Settings, SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -519,9 +519,15 @@ pub struct Similar {
     /// Empty when there is none, else `searching`, `ready`, `not_indexed` or
     /// `failed`.
     pub status: String,
-    /// Whether the listing is its results. It stays on the previous results
-    /// while a search runs, and on the folder when one fails.
+    /// Whether the listing is its results. It is from the moment the search is asked
+    /// for: empty at first, or the previous results when it went on from others.
     pub listed: bool,
+    /// What it is doing: `finding`, `opening` the index, or `measuring` files, also
+    /// while the results are listed. Empty when it is done or waits for an index.
+    pub stage: String,
+    /// While measuring, how many files are done, of how many.
+    pub measured: usize,
+    pub missing: usize,
     pub reference: String,
     pub part: MatchPart,
     /// Why it failed.
@@ -1200,6 +1206,21 @@ impl Publication {
             _ => None,
         };
         let similar = b.similar().map(|s| Similar {
+            stage: match (&s.status, s.stage()) {
+                (_, SearchStage::Measuring(..)) => "measuring",
+                (SimilarStatus::Searching, SearchStage::Opening) => "opening",
+                (SimilarStatus::Searching, _) => "finding",
+                _ => "",
+            }
+            .into(),
+            measured: match s.stage() {
+                SearchStage::Measuring(done, _) => done,
+                _ => 0,
+            },
+            missing: match s.stage() {
+                SearchStage::Measuring(_, total) => total,
+                _ => 0,
+            },
             map: match map_key {
                 Some(_) => fresh_map.unwrap_or(self.map_resource),
                 None => Resource::default(),
@@ -1710,6 +1731,8 @@ impl Publication {
                     Some(s) if c.path.is_empty() => s.reference.clone(),
                     _ => audio_file(&c.path)?,
                 };
+                // Only tests and captures ask for any.
+                b.hold_searches(Duration::from_secs_f64(c.seconds.clamp(0.0, 60.0)));
                 b.find_similar(&reference, c.part);
             }
             "close_similar" => b.close_similar(),

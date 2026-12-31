@@ -361,11 +361,17 @@ fn a_browser_indexes_searches_and_returns_to_the_folder() {
         b.similar().unwrap().status,
         crate::SimilarStatus::NotIndexed
     );
-    assert_eq!(listed(&b), before, "a search that cannot run hides nothing");
+    assert!(listed(&b).is_empty(), "it has a place of its own");
+    assert!(b.similar().unwrap().reference_peaks.is_some());
+    b.close_similar();
+    assert_eq!(listed(&b), before);
+    b.find_similar(&reference, MatchPart::All);
+    assert_eq!(b.similar_rows().unwrap().len(), 0, "it is open at once");
+    assert_eq!(b.rows().len(), 0);
 
     // Indexing answers the search that was waiting for it.
     b.index_sounds();
-    until(&mut b, |b| b.similar_rows().is_some());
+    until(&mut b, |b| !b.rows().is_empty());
     assert_eq!(b.index_report().unwrap().1.sounds, 3);
     let found = listed(&b);
     assert_eq!(found.len(), 3);
@@ -396,7 +402,7 @@ fn a_browser_indexes_searches_and_returns_to_the_folder() {
 }
 
 #[test]
-fn a_reference_that_is_too_long_says_so_and_keeps_the_folder() {
+fn a_reference_that_is_too_long_says_so_and_the_folder_is_behind_it() {
     let folder = Folder::new("browser-long");
     folder.add("kick.wav", &tone(60.0, 9.0));
     folder.index();
@@ -415,5 +421,57 @@ fn a_reference_that_is_too_long_says_so_and_keeps_the_folder() {
         panic!("expected a refusal");
     };
     assert!(why.starts_with("Longer than 4 seconds"), "{why}");
+    assert!(b.similar().unwrap().reference_peaks.is_some());
+    b.close_similar();
     assert_eq!(listed(&b), ["kick.wav"]);
+}
+
+#[test]
+fn an_answer_that_nobody_waits_for_changes_nothing() {
+    let folder = Folder::new("browser-obsolete");
+    let kick = folder.add("kick.wav", &tone(60.0, 9.0));
+    let hat = folder.add("hat.wav", &noise(40.0));
+    folder.add("tom.wav", &tone(90.0, 9.0));
+    folder.index();
+    let config = crate::PunksConfig::default();
+    let mut b = crate::SampleBrowser::without_audio(&config, std::sync::Arc::new(|| {})).unwrap();
+    b.open_directory(&folder.0).unwrap();
+    // Asked again and again before anything is answered, and turned back once.
+    for _ in 0..5 {
+        b.find_similar(&kick, MatchPart::All);
+        b.close_similar();
+        b.find_similar(&kick, MatchPart::All);
+        b.find_similar(&hat, MatchPart::All);
+    }
+    until(&mut b, searched);
+    assert_eq!(b.similar().unwrap().reference, hat);
+    assert!(!listed(&b).contains(&"hat.wav".to_string()));
+    b.find_similar(&kick, MatchPart::All);
+    b.close_similar();
+    std::thread::sleep(Duration::from_millis(100));
+    b.poll();
+    assert!(b.similar().is_none(), "a dismissed search stays dismissed");
+    assert_eq!(listed(&b).len(), 3);
+}
+
+#[test]
+fn measurements_that_an_index_lacks_are_counted_and_arrive() {
+    let folder = Folder::new("browser-measuring");
+    let kick = folder.add("kick.wav", &tone(60.0, 9.0));
+    for i in 0..20 {
+        folder.add(&format!("{i}.wav"), &tone(70.0 + i as f32, 9.0));
+    }
+    folder.index();
+    let mut sounds = SoundIndex::open(&folder.0).unwrap();
+    let query = whole(&kick).prepare(&Analyzer::new()).unwrap();
+    let found = sounds
+        .search(&query, SearchMethod::Compact, MatchPart::All, None, 200)
+        .unwrap();
+    let mut shapes = vec![None; found.len()];
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    sounds.measure_shapes(&found, &mut shapes, &|| false, &|| {
+        done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    assert_eq!(done.into_inner(), 20);
+    assert!(shapes.iter().all(Option::is_some));
 }

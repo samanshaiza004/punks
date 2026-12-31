@@ -3,6 +3,7 @@ package main
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:thread"
 import "core:time"
@@ -47,6 +48,7 @@ App :: struct {
 	map_slot: int,
 	map_hover: int, // the match to show as pointed at, or -1; see map_hover_follow
 	map_hover_row: int, // its row, or -1
+	map_pulsed: u64, // the reference that the map last showed being searched for
 	row_hover: int, // the match whose row is under the pointer, or -1
 	candidate: Candidate,
 	workspace: Workspace,
@@ -114,6 +116,7 @@ App :: struct {
 	directory_request_id: u64,
 	directory_request_reported: bool,
 	no_audio: bool,
+	search_delay: f64, // seconds that searches by sound are held up, to look at that
 	no_settings: bool,
 	trace: bool,
 	pending_search: bool,
@@ -141,6 +144,7 @@ send :: proc(app: ^App, command: Command) {
 
 	c := command
 	c.v = 1
+	if c.op == "find_similar" { c.seconds = app.search_delay }
 	if c.tab_id == 0 {
 		c.tab_id = app.state.active_tab
 	}
@@ -669,7 +673,7 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 			app.map_spread = {}
 			// Another search starts with all of its map. Another ranking of this one
 			// leaves the map where the person moved it.
-			if !listed || !same_tab || app.state.similar.reference != reference { map_fit(app) }
+			if !listed || !same_tab || app.state.similar.reference != reference || before.found == 0 { map_fit(app) }
 			if !listed && same_tab {
 				app.browse_tab = tab
 				app.browse_offset = alicorn.scroll_region_offset(rt, app.list_node)
@@ -940,6 +944,10 @@ main :: proc() {
 		// A capture mutes the volume, which must not become the person's setting.
 		if arg == "--no-settings" || arg == "--capture" {
 			app.no_settings = true
+		}
+		if strings.has_prefix(arg, "--search-delay=") {
+			ms, _ := strconv.parse_f64(arg[len("--search-delay="):])
+			app.search_delay = ms/1000
 		}
 		if arg == "--trace" {
 			app.trace = true

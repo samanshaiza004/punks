@@ -52,7 +52,7 @@ rejected.
 | `tab_switch` | `tab_id` | Activate a tab by its session-stable identity. |
 | `tab_reorder` | `tab_id`, `tab_target_id`, `after` | Move a tab before or after another tab without changing its identity. |
 | `create_library` | — | Initialize the library at the current location. |
-| `find_similar` | `path`, `part` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. |
+| `find_similar` | `path`, `part`, `seconds` | List the library's sounds closest to an audio file. `part` is `all` (default), `attack` or `tail`. An empty `path` keeps the current reference. `seconds` holds the search up for that long, for tests and captures. |
 | `similar_back` / `similar_forward` | — | Search again with the sound searched with before, or after, this one. |
 | `back` / `forward` | — | Return to the folder shown before, or after, this one. |
 | `show_favorites` / `close_favorites` | — | List the favorites in place of the folder, or return to it. |
@@ -130,8 +130,11 @@ goes on from there by itself until `play_end`, and if `repeats`, round again fro
 `ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,
 `library`, and a `waveform` resource of the reference. While `listed` is true, the
 entry window, `total` and `selected` are its results, closest first unless `lens` orders them, and `select`,
-`step` and `window` act on them. It stays true on the previous results while another
-search runs. Similarity scores are not published, because they are not calibrated.
+`step` and `window` act on them. It is true from the moment a search is asked for: the
+list is empty then, or has the previous results when the search went on from others.
+`stage` says what is being done: `finding`, `opening` the index, or `measuring` files, with
+`measured` of `missing` done; it is empty when nothing is. `reference_shape` and `waveform`
+can come before the results. Similarity scores are not published, because they are not calibrated.
 `reference_shape` and the `map` resource say how sounds start and fade: `attack_ms`,
 `tail_ms`, `active_ms` (how long it sounds, without the silence around it),
 `brightness_hz` (the power-weighted mean frequency), `low` (the share of its power

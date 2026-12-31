@@ -85,7 +85,8 @@ target/debug/punks --folder /path/to/samples
 
 `--no-audio` starts the browser without opening an audio device. `--no-settings`
 neither restores nor saves the last session. `--renderer=sdl-gpu` uses Alicorn's
-previous renderer, kept for comparison. `--trace` prints folder-opening events. `--folder`
+previous renderer, kept for comparison. `--search-delay=500` holds every search by
+sound up for so many milliseconds, to look at what is shown meanwhile. `--trace` prints folder-opening events. `--folder`
 opens a folder at launch; the Open Folder button uses the native folder picker.
 Use the search field for filename search, Up/Down to change selection, Return
 to enter a selected folder, and Space to toggle preview playback. Search is
@@ -101,7 +102,9 @@ needed, so a large folder fills in from the top.
 ## Search by sound (experimental)
 
 In the application, select a sound and press S, choose Find similar in the deck or
-in the sound's right-click menu, or drop a file from outside onto the window. The
+in the sound's right-click menu, or drop a file from outside onto the window. The map
+opens at once with that sound (A) in the middle. Rings leave it while Punks searches, and
+the matches appear around it; Escape turns back at any time. The
 closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
 map can also go by active duration, brightness or low end: press the name on an axis,
