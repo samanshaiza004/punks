@@ -1434,3 +1434,29 @@ test_program_reference_waveform_travels_to_the_comparison :: proc(t: ^testing.T)
 	settle(t, &f)
 	testing.expect_value(t, travels(&f), 0)
 }
+
+// B, made the reference, goes from its own place to that of A.
+@(test)
+test_program_match_travels_when_it_becomes_the_reference :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) || !explore(t, &f, "bright.wav") { return }
+	select_row_by_name(t, &f, "low one.wav")
+	if !until(t, &f, "B is drawn", proc(app: ^App) -> bool {
+		_, b := comparison_sides(app)
+		return b.name == "low one.wav" && len(b.peaks) > 0
+	}) { return }
+	settle(t, &f)
+	use_match(&f.app)
+	if !until(t, &f, "B is the reference", proc(app: ^App) -> bool {
+		a, _ := comparison_sides(app)
+		return similar_listed(app) && a.name == "low one.wav" && len(a.peaks) > 0
+	}) { return }
+	travels := f.h.runtime.motion_travel.travels[:]
+	identity := sound_identity(f.app.state.similar.reference)
+	found := false
+	for travel in travels { found ||= f.h.runtime.motion_travel.entries[travel.node].identity == identity }
+	testing.expect(t, found, "its waveform is on the way to A")
+	settle(t, &f)
+}
