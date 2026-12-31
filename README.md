@@ -104,7 +104,8 @@ In the application, select a sound and press S, choose Find similar in the deck 
 in the sound's right-click menu, or drop a file from outside onto the window. The
 closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
-map can also go by active duration, brightness or low end: press the name on an axis.
+map can also go by active duration, brightness or low end: press the name on an axis,
+and watch each sound go to its new place.
 With the keyboard on the map the arrows go to the sound that lies that way.
 The wheel goes in on a place and a drag on empty ground moves the map, which then stays where you put
 it. An A or B outside what it shows is marked at its edge, on the line between the two;

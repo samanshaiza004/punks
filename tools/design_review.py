@@ -167,6 +167,11 @@ MOTION = {
     "settings-close": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "400"] + press("escape"), {}),
     "settings-turned-back": ("Session picks", wait(PICK) + click("Settings") + ["--advance", "70"] + press("escape"), {}),
     "another-tab": ("Session picks", wait(PICK) + click("New tab"), {}),
+    # Every sound goes to where the new measurement has it, with rings, names and line.
+    "map-measures-anew": ("Drum kits", SIMILAR + ["--advance", "600"] + click("Measure across: Attack") + click("Brightness"), {}),
+    "map-measures-twice": ("Drum kits", SIMILAR + ["--advance", "600"] + click("Measure across: Attack") + click("Brightness") + ["--advance", "70"]
+                           + click("Measure up: Tail") + click("Low end"), {}),
+    "map-fitted": ("Drum kits", SIMILAR + click("Zoom the map in") * 3 + ["--advance", "600"] + click("Fit the map"), {}),
     # Long enough after the start for the rows to have come in.
     "plays": ("Session picks", wait("90 BPM Break Loop.wav") + click("90 BPM Break Loop.wav") + wait("Pause") + AWAY + ["--advance", "900"], {"plays": True}),
 }

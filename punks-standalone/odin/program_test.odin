@@ -1249,6 +1249,80 @@ test_program_measures_the_map_by_other_qualities :: proc(t: ^testing.T) {
 	testing.expect_value(t, map_axes(&f.app), [2]Map_Axis{.Tail, .Low})
 }
 
+// When the map measures something else, 5,000 sounds go to their new places without a
+// description of the window, and all that belongs to one goes with it.
+@(test)
+test_program_moves_the_sounds_of_the_map_to_their_new_places :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	settle(t, &f)
+	if !until(t, &f, "the map is measured", map_current) { return }
+	app, rt := &f.app, f.h.runtime
+	own := app.sound_map.points
+	many := make([]Map_Point, 5000)
+	defer delete(many)
+	defer app.sound_map.points = own
+	copy(many, own)
+	for i in len(own)..<len(many) {
+		p := &many[i]
+		p^ = own[0]
+		p.index = 100_000+i
+		p.path = fmt.tprintf("made/%d.wav", i)
+		p.id = p.path
+		p.attack_ms = 1+f64((i*73)%997)
+		p.tail_ms = 10+f64((i*41)%1999)
+		p.brightness_hz = 100+f64((i*59)%7001)
+	}
+	app.sound_map.points = many
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	settle(t, &f)
+	node := map_node(rt)
+	info, _ := alicorn.node_info(rt, node)
+	size := [2]f32{info.bounds.w, info.bounds.h}
+	seen :: proc(app: ^App, rt: ^alicorn.Runtime, path: string, shape: Map_Shape, size: [2]f32) -> [2]f32 {
+		range, _ := map_range(app)
+		offset, _ := alicorn.canvas_part_offset(rt, map_node(rt), map_part_of(path))
+		return map_place(app.map_view, range, shape, size).at+offset
+	}
+	probe := many[1234]
+	before := seen(app, rt, probe.path, map_shape_of(probe), size)
+	reference := strings.clone(app.state.similar.reference)
+	defer delete(reference)
+	a_before := seen(app, rt, reference, app.state.similar.reference_shape, size)
+	map_axis_choose(app, 0, .Brightness)
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	near :: proc(a, b: [2]f32, by: f32) -> bool { return abs(a.x-b.x) <= by && abs(a.y-b.y) <= by }
+	testing.expect(t, near(seen(app, rt, probe.path, map_shape_of(probe), size), before, 0.05), "it starts from where it was")
+	testing.expect(t, near(seen(app, rt, reference, app.state.similar.reference_shape, size), a_before, 0.05), "and so does A")
+	epoch := f.h.description_epoch
+	testing.expect_value(t, testui.advance_time(&f.h, 64*time.Millisecond), testui.Status.Ok)
+	testing.expect(t, alicorn.canvas_moving(rt, node))
+	testing.expect_value(t, f.h.description_epoch, epoch)
+	// Its ring and its name are with A.
+	marks, _ := alicorn.node_by_key(rt, alicorn.key_string("sound-map-marks"), .Custom_Surface)
+	of_sounds, _ := alicorn.canvas_part_offset(rt, node, map_part_of(reference))
+	of_marks, _ := alicorn.canvas_part_offset(rt, marks, map_part_of(reference))
+	testing.expectf(t, near(of_sounds, of_marks, 0.05), "A %v and its ring %v", of_sounds, of_marks)
+	// Another change goes on from there, and a press means the sound that is seen.
+	halfway := seen(app, rt, probe.path, map_shape_of(probe), size)
+	map_axis_choose(app, 1, .Attack)
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	at := seen(app, rt, probe.path, map_shape_of(probe), size)
+	testing.expectf(t, near(at, halfway, 0.05), "%v, not %v", at, halfway)
+	found, ok := map_target_point(app, alicorn.canvas_target_at(rt, node, at))
+	testing.expect(t, ok && near(seen(app, rt, found.path, map_shape_of(found), size), at, 0.05), "the pointer means what is seen there")
+	settle(t, &f)
+	testing.expect(t, !alicorn.canvas_moving(rt, node))
+	// A hand is followed at once.
+	map_zoom_to(&app.map_view, 2)
+	app.map_view.by_hand = true
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	testing.expect(t, !alicorn.canvas_moving(rt, node), "nothing lags behind a wheel")
+}
+
 @(test)
 test_program_spreads_a_crowd_and_puts_it_back :: proc(t: ^testing.T) {
 	f: Library_Fixture

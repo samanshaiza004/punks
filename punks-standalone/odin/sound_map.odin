@@ -153,6 +153,7 @@ Map_View :: struct {
 	zoom: f32,
 	center: [2]f32, // from the middle, in widths and heights of the fitted map
 	pressed, panning: bool,
+	by_hand: bool, // a hand moved it since it was drawn, so nothing lags behind
 	press_center: [2]f32,
 	range: Map_Range, // what the axes covered when it was moved
 }
@@ -449,6 +450,14 @@ map_position :: proc(r: Map_Range, shape: Map_Shape, size: [2]f32) -> [2]f32 {
 MAP_LINE :: ui.Canvas_Target_ID(1)
 MAP_CROWD :: ui.Canvas_Target_ID(2)
 
+// A sound on the map is a part of its drawing, by what file it is: when the map measures
+// something else, or is fitted, each goes to its new place, with its rings and name.
+// A and B are parts by the same rule, whatever list they are in.
+map_part_of :: proc(path: string) -> ui.Canvas_Part_ID { return ui.Canvas_Part_ID(sound_identity(path)) }
+
+// map_name_part is the name beside a mark. It is new when it names another sound.
+map_name_part :: proc(which: u64, path: string) -> ui.Canvas_Part_ID { return ui.Canvas_Part_ID(sound_identity(path)~(which*0x9E3779B97F4A7C15)) }
+
 map_target_of :: proc(p: Map_Point) -> ui.Canvas_Target_ID { return ui.Canvas_Target_ID(max(3, sound_identity(p.id))) }
 
 // map_target_point is the sound that a target is.
@@ -624,7 +633,7 @@ map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
 			}
 		case .Drag:
 			if !view.pressed { continue }
-			view.panning = true
+			view.panning, view.by_hand = true, true
 			view.center = view.press_center-(event.at-event.from)/map_inner(size)/map_zoom(view^)
 			map_center_limit(view, view.press_center)
 		case .Release:
@@ -649,7 +658,9 @@ map_targets :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, pair: Map_Pair, 
 	reach := map_spread_reach(s.count)
 	if s.open { _ = ui.canvas_target(c, MAP_CROWD, {s.middle.x, s.middle.y}, reach, layer=min(i32), pointer_only=true) } else if pair.joined {
 		// The line is thin and sounds reach far, so on it only a sound right there counts.
+		ui.canvas_part_between_push(c, map_part_of(app.state.similar.reference) if !pair.a.away else 0, map_part_of(app.sound_map.points[pair.b_index].path) if !pair.b.away else 0)
 		_ = ui.canvas_target_line(c, MAP_LINE, {pair.from.x, pair.from.y}, {pair.to.x, pair.to.y}, 6, layer=min(i32), pointer_only=true)
+		ui.canvas_part_pop(c)
 	}
 	spots := map_spread_spots(app, s, size) if s.open else {}
 	points: for p, i in app.sound_map.points {
@@ -659,7 +670,9 @@ map_targets :: proc(app: ^App, c: ^ui.Canvas, range: Map_Range, pair: Map_Pair, 
 			for member, m in s.members[:s.count] { if member == i { at, radius = spots[m], MAP_RING-2; break } }
 			if at == place.at && length_of(at-s.middle) < reach { continue points } // the crowd covers it
 		} else if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= size.x && at.y <= size.y { continue }
+		if at == place.at { ui.canvas_part_push(c, map_part_of(p.path), {at.x, at.y}) }
 		_ = ui.canvas_target(c, map_target_of(p), {at.x, at.y}, radius, p.name, -i32(i))
+		if at == place.at { ui.canvas_part_pop(c) }
 	}
 }
 
@@ -677,6 +690,7 @@ map_scroll :: proc(app: ^App, window: ui.Application_Context, event: ui.Scroll_E
 	factor := 1+min(abs(delta)*0.18, 0.6)
 	at := ([2]f32{event.x-b.x, event.y-b.y}-map_from({b.w, b.h}))/map_inner({b.w, b.h})
 	map_zoom_to(&app.map_view, map_zoom(app.map_view)*(factor if delta > 0 else 1/factor), at)
+	app.map_view.by_hand = true
 	app.map_spread = {}
 	ui.invalidate(window, "the map was zoomed")
 	return true
@@ -750,6 +764,7 @@ Map_Side :: enum { Left, Right, Above }
 Map_Label :: struct {
 	text, key: string,
 	bounds: alicorn.Rect,
+	part: ui.Canvas_Part_ID,
 }
 
 MAP_LABEL_MAX :: 190
@@ -765,7 +780,14 @@ map_label :: proc(ctx: ^ui.UI, text, key: string, at: [2]f32, side: Map_Side, wi
 	case .Right: if at.x+reach+w <= width-6 { x, y = at.x+reach, at.y-h/2 }
 	case .Above:
 	}
-	return {text, key, {clamp(x, 6, max(6, width-6-w)), max(2, y), w, h}}
+	return {text=text, key=key, bounds={clamp(x, 6, max(6, width-6-w)), max(2, y), w, h}}
+}
+
+// name_place lets a name go with its mark, and to its other side where that is.
+@(private="file")
+name_place :: proc(c: ^ui.Canvas, label: ^Map_Label, part, mark: ui.Canvas_Part_ID, moves: bool) {
+	label.part = part
+	_ = ui.canvas_part(c, part, {label.bounds.x, label.bounds.y}, moves, mark)
 }
 
 // beyond_draw points from a sound at the edge to where it would really be.
@@ -841,8 +863,11 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	pair: Map_Pair
 	labels: [3]Map_Label
 	label_count := 0
+	sounds, marks: ui.Node_ID
+	by_hand := false
 	chosen, hovered := -1, -1 // the marker of the chosen one is drawn over it
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
+		sounds = c.node
 		node, target := ui.canvas_hovered(ctx)
 		point: Map_Point
 		if node == c.node { point, _ = map_target_point(app, target) }
@@ -855,6 +880,8 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			current=selected, reach=MAP_REACH-MAP_GLYPH.x/2})
 		// First, since it can move the map.
 		map_events(app, &c, size)
+		by_hand = app.map_view.by_hand
+		app.map_view.by_hand = false
 		range, ranged = map_range(app)
 		pair = map_pair(app, size)
 		chosen = pair.b_index
@@ -869,20 +896,25 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		if ranged {
 			view := app.map_view
 			wave := ui.rgb(WAVE)
+			// A is drawn over these, and may not be one of them. It goes with them.
+			if pair.a.exists && !pair.a.away { _ = ui.canvas_part(&c, map_part_of(app.state.similar.reference), {pair.a.at.x, pair.a.at.y}, !by_hand) }
 			// Closest first: a sound gets its shape where nothing closer has.
 			taken := make([dynamic][2]f32, 0, 64, context.temp_allocator)
 			for p, i in app.sound_map.points {
 				place := map_place(view, range, map_shape_of(p), size)
 				at := place.at
 				if p.index == app.map_hover { hovered = i }
-				if !place.shown { continue }
+				ui.canvas_part_push(&c, map_part_of(p.path), {at.x, at.y}, moves=!by_hand)
+				defer ui.canvas_part_pop(&c)
+				// One outside is only seen on its way there.
+				if !place.shown && at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height { continue }
 				wave.a = 1-0.55*f32(i)/f32(max(1, len(app.sound_map.points)-1))
 				if place.beyond != {} {
 					ui.circle(&c, {at.x, at.y}, MAP_DOT, wave)
 					beyond_draw(&c, at, place.beyond, wave)
 					continue
 				}
-				free := len(p.levels) > 0
+				free := len(p.levels) > 0 && place.shown
 				for other in taken {
 					if abs(other.x-at.x) < MAP_GLYPH.x+4 && abs(other.y-at.y) < MAP_GLYPH.y+2 { free = false; break }
 				}
@@ -900,20 +932,36 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	// What the pointer and the selection change is drawn over the sounds, on its own,
 	// so that the sounds stay as they are.
 	if c := ui.canvas(ctx, "sound-map-marks", width=width, height=height); c.open {
+		marks = c.node
 		_ = alicorn.position_child(ctx, c.node, alicorn.positioned(0, 0))
+		ui.canvas_parts_with(&c, sounds)
 		ui.canvas_transform_push(&c, {0, 0}, {1/width, 1/height})
 		if ranged {
 			view := app.map_view
 			if hovered >= 0 && hovered != chosen && !app.map_spread.open {
 				p := app.sound_map.points[hovered]
 				if place := map_place(view, range, map_shape_of(p), size); place.shown {
+					part := map_part_of(p.path)
+					ui.canvas_part_push(&c, part, {place.at.x, place.at.y}, moves=!by_hand)
 					ui.ring(&c, {place.at.x, place.at.y}, MAP_RING, ui.rgb(HOVER), 1.5)
+					ui.canvas_part_pop(&c)
 					labels[label_count] = map_label(ctx, p.name, "map-label-hover", place.at, .Above, width)
+					name_place(&c, &labels[label_count], map_name_part(3, p.path), part, !by_hand)
 					label_count += 1
 				}
 			}
 			a, b := pair.a, pair.b
 			a_shown, b_shown := a.exists && !a.away, b.exists && !b.away
+			// What is marked at the edge is no part: the mark tells a way, not a place.
+			a_part, b_part: ui.Canvas_Part_ID
+			if a_shown {
+				a_part = map_part_of(app.state.similar.reference)
+				_ = ui.canvas_part(&c, a_part, {a.at.x, a.at.y}, !by_hand)
+			}
+			if b_shown {
+				b_part = map_part_of(app.sound_map.points[chosen].path)
+				_ = ui.canvas_part(&c, b_part, {b.at.x, b.at.y}, !by_hand)
+			}
 			// A and B are named on their outer sides, so that the names stay apart
 			// however close the sounds are, and off the line between them.
 			side := Map_Side.Left
@@ -923,7 +971,10 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				a_lower = a.at.y > b.at.y
 			}
 			if pair.joined {
-				from, to := pair.from, pair.to
+				// From one middle to the other, under their discs, so that it meets them
+				// from whatever side they come to be.
+				from, to := pair.from if a.away else a.at, pair.to if b.away else b.at
+				ui.canvas_part_between_push(&c, a_part, b_part)
 				// White at A and orange at B, like their rings; quieter where it goes on
 				// past the edge.
 				from_a, to_b := ui.rgb(FOCUS), ui.rgb(CAND)
@@ -932,6 +983,7 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 				ui.canvas_gradient_push(&c, {from.x, from.y}, {to.x, to.y}, {from_a, to_b})
 				ui.line(&c, {from.x, from.y}, {to.x, to.y}, ui.rgb(FOCUS), 1.5)
 				ui.canvas_gradient_pop(&c)
+				ui.canvas_part_pop(&c)
 			}
 			if a.away { away_draw(&c, a, ui.rgb(FOCUS)) }
 			if b.away { away_draw(&c, b, ui.rgb(CAND)) }
@@ -954,27 +1006,49 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 			}
 			outer := f32(MAP_RING+10 if same else MAP_RING+5)
 			if a_shown {
+				ui.canvas_part_push(&c, a_part, {a.at.x, a.at.y})
 				ui.glow(&c, {a.at.x, a.at.y}, 3.2*MAP_RING, {1, 1, 1, 0.10})
 				disc(&c, a, MAP_RING)
+				ui.canvas_part_pop(&c)
 			}
-			if b_shown { disc(&c, b, b_ring) }
+			if b_shown {
+				ui.canvas_part_push(&c, b_part, {b.at.x, b.at.y})
+				disc(&c, b, b_ring)
+				ui.canvas_part_pop(&c)
+			}
 			if a_shown && !same {
 				ink := ui.rgb(WAVE)
 				if together { ink.a = 0.4 }
+				ui.canvas_part_push(&c, a_part, {a.at.x, a.at.y})
 				glyph_draw(&c, a.at, a.shape.levels, ink)
+				ui.canvas_part_pop(&c)
 			}
-			if b_shown { glyph_draw(&c, b.at, b.shape.levels, ui.rgb(WAVE)) }
+			if b_shown {
+				ui.canvas_part_push(&c, b_part, {b.at.x, b.at.y})
+				glyph_draw(&c, b.at, b.shape.levels, ui.rgb(WAVE))
+				ui.canvas_part_pop(&c)
+			}
 			if a_shown {
 				reference := app.state.similar.reference
+				ui.canvas_part_push(&c, a_part, {a.at.x, a.at.y})
 				rings(&c, a, MAP_RING, ui.rgb(FOCUS), len(heard) > 0 && heard == reference, outer)
+				ui.canvas_part_pop(&c)
 				labels[label_count] = map_label(ctx, fmt.tprintf("A  %s", path_basename(reference)), "map-label-a", a.at, side, width, a_lower, outer+3)
+				name_place(&c, &labels[label_count], map_name_part(1, reference), a_part, !by_hand)
+				ui.canvas_part_between_push(&c, a_part, labels[label_count].part)
 				leader_draw(&c, a.at, outer, labels[label_count].bounds, ui.rgb(FOCUS))
+				ui.canvas_part_pop(&c)
 				label_count += 1
 			}
 			if b_shown {
+				ui.canvas_part_push(&c, b_part, {b.at.x, b.at.y})
 				rings(&c, b, b_ring, ui.rgb(CAND), len(heard) > 0 && heard == app.state.selected.path, outer)
+				ui.canvas_part_pop(&c)
 				labels[label_count] = map_label(ctx, fmt.tprintf("B  %s", app.sound_map.points[chosen].name), "map-label-b", b.at, .Left if side == .Right else .Right, width, !a_lower, outer+3)
+				name_place(&c, &labels[label_count], map_name_part(2, app.sound_map.points[chosen].path), b_part, !by_hand)
+				ui.canvas_part_between_push(&c, b_part, labels[label_count].part)
 				leader_draw(&c, b.at, outer, labels[label_count].bounds, ui.rgb(CAND))
+				ui.canvas_part_pop(&c)
 				label_count += 1
 			}
 			if app.map_spread.open {
@@ -988,13 +1062,16 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 		}
 		for label in labels[:label_count] {
 			b := label.bounds
+			ui.canvas_part_push(&c, label.part, {b.x, b.y})
 			ui.rectangle(&c, {b.x-4, b.y-1, b.w+8, b.h+2}, {0.047, 0.051, 0.055, 0.82})
+			ui.canvas_part_pop(&c)
 		}
 		ui.canvas_transform_pop(&c)
 	}
 	for label in labels[:label_count] {
-		_ = ui.positioned_text(ctx, label.text, label.bounds.x, label.bounds.y, key=label.key, size=SIZE_META, color=ui.rgb(INK),
+		text := ui.positioned_text(ctx, label.text, label.bounds.x, label.bounds.y, key=label.key, size=SIZE_META, color=ui.rgb(INK),
 			max_width=label.bounds.w+2, text_style=alicorn.Text_Style{overflow=.Ellipsis, font_weight=600})
+		if label.part != 0 { _ = ui.motion_with_part(ctx, text, marks, label.part) }
 	}
 	message := ""
 	if !ranged { message = "Measuring how these sounds start and fade…" if app.state.total > 0 else "No similar sounds here" }
