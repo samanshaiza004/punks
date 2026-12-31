@@ -555,6 +555,7 @@ pub struct MapPoint {
     pub index: usize,
     pub id: String,
     pub name: String,
+    pub path: String,
     #[serde(flatten)]
     pub shape: MapShape,
 }
@@ -1144,6 +1145,7 @@ impl Publication {
                         index,
                         id: b.asset_identity(&s.entry.path),
                         name: text(&s.entry.name, 256),
+                        path: path_text(&s.entry.path),
                         shape: map_shape(s.shape.as_ref()?, s.active_ms),
                     })
                 };

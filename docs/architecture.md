@@ -99,7 +99,7 @@ search, preview, stop, and seeking. It reports scan progress, playback state,
 audio-device availability, and operation errors. The listening deck uses two
 retained GPU layers for signed min/max peaks and the playhead, with direct
 waveform seeking, zoom and pan, pause/resume, Stop, and volume. Tag and
-metadata editing and a settings UI remain future work. Dragging a result out to
+metadata editing and a settings UI remain future work. Dragging a sound out to
 another application works on the Windows native host only.
 
 The list uses 32 logical-pixel rows and the backend returns at most 128 entries

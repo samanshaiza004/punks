@@ -38,7 +38,7 @@ Map_Shape :: struct {
 
 Map_Point :: struct {
 	index: int,
-	id, name: string,
+	id, name, path: string,
 	attack_ms, tail_ms, active_ms, brightness_hz, low: f64,
 	levels: []u8,
 }
@@ -601,8 +601,9 @@ map_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer
 	frequent_schedule(app, window)
 }
 
-// map_events does what was asked of the map: a press chooses a sound and plays it, a
-// drag moves the map, and a second press on the ground or on the line between A and B
+// map_events does what was asked of the map: a press chooses a sound and plays it when
+// it is let go, since it may become a drag of its file (see drag_out). A drag from
+// anywhere else moves the map, and a second press on the ground or on the line between A and B
 // fits the map to all of it or to the two.
 @(private="file")
 map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
@@ -617,7 +618,6 @@ map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
 		#partial switch event.kind {
 		case .Press:
 			view.pressed, view.press_center = !app.map_spread.open, view.center // nothing may move in a crowd
-			if event.target > MAP_CROWD { choose(app, event.target, settings_now(app).preview_on_click) }
 			if event.target < MAP_CROWD && event.click_count == 2 {
 				if event.target == MAP_LINE { map_frame_pair(app, size) } else { map_fit(app) }
 				view.press_center = view.center
@@ -629,6 +629,7 @@ map_events :: proc(app: ^App, c: ^ui.Canvas, size: [2]f32) {
 			map_center_limit(view, view.press_center)
 		case .Release:
 			view.pressed, view.panning = false, false
+			if event.target > MAP_CROWD && !event.dragged { choose(app, event.target, settings_now(app).preview_on_click) }
 		case .Cancel:
 			if view.panning { view.center = view.press_center }
 			view.pressed, view.panning = false, false
@@ -842,6 +843,10 @@ sound_map_contents :: proc(app: ^App, ctx: ^ui.UI, width, height: f32) {
 	label_count := 0
 	chosen, hovered := -1, -1 // the marker of the chosen one is drawn over it
 	if c := ui.canvas(ctx, "sound-map", width=width, height=height); c.open {
+		node, target := ui.canvas_hovered(ctx)
+		point: Map_Point
+		if node == c.node { point, _ = map_target_point(app, target) }
+		drag_out(app, ctx, point.path, target)
 		selected: ui.Canvas_Target_ID
 		if map_current(app) {
 			for p in app.sound_map.points { if i64(p.index) == app.state.selected_index { selected = map_target_of(p) } }

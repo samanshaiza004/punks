@@ -35,7 +35,8 @@ to the library, as does the folder's name in the location.
 
 The closest match is chosen, not played, when a search opens. A and B play the two
 sides. The map fits all but the most extreme matches; those stand at its edge with an
-arrow. The wheel zooms at the pointer, dragging moves the map, and Fit undoes both. A
+arrow. The wheel zooms at the pointer, dragging the ground moves the map, and Fit undoes
+both. A sound is played when the press on it ends, because it may be dragged out. A
 row and its place on the map light up together.
 
 The key on each axis names what it measures and offers the others: attack, tail,
@@ -113,7 +114,7 @@ and where the map has no room the matches stay a plain list. Checked at 360x720,
   keyboard and for assistive technology.
 - Sounds that measure alike lie on top of each other; those with no room for a
   small waveform are drawn as dots.
-- Sounds cannot be dragged out of the map, only out of the list.
+- Files are dragged out on Windows only, and always whole.
 - CJK names show missing-glyph boxes in captures: the bundled fonts do not cover
   them.
 - The dark title bar is Windows only.

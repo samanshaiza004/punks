@@ -67,6 +67,7 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			name = path_basename(source)
 		}
 		if len(name) == 0 { name = "Select an audio file" }
+		if deck != .Load_Failed { drag_out(app, ctx, source) }
 		lamp := ui.rgb(EDGE)
 		lamp_opacity := f64(0.45)
 		switch deck {
@@ -85,7 +86,12 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		_ = ui.motion(ctx, indicator, ui.Motion_Target{opacity=lamp_opacity, has_opacity=true}, intent)
 		render_ab(app, ctx, layout)
 		_ = say(ctx, .Title, name, "audition-track-name", grow=1)
-		_ = alicorn.tooltip(ctx, source if len(source) > 0 else name)
+		tip := source if len(source) > 0 else name
+		if len(source) > 0 && deck != .Load_Failed && ui.can_drag_files(ctx) {
+			range := app.waveform_view.range
+			tip = fmt.tprintf("%s\n%s", source, "Drag it into another application: the whole file, not the part" if range[1] > range[0] else "Drag it into another application")
+		}
+		_ = alicorn.tooltip(ctx, tip)
 		metadata := ""
 		if source == app.state.selected.path && len(app.state.selected.format) > 0 {
 			metadata = fmt.tprintf("%s  %s", app.state.selected.format, format_bytes(app.state.selected.size))

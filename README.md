@@ -26,8 +26,9 @@ and pan with the wheel. File, Sound and Selection fit the whole recording, the s
 without the silence around it, or a part selected with Shift and a drag, which is then
 what plays. Skip trailing silence in the settings ends playback with the sound. Drop an audio file from your file
 manager onto the window to audition it without changing the active browsing
-folder. Drag an audio result out to another application to copy its file there
-(currently supported by the Windows native host). The gear, or Ctrl+comma, opens the
+folder. Drag a sound into another application to copy its file there: from its row,
+its name in the deck, either side of a comparison, or its place on the map (Windows only;
+Copy path in the right-click menu works everywhere). The gear, or Ctrl+comma, opens the
 settings, which also list the shortcuts. Library tagging controls remain future work.
 
 ## Build
@@ -105,7 +106,7 @@ closest sounds in the library are listed beside a map of how sharply they start
 and how long they fade; Up and Down, or a click on the map, audition them. The
 map can also go by active duration, brightness or low end: press the name on an axis.
 With the keyboard on the map the arrows go to the sound that lies that way.
-The wheel goes in on a place and a drag moves the map, which then stays where you put
+The wheel goes in on a place and a drag on empty ground moves the map, which then stays where you put
 it. An A or B outside what it shows is marked at its edge, on the line between the two;
 press the mark to go there. Shift+F, A–B, or a double click on that line shows both, and
 Fit, or 0, shows everything. The

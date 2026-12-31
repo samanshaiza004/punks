@@ -121,12 +121,7 @@ App :: struct {
 	requested_folder_offset: int,
 	builds: u64,
 	status_indicator_initialized: bool,
-	file_drag_candidate: bool,
-	file_drag_candidate_node: alicorn.Node_ID,
-	file_drag_candidate_path: string,
-	// Holds that path: entry windows are replaced as thumbnails arrive.
-	file_drag_path_bytes: [4096]u8,
-	file_drag_start_x, file_drag_start_y: f32,
+	file_drag_problem: string, // what became of the last file dragged out; see drag_out
 	smoke: bool,
 	smoke_audio: bool,
 	smoke_stage: int,

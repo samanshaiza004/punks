@@ -1516,3 +1516,91 @@ test_program_match_travels_when_it_becomes_the_reference :: proc(t: ^testing.T) 
 	testing.expect(t, found, "its waveform is on the way to A")
 	settle(t, &f)
 }
+
+// drag_from presses at a place, moves by so much, and lets go. It returns what was
+// dragged out, or nothing.
+@(private="file")
+drag_from :: proc(t: ^testing.T, f: ^Library_Fixture, at: [2]f32, by: f32) -> string {
+	for path in f.h.window.app.dragged { delete(path, f.h.window.app.allocator) }
+	clear(&f.h.window.app.dragged)
+	testing.expect_value(t, pointer(f, .Move, at.x, at.y), testui.Status.Ok)
+	testing.expect_value(t, pointer(f, .Down, at.x, at.y), testui.Status.Ok)
+	testing.expect_value(t, pointer(f, .Move, at.x+by, at.y), testui.Status.Ok)
+	testing.expect_value(t, pointer(f, .Up, at.x+by, at.y), testui.Status.Ok)
+	files := testui.dragged_files(&f.h)
+	return filepath.base(files[0]) if len(files) == 1 else ""
+}
+
+// A sound can be dragged into another application from wherever it is shown. That
+// neither chooses nor plays it, and a press that hardly moves still does.
+@(test)
+test_program_drags_a_sound_out_from_wherever_it_is_shown :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	if !explore(t, &f, "bright.wav") { return }
+	if !until(t, &f, "the map is measured", map_current) { return }
+	settle(t, &f)
+	app, rt := &f.app, f.h.runtime
+	row_of :: proc(f: ^Library_Fixture, index: i64) -> (at: [2]f32, name: string) {
+		for entry in f.app.window.entries {
+			if i64(entry.index) != index { continue }
+			node, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_string(entry.id), .Button)
+			info, _ := alicorn.node_info(f.h.runtime, node)
+			b := info.bounds
+			return {b.x+b.w*0.4, b.y+b.h/2}, strings.clone(entry.name, context.temp_allocator)
+		}
+		return
+	}
+	chosen := app.state.selected_index
+	other := i64(1) if chosen == 0 else 0
+	at, name := row_of(&f, other)
+	testing.expect_value(t, drag_from(t, &f, at, 20), name)
+	testing.expect_value(t, app.state.selected_index, chosen)
+	testing.expect_value(t, app.state.playback.status == "playing", false)
+	testing.expect_value(t, drag_from(t, &f, at, 3), "")
+	wait_selected(t, &f, name)
+	settle(t, &f)
+
+	// Both sides, and the name in the deck.
+	for key in ([]string{"side-a", "side-b"}) {
+		b := bounds_of(t, &f, key, .Container)
+		wanted := app.state.similar.reference if key == "side-a" else app.state.selected.path
+		testing.expect_value(t, drag_from(t, &f, {b.x+b.w/2, b.y+b.h-12}, 20), filepath.base(wanted))
+	}
+	title := bounds_of(t, &f, "audition-track-name", .Text)
+	testing.expect(t, len(drag_from(t, &f, {title.x+4, title.y+title.h/2}, 20)) > 0, "the deck")
+
+	// On the map a sound is dragged out, and the ground moves the map.
+	info, _ := alicorn.node_info(rt, map_node(rt))
+	origin, size := [2]f32{info.bounds.x, info.bounds.y}, [2]f32{info.bounds.w, info.bounds.h}
+	range, _ := map_range(app)
+	place := map_place(app.map_view, range, map_shape_of(app.sound_map.points[1]), size).at
+	expected, near := map_target_point(app, alicorn.canvas_target_at(rt, map_node(rt), place))
+	name = strings.clone(expected.name, context.temp_allocator)
+	center, selected := app.map_view.center, app.state.selected_index
+	testing.expect(t, near)
+	testing.expect_value(t, drag_from(t, &f, origin+place, 20), name)
+	testing.expect(t, app.map_view.center == center && !app.map_view.pressed && app.state.selected_index == selected, "nothing else came of it")
+	testing.expect_value(t, drag_from(t, &f, origin+{12, size.y/2}, 40), "")
+	testing.expect(t, app.map_view.center != center, "the ground moves the map")
+
+	// What lies under the settings is out of reach.
+	b := bounds_of(t, &f, "side-b", .Container)
+	expect_click(t, &f, "Settings")
+	settle(t, &f)
+	drawer := bounds_of(t, &f, "settings-drawer", .Container)
+	spot := [2]f32{b.x+b.w/2, b.y+b.h-12}
+	if testing.expect(t, spot.x > drawer.x && spot.y > drawer.y && spot.y < drawer.y+drawer.h) {
+		testing.expect_value(t, drag_from(t, &f, spot, 20), "")
+	}
+
+	// A file that went away says so, and the next press takes that back.
+	testing.expect_value(t, testui.press_key(&f.h, .Escape), testui.Status.Ok)
+	settle(t, &f)
+	testui.set_file_drag_outcome(&f.h, .Failed)
+	at, _ = row_of(&f, other)
+	_ = drag_from(t, &f, at, 20)
+	expect_shown(t, &f, "That file could not be dragged out; it may have been moved or deleted")
+}

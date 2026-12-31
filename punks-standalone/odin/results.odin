@@ -160,6 +160,7 @@ punks_entry_button :: proc(
 		states=states, actions=alicorn.semantic_actions_add({}, .Press),
 	})
 	_ = alicorn.tooltip(ctx, item.name)
+	if !item.directory { drag_out(app, ctx, item.path) }
 
 	if selected || app.map_hover == position && app.state.similar.listed {
 		edge := ui.box(ctx, key="entry-edge", width=3, height=height, fill=ui.rgb(PLAY if selected else HOVER))
@@ -394,6 +395,17 @@ star_at :: proc(app: ^App, rt: ^alicorn.Runtime, row: alicorn.Node_ID, x: f32) -
 	return entry, !entry.directory && x >= from && x < from+STAR_WIDTH+ROW_GAP
 }
 
+// drag_out makes what was just described a place to drag the sound's file from,
+// into another application. The file goes whole: a part has no file of its own.
+drag_out :: proc(app: ^App, ctx: ^ui.UI, path: string, target: ui.Canvas_Target_ID = 0) {
+	switch ui.drag_file(ctx, path, target=target) {
+	case .None:
+	case .Copied, .Refused, .Cancelled: app.file_drag_problem = ""
+	case .Unavailable: app.file_drag_problem = "Files cannot be dragged out on this system; copy the path instead"
+	case .Failed: app.file_drag_problem = "That file could not be dragged out; it may have been moved or deleted"
+	}
+}
+
 punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Pointer_Event, target: alicorn.Node_ID) {
 	rt := ui.runtime_of(window)
 	primary := event.button == 0 || event.button == alicorn.POINTER_BUTTON_PRIMARY
@@ -409,11 +421,9 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 		}
 	}
 	if event.kind == .Down {
+		app.file_drag_problem = ""
 		app.shape_press = {}
 		if primary { app.shape_press, _ = shape_at(app, rt, target, event.x) }
-		app.file_drag_candidate = false
-		app.file_drag_candidate_node = 0
-		app.file_drag_candidate_path = ""
 		if primary {
 			if entry, starred := star_at(app, rt, target, event.x); starred {
 				send(app, Command{op="favorite", path=entry.path, after=!entry.favorite})
@@ -422,46 +432,6 @@ punks_pointer :: proc(app: ^App, window: ui.Application_Context, event: ui.Point
 				return
 			}
 		}
-		if primary && target != 0 {
-			key, key_ok := alicorn.node_identity_key(rt, target)
-			if key_ok {
-				switch value in key {
-				case string:
-					for entry in app.window.entries {
-						if entry.id == value && !entry.directory && len(entry.path) > 0 {
-							app.file_drag_candidate = true
-							app.file_drag_candidate_node = target
-							length := copy(app.file_drag_path_bytes[:], entry.path)
-							app.file_drag_candidate_path = string(app.file_drag_path_bytes[:length])
-							app.file_drag_start_x, app.file_drag_start_y = event.x, event.y
-							break
-						}
-					}
-				case alicorn.UI_Unkeyed, u64, alicorn.UI_Key_Pair:
-				}
-			}
-		}
-	} else if event.kind == .Move && app.file_drag_candidate {
-		captured, captured_ok := alicorn.node_info(rt, app.file_drag_candidate_node)
-		if !captured_ok || !captured.captured {
-			app.file_drag_candidate = false
-			app.file_drag_candidate_node = 0
-			app.file_drag_candidate_path = ""
-		} else if abs(event.x-app.file_drag_start_x) >= 5 || abs(event.y-app.file_drag_start_y) >= 5 {
-			if ui.start_file_drag(window, app.file_drag_candidate_path) {
-				// OLE owns the pointer sequence until drop or cancellation. Clear
-				// Alicorn's pressed state so it cannot activate the row afterwards.
-				_ = alicorn.cancel_pointer_capture(rt)
-				app.file_drag_candidate = false
-				app.file_drag_candidate_node = 0
-				app.file_drag_candidate_path = ""
-				return
-			}
-		}
-	} else if event.kind == .Up || event.kind == .Cancel {
-		app.file_drag_candidate = false
-		app.file_drag_candidate_node = 0
-		app.file_drag_candidate_path = ""
 	}
 	waveform_pointer(app, rt, event, target)
 	map_pointer(app, window, event, target)

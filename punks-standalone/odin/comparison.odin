@@ -70,8 +70,10 @@ comparison_sides :: proc(app: ^App) -> (a, b: Side) {
 
 SIDE_WAVE_HEIGHT :: 72
 
-// Both waveforms share one time scale, so that a longer sound looks longer.
+// Both waveforms share one time scale, so that a longer sound looks longer. It is
+// drawn in the column just opened, all of which can be dragged out but its keys.
 render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_height: f32, usable := false) {
+	drag_out(app, ctx, side.path)
 	scale := text_scale(ctx.runtime)
 	if ui.row(ctx, key="side-heading", height=max(28, 24*scale), gap=8, align=.Center, clip=true) {
 		badge(ctx, side.letter, "side-badge", side.color, scale)

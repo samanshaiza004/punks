@@ -131,7 +131,7 @@ search runs. Similarity scores are not published, because they are not calibrate
 `tail_ms`, `active_ms` (how long it sounds, without the silence around it),
 `brightness_hz` (the power-weighted mean frequency), `low` (the share of its power
 below 200 Hz) and a few `levels` for a small drawing. The map has one point for every
-listed sound whose shape is known, closest first, under the `listing_revision` it
+listed sound whose shape is known, with its `path`, closest first, under the `listing_revision` it
 belongs to. `can_go_back` and `can_go_forward` are about the sounds searched with;
 the fields of the same name on the state are about folders.
 `indexing` reports a run in progress (`active`, `library`, `done`, `total`) and the
