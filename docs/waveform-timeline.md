@@ -14,8 +14,8 @@ Zoom is bounded from 1x to 128x. The `-`, `Fit`, and `+` controls sit in the
 waveform's reserved control band. Ctrl+wheel zooms around the pointer; wheel or
 Shift+wheel pans horizontally. Click and drag seek within the visible interval,
 and the footer's start/end labels track that interval. Zoom and pan rebuild only
-the static visible peak geometry; moving the playhead continues to update its
-small independent surface. Caliber publishes a changed waveform resource only
+the static visible peak geometry; the playhead moves without anything being drawn
+again. Caliber publishes a changed waveform resource only
 when source identity, axis, or peak resolution changes, not on ordinary
 position or volume publications.
 
@@ -28,7 +28,8 @@ files. Fit always shows the whole recording.
 Shift and a drag select a part; so do `[` and `]`, from or up to the playhead. `\`,
 or Shift and a click, drops it. A selection is what plays and repeats, and it goes
 before the detected end, which makes it the way to overrule one that is wrong.
-Another file drops it.
+Another file drops it. Its ends stand beside the name of the sound as numbers, to
+drag, step or type (`250ms`, `0.25 s`).
 
 The sound reaches from the first to the last moment within 60 dB of its loudest, in
 any channel. Skip trailing silence, in Settings and off at first, stops 0.15 s after
@@ -40,12 +41,18 @@ The detection is tested on made sounds: a hit, a reverb, a cymbal, a late attack
 swell, a gap, quiet ambience, silence, and opposite channels. It has not been judged
 by ear on a real library, which is why skipping is optional.
 
-A second canvas draws progress and the playhead. Both are described with the rest
-of the deck. Alicorn compares the commands, so peak geometry changes only when the
-peaks, visible range, size or theme changes, and Punks keeps no copy of any of them. Ordinary playback
-state publications still request an application description at the existing
-backend cadence; this stage does not claim to eliminate those builds. Repeated
-playhead updates do not replace the peak payload or upload another peak mesh.
+Two more canvases draw what was heard and the playhead, and one in the row of the
+sound does both. Alicorn compares the commands of a canvas, so peak geometry changes
+only when the peaks, visible range, size or theme changes.
+
+The playheads follow the clock of the audio device. The audio callback notes what
+each buffer starts with and when that is heard, and the state has one such note:
+`position`, `heard_at`, where playback ends and whether it repeats. From that Alicorn
+(`ui.motion_follow`) places the playheads in every frame. A new note is published only
+when the last one is off by more than 20 ms: at a start, a seek, a pause, or when the
+clocks drift. While a sound plays on, nothing is published. The window is described 20
+times a second, for the time in figures. `punks --measure-playback --folder DIR`
+measures all this.
 
 An ordinary Alicorn slider supplies the timeline's pointer capture, keyboard
 focus, and accessible numeric range beneath the custom presentation. There is

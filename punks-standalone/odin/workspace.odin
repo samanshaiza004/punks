@@ -3,11 +3,17 @@ package main
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
-// The frequent timer waits for a pause in typing before it searches, and for the
-// pointer to rest on a crowd of the map.
+// How often the figures of a playing sound change. The playheads follow the sound
+// by themselves.
+TIME_TICK_NS :: u64(50_000_000)
+
+// The frequent timer waits for a pause in typing before it searches, for the
+// pointer to rest on a crowd of the map, and for the next figures of the time.
 frequent_schedule :: proc(app: ^App, window: ui.Application_Context) {
 	due := app.search_due_ns if app.pending_search else 0
-	if resting := app.map_spread.due_ns; resting != 0 && (due == 0 || resting < due) { due = resting }
+	for other in ([?]u64{app.map_spread.due_ns, app.time_due_ns}) {
+		if other != 0 && (due == 0 || other < due) { due = other }
+	}
 	if due == 0 {
 		_ = ui.cancel_scheduled_wake(window, .Frequent)
 		return
@@ -23,7 +29,17 @@ frequent_due :: proc(app: ^App, window: ui.Application_Context) {
 		send(app, Command{op="search", query=app.search.text})
 	}
 	if app.map_spread.due_ns != 0 && now >= app.map_spread.due_ns { map_spread_due(app, window) }
-	if app.pending_search || app.map_spread.due_ns != 0 { frequent_schedule(app, window) }
+	// The host describes once for the timer, which is all that the time needs.
+	if app.time_due_ns != 0 && now >= app.time_due_ns { app.time_due_ns, app.time_now_ns = 0, now }
+	time_schedule(app, window)
+	if app.pending_search || app.map_spread.due_ns != 0 || app.time_due_ns != 0 { frequent_schedule(app, window) }
+}
+
+time_schedule :: proc(app: ^App, window: ui.Application_Context) {
+	runs := app.state.playback.status == "playing" && app.state.playback.heard_at != 0
+	if runs == (app.time_due_ns != 0) { return }
+	app.time_due_ns = alicorn.runtime_monotonic_now_ns(ui.runtime_of(window))+TIME_TICK_NS if runs else 0
+	frequent_schedule(app, window)
 }
 
 // The library and the similar sounds are the two ends of one workspace. This is

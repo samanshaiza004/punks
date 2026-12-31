@@ -1,5 +1,6 @@
 package main
 
+import "core:hash"
 import "core:math"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
@@ -19,17 +20,19 @@ thumbnail_levels :: proc(text: string) -> (levels: [THUMBNAIL_BUCKETS]u8, ok: bo
 }
 
 // render_thumbnail takes width by height whether or not there is anything to
-// draw yet, so a thumbnail arriving moves nothing. played and pointed are places
-// along it, or negative.
-render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height, played, pointed: f32) {
+// draw yet, so a thumbnail arriving moves nothing. heard is the sound that plays,
+// if it is this one; pointed is a place along it, or negative.
+render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height: f32, heard: Maybe(ui.Motion_Source), pointed: f32) {
 	levels, ok := thumbnail_levels(entry.thumbnail)
 	if !ok {
 		space(ctx, "thumbnail-none", width=width, height=height)
 		return
 	}
+	stack := alicorn.container_begin(ctx, .Container, key="thumbnail-stack", style=ui.layout_style(width=width, height=height, clip=true))
+	defer if stack != 0 { alicorn.container_end(ctx) }
 	if c := ui.canvas(ctx, "thumbnail", width=width, height=height); c.open {
-		wave, play, ink := ui.rgb(WAVE), ui.rgb(PLAY), ui.rgb(INK)
-		if played >= 0 { ui.rectangle(&c, {0, 0, played, 1}, {play.r, play.g, play.b, 0.16}) }
+		wave, ink := ui.rgb(WAVE), ui.rgb(INK)
+		_ = ui.motion_travel(ctx, c.node, sound_identity(entry.path))
 		// Silence is this line alone, which tells it from a quiet sound.
 		ui.line(&c, {0, 0.5}, {1, 0.5}, {wave.r, wave.g, wave.b, 0.28})
 		peaks: [THUMBNAIL_BUCKETS][2]i16
@@ -46,9 +49,26 @@ render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height, played, point
 			ui.canvas_waveform(&c, peaks[first:last], 0, 1, wave, 2, .Bars)
 			ui.canvas_transform_pop(&c)
 		}
-		if played >= 0 { ui.line(&c, {played, 0}, {played, 1}, play, 2) }
 		if pointed >= 0 { ui.line(&c, {pointed, 0}, {pointed, 1}, ink, 1) }
 	}
+	source, plays := heard.?
+	if !plays || entry.seconds <= 0 { return }
+	// It ends at the playhead and follows it, without the row being described.
+	if c := ui.canvas(ctx, "thumbnail-heard", width=width, height=height); c.open {
+		play := ui.rgb(PLAY)
+		ui.rectangle(&c, {0, 0, 1, 1}, {play.r, play.g, play.b, 0.16})
+		ui.canvas_inset_push(&c, 1, 0)
+		ui.line(&c, {1, 0}, {1, 1}, play, 2)
+		ui.canvas_inset_pop(&c)
+		_ = alicorn.position_child(ctx, c.node, alicorn.positioned(0, 0))
+		_ = ui.motion_follow(ctx, c.node, source, entry.seconds, 2*entry.seconds)
+	}
+}
+
+// sound_identity is the number by which a sound's waveform is known wherever it is
+// shown, so that it can be seen to go from one place to another.
+sound_identity :: proc(path: string) -> u64 {
+	return max(1, hash.fnv64a(transmute([]u8)path)) if len(path) > 0 else 0
 }
 
 // thumbnail_peaks is the thumbnail as a waveform, for where the sound itself has

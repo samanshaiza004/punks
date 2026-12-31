@@ -32,8 +32,8 @@ pub use filesystem::{DirListing, FileEntry, ScanError, SUPPORTED_EXTENSIONS};
 pub use filter::ListFilter;
 pub use health::{HealthIssue, HealthIssueKind};
 pub use punks_audio::{
-    amp_to_dbfs, AnalysisReport, AudioMetadata, Backend, Capability, Field, Metadata,
-    MetadataSource, PlaybackError, PlaybackStatus, ResolvedMetadata, Sourced, TrackInfo,
+    amp_to_dbfs, clock_ns, AnalysisReport, AudioMetadata, Backend, Capability, Field, Metadata,
+    MetadataSource, PlayClock, PlaybackError, PlaybackStatus, ResolvedMetadata, Sourced, TrackInfo,
     WaveformPeaks,
 };
 pub use punks_library::{Fact, LibraryError, ScanSummary, Shape, TagCount};
@@ -2424,6 +2424,11 @@ impl SampleBrowser {
     /// The `(start, duration)` in source seconds the displayed waveform spans,
     /// or `None` when nothing is loaded. The UI maps the playhead and scrub
     /// clicks against this.
+    /// While a sound plays: what is heard, when, and how it goes on.
+    pub fn play_clock(&self) -> Option<punks_audio::PlayClock> {
+        self.playback.as_ref()?.play_clock()
+    }
+
     pub fn waveform_axis(&self) -> Option<(f64, f64)> {
         match &self.playback {
             Some(p) => p.waveform_axis(),

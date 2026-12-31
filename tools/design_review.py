@@ -59,7 +59,7 @@ def searched(text, result):
 
 
 # Keeps the pointer's tooltip and hover state out of the frame.
-AWAY = ["--hover", "key:audition-volume-value"]
+AWAY = ["--hover", "key:audition-volume-label"]
 
 PICK = "808 Kick - Long.wav"
 

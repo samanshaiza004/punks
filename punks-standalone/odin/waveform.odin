@@ -5,8 +5,9 @@ import "core:time"
 import alicorn "alicorn:runtime"
 import ui "alicorn:ui"
 
-// The ordinary slider owns focus, keyboard/AX range actions and drag capture. Two
-// inert canvases cover its stock presentation: the peaks, and what moves.
+// The ordinary slider owns focus, keyboard/AX range actions and drag capture. Inert
+// canvases cover its stock presentation: the peaks, and the playhead, which follows
+// the sound without being described or drawn again.
 Waveform_View :: struct {
 	pending, dragging, sent: bool,
 	fraction: f32,
@@ -140,15 +141,33 @@ waveform_visible_interval :: proc(app: ^App) -> (start, duration: f64) {
 		f64(normalized_span)*app.waveform.duration
 }
 
-waveform_position :: proc(app: ^App) -> f64 {
-	if app.waveform_view.pending { return app.waveform_view.pending_time }
-	return app.state.playback.position
+// playhead_source is where the sound is, by the clock of the audio device. Where
+// the person drags the playhead to, it is at once.
+playhead_source :: proc(app: ^App) -> ui.Motion_Source {
+	return playhead_source_at(app, alicorn.runtime_monotonic_now_ns(app.rt))
 }
+
+playhead_source_at :: proc(app: ^App, now_ns: u64) -> ui.Motion_Source {
+	if app.waveform_view.pending { return {position=app.waveform_view.pending_time} }
+	p := app.state.playback
+	source := ui.Motion_Source{position=p.position, rate=1, first=p.play_start, last=p.play_end, loops=p.repeats}
+	if p.heard_at != 0 {
+		// What is still on its way to the device is not counted back.
+		source.playing, source.age_ns = p.status == "playing", max(0, i64(now_ns)+app.clock_ahead_ns-p.heard_at)
+	}
+	return source
+}
+
+waveform_position :: proc(app: ^App) -> f64 { return alicorn.motion_source_value(playhead_source(app)) }
+
+// waveform_time is the position as the figures have it. It changes with a tick of
+// the timer and not with the moment of the description.
+waveform_time :: proc(app: ^App) -> f64 { return alicorn.motion_source_value(playhead_source_at(app, app.time_now_ns)) }
 
 waveform_fraction :: proc(app: ^App) -> f32 {
 	view_start, view_duration := waveform_visible_interval(app)
 	if view_duration <= 0 { return 0 }
-	return clamp(f32((waveform_position(app)-view_start)/view_duration), 0, 1)
+	return clamp(f32((waveform_time(app)-view_start)/view_duration), 0, 1)
 }
 
 // zoom_step answers the zoom keys: +1 goes in, -1 out, and 0 shows everything. It
@@ -268,6 +287,7 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			_ = alicorn.grid_cell(ctx, peaks, 0, 0)
 			head := waveform_playhead(app, ctx, graph_height, ready)
 			_ = alicorn.grid_cell(ctx, head, 0, 0)
+			if focused := waveform_focus(ctx, graph_height); focused != 0 { _ = alicorn.grid_cell(ctx, focused, 0, 0) }
 			placeholder := ""
 			view := app_audition_view(app)
 			#partial switch view.deck {
@@ -415,31 +435,59 @@ wave_marks :: proc(app: ^App, c: ^ui.Canvas) {
 	}
 }
 
+// waveform_playhead is two drawings as wide as the waveform that end at the
+// playhead: what was heard, tinted, and the line. They move under a clip.
 waveform_playhead :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> alicorn.Node_ID {
-	c := ui.canvas(ctx, "waveform-playhead", height=height)
-	if !ready { return c.node }
-	accent := ui.rgb(PLAY)
 	start, duration := waveform_visible_interval(app)
-	x := f32((waveform_position(app)-start)/duration)
-	if x >= 0 && x <= 1 {
-		ui.canvas_inset_push(&c, 8, 4)
-		// What was heard is tinted, most of all just behind the playhead.
-		ui.canvas_gradient_push(&c, {0, 0}, {x, 0}, {{1, 1, 1, 0.35}, {1, 1, 1, 0.5}, {1, 1, 1, 1.0}})
-		ui.rectangle(&c, {0, 0, x, 1}, {accent.r, accent.g, accent.b, 0.20})
-		ui.canvas_gradient_pop(&c)
-		ui.line(&c, {x, 0}, {x, 1}, accent, 2)
-		ui.canvas_inset_pop(&c)
-		ui.canvas_inset_push(&c, 8, 5)
-		ui.circle(&c, {x, 0}, 3, accent)
-		ui.canvas_inset_pop(&c)
+	source := playhead_source(app)
+	play := ui.rgb(PLAY)
+	stack := alicorn.container_begin(ctx, .Container, key="waveform-heads", style=ui.layout_style(height=height))
+	for key, index in ([2]string{"waveform-heard", "waveform-playhead"}) {
+		// The line is let out a little, or it would be halved at the ends.
+		out := f32(4*index)
+		edge := 8-out
+		row := alicorn.container_begin(ctx, .Container, key=alicorn.key_string(fmt.tprintf("%s-row", key)), style=ui.layout_style(.Row, height=height))
+		_ = alicorn.container_begin(ctx, .Container, key="lane", style=ui.layout_style(height=height, grow=1, clip=true))
+		c := ui.canvas(ctx, key, height=height)
+		if ready && duration > 0 {
+			ui.canvas_inset_push(&c, out, 4)
+			if index == 0 {
+				// Most of all just behind the playhead.
+				ui.canvas_gradient_push(&c, {0, 0}, {1, 0}, {{1, 1, 1, 0.3}, {1, 1, 1, 0.45}, {1, 1, 1, 1}})
+				ui.rectangle(&c, {0, 0, 1, 1}, {play.r, play.g, play.b, 0.20})
+				ui.canvas_gradient_pop(&c)
+			} else {
+				ui.line(&c, {0, 0}, {0, 1}, play, 2)
+			}
+			ui.canvas_inset_pop(&c)
+			if index == 1 {
+				ui.canvas_inset_push(&c, out, 5)
+				ui.circle(&c, {0, 0}, 3, play)
+				ui.canvas_inset_pop(&c)
+			}
+			if index == 0 {
+				_ = ui.motion_follow(ctx, c.node, source, start+duration, start+2*duration)
+			} else {
+				_ = ui.motion_follow(ctx, c.node, source, start, start+duration, inset=out)
+			}
+		}
+		alicorn.container_end(ctx)
+		space(ctx, "edge", width=edge, height=height)
+		alicorn.container_end(ctx)
+		_ = alicorn.position_child(ctx, row, alicorn.positioned(edge, 0, width_mode=.Fill_Available))
 	}
+	alicorn.container_end(ctx)
+	return stack
+}
+
+waveform_focus :: proc(ctx: ^ui.UI, height: f32) -> alicorn.Node_ID {
 	rt := ui.runtime_of(ctx)
-	if seek := waveform_seek_node(rt); seek != 0 && alicorn.focused_node(rt) == seek {
-		ui.canvas_inset_push(&c, 1, 1)
-		corners := [?]ui.Canvas_Point{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}
-		ui.polyline(&c, corners[:], ui.rgb(FOCUS), 2)
-		ui.canvas_inset_pop(&c)
-	}
+	if seek := waveform_seek_node(rt); seek == 0 || alicorn.focused_node(rt) != seek { return 0 }
+	c := ui.canvas(ctx, "waveform-focus", height=height)
+	ui.canvas_inset_push(&c, 1, 1)
+	corners := [?]ui.Canvas_Point{{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 0}}
+	ui.polyline(&c, corners[:], ui.rgb(FOCUS), 2)
+	ui.canvas_inset_pop(&c)
 	return c.node
 }
 

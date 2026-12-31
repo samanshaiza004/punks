@@ -93,7 +93,9 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 				metadata = fmt.tprintf("%s  %.1f kHz", metadata, f64(rate)/1000)
 			}
 		}
-		if !layout.stacked {
+		if range := app.waveform_view.range; !layout.stacked && range[1] > range[0] && waveform_ready(app) {
+			render_range_fields(app, ctx, RANGE_FIELDS_WIDTH*layout.text_scale, max(24, layout.header-2))
+		} else if !layout.stacked {
 			_ = say(ctx, .Figure, metadata, "audition-track-metadata", width=184*layout.text_scale)
 			if len(metadata) > 0 { _ = alicorn.tooltip(ctx, metadata) }
 		}
@@ -159,10 +161,12 @@ render_time_window :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		fill=ui.rgb(PAPER), radius=KEY_RADIUS, align=.Center, justify=.Center, clip=true, label="audition-time-window") {
 		_ = say(ctx, .Figure, layout.time, "waveform-current-time", width=layout.time_width-2*TIME_PADDING, size=layout.time_size, color=INK)
 		duration := app.state.playback.duration if waveform_ready(app) else 0
-		position := waveform_position(app) if waveform_ready(app) else 0
+		position := waveform_time(app) if waveform_ready(app) else 0
 		_ = alicorn.tooltip(ctx, fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration)))
 	}
 }
+
+VOLUME_FIELD_WIDTH :: 70
 
 render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.row(ctx, key="audition-volume-row", height=layout.volume, grow=1, gap=8, align=.Center, justify=.End,
@@ -175,6 +179,8 @@ render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 			height=22, width=layout.volume_width) {
 			send(app, Command{op="volume", value=volume})
 		}
-		_ = say(ctx, .Figure, fmt.tprintf("%3.0f%%", f64(volume*100)), "audition-volume-value", width=36*layout.text_scale)
+		change := number_key(ctx, &app.volume_field, "Volume in decibels", "audition-volume-value", volume_db(app.state.volume), volume_options(),
+			VOLUME_FIELD_WIDTH*layout.text_scale, max(24, layout.volume-4), "Drag to change, with Shift finely; double-click to type, as -3 dB")
+		if change.kind != .None { send(app, Command{op="volume", value=volume_gain(change.value)}) }
 	}
 }

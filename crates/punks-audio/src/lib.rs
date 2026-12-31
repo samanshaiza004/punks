@@ -1,3 +1,5 @@
+use clock::Stamp;
+pub use clock::{clock_ns, PlayClock};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 
 mod analysis;
+mod clock;
 mod decode;
 pub mod metadata;
 pub mod peaks;
@@ -124,6 +127,7 @@ struct PublishedAudio {
     /// from each other, so a callback may see one of them a moment early.
     span_start: AtomicUsize,
     span_end: AtomicUsize,
+    stamp: Stamp,
 }
 
 /// What is left on after a sound that is cut short, and before one that repeats.
@@ -155,8 +159,11 @@ fn build_stream(
     let stream = device
         .build_output_stream(
             config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                audio_callback(data, &callback_shared);
+            move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let times = info.timestamp();
+                let ahead = times.playback.duration_since(&times.callback);
+                let heard_at = clock_ns() + ahead.map_or(0, |ahead| ahead.as_nanos() as i64);
+                audio_callback(data, &callback_shared, heard_at);
             },
             move |_err| {
                 // CPAL invokes this outside the data callback. Keep it to an
@@ -478,6 +485,7 @@ impl PlaybackEngine {
             audio: Arc::clone(&audio),
             cursor: AtomicUsize::new(self.start_cursor(&audio)),
             playing: AtomicBool::new(!self.paused),
+            stamp: Stamp::default(),
         });
         let old = self.active_buffer.replace(published);
         let new_ptr = self
@@ -815,6 +823,48 @@ impl PlaybackEngine {
         }
     }
 
+    /// While a sound plays: what is heard, when, and how it goes on.
+    pub fn play_clock(&self) -> Option<PlayClock> {
+        let active = self.active_buffer.as_ref()?;
+        if self.pending.is_some()
+            || self.pending_buffer.is_some()
+            || !active.playing.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let cursor = active.cursor.load(Ordering::Relaxed);
+        let (from, heard_at) = active
+            .stamp
+            .read(cursor)
+            .unwrap_or_else(|| (cursor, clock_ns()));
+        let samples = active.audio.samples.len();
+        let (start, end) = (
+            active.span_start.load(Ordering::Relaxed),
+            active.span_end.load(Ordering::Relaxed),
+        );
+        // As the callback has it.
+        let spanned = start < end && end <= samples;
+        let whole = active.audio.window_start.is_zero() && !active.audio.info.truncated;
+        let stop = if spanned && from < end { end } else { samples };
+        let loops = (whole || stop < samples) && self.shared.looping.load(Ordering::Relaxed);
+        let seconds = |sample: usize| {
+            let frame = sample / self.device_channels.max(1) as usize;
+            self.current_window_start.as_secs_f64()
+                + frame as f64 / self.device_sample_rate.max(1) as f64
+        };
+        Some(PlayClock {
+            position: seconds(from),
+            heard_at,
+            first: if spanned && loops {
+                seconds(start)
+            } else {
+                seconds(0)
+            },
+            last: seconds(stop),
+            loops,
+        })
+    }
+
     fn current_position(&self) -> Duration {
         let cursor = self
             .active_buffer
@@ -1046,7 +1096,7 @@ fn decode_and_prepare(
     })
 }
 
-fn audio_callback(data: &mut [f32], shared: &SharedState) {
+fn audio_callback(data: &mut [f32], shared: &SharedState, heard_at: i64) {
     // This counter is the callback's lifetime acknowledgement. It is updated
     // before the pointer load and after the last sample read, so control-side
     // retirement can never destroy a buffer that this invocation can touch.
@@ -1124,6 +1174,7 @@ fn audio_callback(data: &mut [f32], shared: &SharedState) {
     }
 
     published.cursor.store(end, Ordering::Relaxed);
+    published.stamp.write(cursor, end, heard_at);
     shared
         .acknowledged_generation
         .store(published.generation, Ordering::Release);
@@ -1309,6 +1360,7 @@ mod tests {
             playing: AtomicBool::new(false),
             span_start: AtomicUsize::new(0),
             span_end: AtomicUsize::new(0),
+            stamp: Stamp::default(),
         })
     }
 
@@ -1323,7 +1375,7 @@ mod tests {
 
     fn play(engine: &PlaybackEngine, frames: usize) -> Vec<f32> {
         let mut out = vec![9.0; frames];
-        audio_callback(&mut out, &engine.shared);
+        audio_callback(&mut out, &engine.shared, 0);
         out
     }
 
@@ -1506,7 +1558,7 @@ mod tests {
         shared.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
 
         let mut output = [0.0; 3];
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
 
         assert_eq!(output, [0.125, -0.25, 0.5]);
         assert_eq!(shared.callback_users.load(Ordering::SeqCst), 0);
@@ -1521,7 +1573,7 @@ mod tests {
         publish_for_test(&shared, &buffer);
 
         let mut output = [0.0; 3];
-        let counts = probe_callback_allocations(|| audio_callback(&mut output, &shared));
+        let counts = probe_callback_allocations(|| audio_callback(&mut output, &shared, 0));
 
         assert_eq!(counts.allocations, 0);
         assert_eq!(counts.deallocations, 0);
@@ -1612,7 +1664,7 @@ mod tests {
         publish_for_test(&shared, &buffer);
 
         let mut output = [0.0; 4];
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
 
         assert_eq!(output, [1.0, 2.0, 0.0, 0.0]);
         assert_eq!(buffer.cursor.load(Ordering::Relaxed), 2);
@@ -1626,11 +1678,11 @@ mod tests {
         publish_for_test(&shared, &buffer);
         shared.looping.store(true, Ordering::Relaxed);
         let mut output = [9.0; 8];
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
         assert_eq!(output, [1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 1.0, 2.0]);
         assert!(buffer.playing.load(Ordering::Relaxed));
         shared.looping.store(false, Ordering::Relaxed);
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
         assert_eq!(output, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert!(!buffer.playing.load(Ordering::Relaxed));
     }
@@ -1661,12 +1713,12 @@ mod tests {
         publish_for_test(&shared, &first);
 
         let mut output = [0.0; 2];
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
         assert_eq!(output, [1.0, 1.0]);
 
         first.cursor.store(0, Ordering::Release);
         publish_for_test(&shared, &second);
-        audio_callback(&mut output, &shared);
+        audio_callback(&mut output, &shared, 0);
         assert_eq!(output, [2.0, 2.0]);
         assert_eq!(shared.acknowledged_generation.load(Ordering::Acquire), 2);
     }
@@ -1678,5 +1730,39 @@ mod tests {
             adapt_channels(&[1.0, 2.0, 3.0, 4.0], 2, 3),
             [1.0, 2.0, 2.0, 3.0, 4.0, 4.0]
         );
+    }
+
+    #[test]
+    fn the_clock_is_what_the_callback_noted_until_a_seek() {
+        let mut engine = holding(0.5);
+        assert_eq!(engine.play_clock().unwrap().position, 0.0);
+        let mut out = vec![0.0; 4_800];
+        audio_callback(&mut out, &engine.shared, 5);
+        audio_callback(&mut out, &engine.shared, 100_000_005);
+        let clock = engine.play_clock().unwrap();
+        let frames = 4_800 / engine.device_channels as usize;
+        assert_eq!(
+            (clock.position, clock.heard_at),
+            (
+                frames as f64 / engine.device_sample_rate as f64,
+                100_000_005
+            )
+        );
+        engine.seek_to(Duration::from_millis(300));
+        let clock = engine.play_clock().unwrap();
+        assert!((clock.position - 0.3).abs() < 0.001 && clock.heard_at != 100_000_005);
+        engine.pause();
+        assert_eq!(engine.play_clock(), None);
+    }
+
+    #[test]
+    fn the_clock_ends_and_repeats_where_the_callback_does() {
+        let mut engine = holding(0.5);
+        let whole = engine.play_clock().unwrap();
+        assert!((whole.first, whole.loops) == (0.0, false));
+        engine.set_skip_silence(true);
+        engine.set_looping(true);
+        let part = engine.play_clock().unwrap();
+        assert!(part.loops && part.first > 0.0 && part.last < whole.last);
     }
 }

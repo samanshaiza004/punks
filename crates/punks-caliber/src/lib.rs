@@ -1,7 +1,7 @@
 use caliber_ffi::*;
 use punks_core::{
-    FileEntry, ListFilter, MatchPart, PlaybackStatus, PunksConfig, SampleBrowser, Settings,
-    SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
+    clock_ns, FileEntry, ListFilter, MatchPart, PlayClock, PlaybackStatus, PunksConfig,
+    SampleBrowser, Settings, SimilarStatus, Thumbnail, SUPPORTED_EXTENSIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,6 +14,9 @@ use std::{
 };
 
 pub const PROTOCOL: u32 = 1;
+/// How far, in seconds, the sound may be from where the last published note of
+/// it says. Buffers are not noted more exactly than about this.
+const CLOCK_SLACK: f64 = 0.02;
 pub const MAX_COMMAND: usize = 16 * 1024;
 pub const MAX_RESOURCE: usize = 1024 * 1024;
 pub const WINDOW: usize = 128;
@@ -120,6 +123,11 @@ impl Transport {
 }
 fn guarded(f: impl FnOnce() -> CaliberStatus) -> CaliberStatus {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(CaliberStatus::Internal)
+}
+/// Now, on the clock of `Playback::heard_at`, in nanoseconds.
+#[no_mangle]
+pub extern "C" fn punks_clock_ns() -> i64 {
+    clock_ns()
 }
 
 /// Flags: 1 disables audio; 2 disables persisted configuration restoration.
@@ -421,6 +429,18 @@ pub struct Playback {
     pub sound_start: f64,
     #[serde(default)]
     pub sound_end: f64,
+    /// While it plays, when `position` is heard, on the clock of
+    /// `punks_clock_ns`; else 0. It goes on from there by itself, up to
+    /// `play_end`, and again from `play_start` if it repeats. Nothing is
+    /// published while that holds.
+    #[serde(default)]
+    pub heard_at: i64,
+    #[serde(default)]
+    pub play_start: f64,
+    #[serde(default)]
+    pub play_end: f64,
+    #[serde(default)]
+    pub repeats: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct State {
@@ -779,6 +799,8 @@ struct Publication {
     /// The last published playback was playing or loading. Asking the engine
     /// instead would miss a sound that ended since, and leave it "playing".
     moving: bool,
+    /// The last published note of what is heard when, and of which file.
+    clock: Option<(String, PlayClock)>,
     window_key: String,
     epoch: u64,
     key: String,
@@ -1000,6 +1022,22 @@ impl Publication {
             }
         }
         self.moving = matches!(playback.status.as_str(), "playing" | "loading");
+        self.clock = b
+            .play_clock()
+            .filter(|_| playback.status == "playing")
+            .map(|now| match self.clock.take() {
+                Some((file, held)) if file == playback.file && held.foresaw(&now, CLOCK_SLACK) => {
+                    (file, held)
+                }
+                _ => (playback.file.clone(), now),
+            });
+        if let Some((_, clock)) = &self.clock {
+            playback.position = clock.position;
+            playback.heard_at = clock.heard_at;
+            playback.play_start = clock.first;
+            playback.play_end = clock.last;
+            playback.repeats = clock.loops;
+        }
         if playback.duration == 0.0 {
             playback.duration = b
                 .current_track_info()

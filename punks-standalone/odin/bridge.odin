@@ -63,6 +63,7 @@ foreign backend {
 	punks_dispatch :: proc(session: rawptr, data: [^]u8, len: uintptr) -> Status ---
 	punks_stop :: proc(session: rawptr) -> Status ---
 	punks_destroy :: proc(session: rawptr) -> Status ---
+	punks_clock_ns :: proc() -> i64 ---
 }
 
 Resource :: struct {
@@ -117,6 +118,11 @@ Playback :: struct {
 	sample_rate: u32,
 	// Where in the file the sound is, in seconds; both 0 when unknown.
 	sound_start, sound_end: f64,
+	// While it plays, when position is heard by punks_clock_ns, else 0. Up to
+	// play_end it goes on by itself, and round again from play_start if it repeats.
+	heard_at: i64,
+	play_start, play_end: f64,
+	repeats: bool,
 }
 
 State :: struct {

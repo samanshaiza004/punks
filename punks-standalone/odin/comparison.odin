@@ -86,6 +86,7 @@ render_side :: proc(app: ^App, ctx: ^ui.UI, side: Side, longest: f64, wave_heigh
 		}
 	}
 	if c := ui.canvas(ctx, "side-waveform", height=wave_height); c.open {
+		if len(side.peaks) > 0 { _ = ui.motion_travel(ctx, c.node, sound_identity(side.path)) }
 		ui.rectangle(&c, {0, 0, 1, 1}, ui.rgb(PAPER))
 		ui.canvas_inset_push(&c, 6, 5)
 		ui.line(&c, {0, 0.5}, {1, 0.5}, ui.rgb(RULE))

@@ -188,10 +188,11 @@ punks_entry_button :: proc(
 	}
 	_ = say(ctx, .Row, item.name, "entry-name", grow=1, weight=600 if selected else 0, color=ink)
 	if columns.shape {
-		played, pointed := f32(-1), f32(-1)
-		if heard && item.seconds > 0 { played = clamp(f32(app.state.playback.position/item.seconds), 0, 1) }
+		pointed := f32(-1)
+		playing: Maybe(ui.Motion_Source)
+		if heard { playing = playhead_source(app) }
 		if app.shape_hover.row == punks_row_semantic_id(item.id) { pointed = app.shape_hover.fraction }
-		render_thumbnail(ctx, item, columns.shape_width, height-8, played, pointed)
+		render_thumbnail(ctx, item, columns.shape_width, height-8, playing, pointed)
 	}
 	if columns.folder { result_cell(ctx, folder_column(app, item), "entry-folder", columns.folder_width, INK_2) }
 	if columns.kind {

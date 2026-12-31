@@ -37,7 +37,7 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 		volume_width=100,
 	}
 	position, duration := f64(0), f64(0)
-	if waveform_ready(app) { position, duration = waveform_position(app), app.state.playback.duration }
+	if waveform_ready(app) { position, duration = waveform_time(app), app.state.playback.duration }
 	layout.time = fmt.tprintf("%s / %s", format_audio_time(position), format_audio_time(duration))
 	layout.time_size = SIZE_TIME
 	// Four keys, one of them wider, and in a narrow deck Loop as well.
@@ -56,9 +56,9 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 		layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
 	}
 	layout.transport_width = keys(layout.key_width, layout.stacked)+layout.time_width
-	// The status word, label, percentage and gaps come before the slider.
-	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-40-150*scale, 48, 100) }
-	if layout.stacked { layout.volume_width = max(80, min(220, width-150*scale)) }
+	// The status word, label, figure and gaps come before the slider.
+	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-40-184*scale, 48, 100) }
+	if layout.stacked { layout.volume_width = max(80, min(220, width-184*scale)) }
 	layout.height = 2*DECK_PADDING+layout.header+layout.waveform+layout.axis+layout.transport+3*DECK_GAP
 	if layout.stacked { layout.height += layout.volume+DECK_GAP }
 	return layout

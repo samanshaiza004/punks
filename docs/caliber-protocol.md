@@ -116,6 +116,11 @@ when that is not known, as for silence or a file too long to be read whole. With
 `skip_silence`, playback ends 0.15 s after it and repeats from just before it.
 Files are never changed.
 
+While a sound plays, `playback.heard_at` is when `playback.position` is heard, in
+nanoseconds on the clock that `punks_clock_ns()` reads; otherwise it is 0. The sound
+goes on from there by itself until `play_end`, and if `repeats`, round again from
+`play_start`. No state is published while that holds within 20 ms.
+
 `similar` describes the active tab's search by sound: `status` (empty, `searching`,
 `ready`, `not_indexed` or `failed`), `listed`, `reference`, `part`, `message`,
 `library`, and a `waveform` resource of the reference. While `listed` is true, the

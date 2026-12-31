@@ -369,8 +369,8 @@ test_waveform_retains_signed_geometry_and_updates_only_the_playhead :: proc(t: ^
 	peak_info, peak_ok := alicorn.node_info(&rt, peaks_node)
 	head_info, head_ok := alicorn.node_info(&rt, head_node)
 	seek_info, seek_ok := alicorn.node_info(&rt, seek_node)
-	testing.expect(t, peak_ok && head_ok && seek_ok && peak_info.bounds == head_info.bounds &&
-		peak_info.bounds == seek_info.bounds, "the painted waveform, playhead and seek hit region must coincide")
+	testing.expect(t, peak_ok && head_ok && seek_ok && abs(head_info.bounds.x-peak_info.bounds.x-4) < 0.01 &&
+		abs(peak_info.bounds.w-head_info.bounds.w-8) < 0.01 && peak_info.bounds == seek_info.bounds, "the painted waveform, playhead and seek hit region must coincide")
 	if !peak_ok || !head_ok { return }
 	drawn := canvas_drawn(&rt, "waveform-peaks")
 	if !testing.expect(t, len(drawn) > WAVEFORM_EMPTY, "the waveform is drawn") { return }
@@ -387,9 +387,11 @@ test_waveform_retains_signed_geometry_and_updates_only_the_playhead :: proc(t: ^
 	_ = layout_test_build(&app, &rt, 1200, 800, 1.5)
 	updated_peaks, _ := alicorn.gpu_surface_context(&rt, peaks_node)
 	updated_head, _ := alicorn.gpu_surface_context(&rt, head_node)
+	value, offset, _, followed := alicorn.motion_follow_state(&rt, head_node)
+	testing.expectf(t, followed && value == 42 && abs(offset-(peak_info.bounds.w-16)*42/89.3) < 1, "at 42 s it is %v along", offset)
 	testing.expect(t, peaks.payload_revision == updated_peaks.payload_revision &&
-		head.payload_revision < updated_head.payload_revision,
-		fmt.tprintf("a moving playhead must leave the peaks alone: peaks %d/%d, head %d/%d",
+		head.payload_revision == updated_head.payload_revision,
+		fmt.tprintf("a moving playhead must draw nothing again: peaks %d/%d, head %d/%d",
 		peaks.payload_revision, updated_peaks.payload_revision, head.payload_revision, updated_head.payload_revision))
 	semantic, ok := alicorn.semantic_node_lookup(&rt, alicorn.semantic_visual_id(seek_node))
 	testing.expect(t, ok && semantic.role == .Slider && semantic.has_numeric_value &&

@@ -510,8 +510,8 @@ pointer :: proc(f: ^Library_Fixture, kind: alicorn.Pointer_Kind, x, y: f32) -> t
 		kind=kind, x=x, y=y, button=0 if kind == .Move else alicorn.POINTER_BUTTON_PRIMARY, click_count=1}})
 }
 
-// The playhead is drawn from the description, so a drag moves it, and only it,
-// without the backend answering.
+// The playhead follows the pointer in the same turn, without the backend
+// answering, and moves without being drawn again.
 @(test)
 test_program_drag_moves_the_playhead_and_not_the_peaks :: proc(t: ^testing.T) {
 	f: Library_Fixture
@@ -529,8 +529,11 @@ test_program_drag_moves_the_playhead_and_not_the_peaks :: proc(t: ^testing.T) {
 	peaks := revision(rt, "waveform-peaks")
 	for step in 3..<8 {
 		head := revision(rt, "waveform-playhead")
+		_, before, _, _ := alicorn.motion_follow_state(rt, canvas_node(rt, "waveform-playhead"))
 		testing.expect_value(t, pointer(&f, .Move, info.bounds.x+f32(step)/10*info.bounds.w, y), testui.Status.Ok)
-		testing.expect(t, revision(rt, "waveform-playhead") > head, "each move draws the playhead in the same turn")
+		_, after, active, _ := alicorn.motion_follow_state(rt, canvas_node(rt, "waveform-playhead"))
+		testing.expectf(t, after > before && !active, "each move shows in the same turn: %v to %v", before, after)
+		testing.expect_value(t, revision(rt, "waveform-playhead"), head)
 	}
 	testing.expect_value(t, revision(rt, "waveform-peaks"), peaks)
 	testing.expect_value(t, pointer(&f, .Up, info.bounds.x+0.7*info.bounds.w, y), testui.Status.Ok)
@@ -1361,4 +1364,73 @@ test_program_map_always_shows_the_way_to_a_and_b :: proc(t: ^testing.T) {
 	testing.expect(t, map_fitted(app.map_view), "Fit shows them all")
 	expect_click(t, &f, "Fit the comparison")
 	testing.expect(t, !map_fitted(app.map_view))
+}
+
+@(test)
+test_program_volume_is_typed_in_decibels :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_click(t, &f, "Volume in decibels")
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	testing.expect(t, f.app.volume_field.editing, "Return opens it for typing")
+	testing.expect_value(t, testui.press_key(&f.h, .A, primary=true), testui.Status.Ok)
+	testing.expect_value(t, testui.type_text(&f.h, "-6 dB"), testui.Status.Ok)
+	testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	if !until(t, &f, "the volume is halved", proc(app: ^App) -> bool { return abs(app.state.volume-0.501) < 0.001 }) { return }
+	testing.expect(t, abs(volume_db(f.app.state.volume)+6) < 0.01)
+	testing.expect(t, volume_gain(volume_db(0)) == 0 && volume_gain(0) == 1, "silence and full are exact")
+}
+
+@(test)
+test_program_selection_is_typed_in_milliseconds :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_click(t, &f, "bright.wav")
+	if !until(t, &f, "the waveform loads", waveform_ready) { return }
+	length := f.app.waveform.duration
+	range_set(&f.app, 0, length/2)
+	testing.expect_value(t, testui.refresh(&f.h), testui.Status.Ok)
+	for step in ([]struct { name, text: string }{{"Selection end", "40ms"}, {"Selection start", "0.01 s"}}) {
+		expect_click(t, &f, step.name)
+		testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+		testing.expect_value(t, testui.press_key(&f.h, .A, primary=true), testui.Status.Ok)
+		testing.expect_value(t, testui.type_text(&f.h, step.text), testui.Status.Ok)
+		testing.expect_value(t, testui.press_key(&f.h, .Return), testui.Status.Ok)
+	}
+	range := f.app.waveform_view.range
+	testing.expectf(t, abs(range[0]-0.01) < 1e-6 && abs(range[1]-0.04) < 1e-6, "the selection is %v", range)
+}
+
+bright_drawn :: proc(app: ^App) -> bool {
+	for row in app.window.entries {
+		if row.name == "bright.wav" { return len(row.thumbnail) > 0 && waveform_ready(app) }
+	}
+	return false
+}
+
+// The reference's waveform goes from its row to the comparison, and back.
+@(test)
+test_program_reference_waveform_travels_to_the_comparison :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	travels :: proc(f: ^Library_Fixture) -> int { return len(f.h.runtime.motion_travel.travels) if f.h.runtime.motion_travel != nil else 0 }
+	select_row_by_name(t, &f, "bright.wav")
+	if !until(t, &f, "the waveforms arrive", bright_drawn) { return }
+	settle(t, &f)
+	if !explore(t, &f, "bright.wav") { return }
+	if !f.app.workspace.beside { testing.expect(t, false, "the window is wide enough for the comparison"); return }
+	testing.expect(t, travels(&f) > 0, "the waveform is on its way")
+	settle(t, &f)
+	testing.expect_value(t, travels(&f), 0)
+	close_similar(&f.app)
+	if !until(t, &f, "the folder is back", browsing) { return }
+	testing.expect(t, travels(&f) > 0, "and goes back to its row")
+	settle(t, &f)
+	testing.expect_value(t, travels(&f), 0)
 }

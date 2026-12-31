@@ -12,6 +12,7 @@ import ui "alicorn:ui"
 import ui_webgpu "alicorn:ui/webgpu"
 import "alicorn:testui/capture"
 import capture_webgpu "alicorn:testui/capture/webgpu"
+import nf "alicorn:kit/number_field"
 import tree_view "alicorn:kit/tree_view"
 
 PUNKS_TAB_SEMANTIC_NAMESPACE :: u64(0x50554E4B53544142)
@@ -51,7 +52,13 @@ App :: struct {
 	tab_shown: u64,
 	// Whether the rows last described were similar sounds, which are another list.
 	similar_shown: bool,
-	search_due_ns: u64,
+	search_due_ns, time_due_ns, time_now_ns: u64,
+	// By how much the engine's clock is ahead of the runtime's. Everything between
+	// two publications is told by the runtime's, so describing twice says the same.
+	clock_ahead_ns: i64,
+	rt: ^alicorn.Runtime,
+	volume_field: nf.State,
+	range_fields: [2]nf.State,
 	menu_path: string,
 	menu_favorite: bool,
 	menu_axis: int, // 1 or 2 while the menu is for an axis of the map
@@ -125,6 +132,7 @@ App :: struct {
 	smoke_complete: bool,
 	idle_builds: u64,
 	idle_revision: u64,
+	measure: Playback_Measure,
 }
 
 send :: proc(app: ^App, command: Command) {
@@ -452,7 +460,7 @@ start :: proc(app: ^App, window: ui.Application_Context) {
 		send(app, Command{op="open", path=app.initial_path})
 	}
 	if app.smoke {
-		_ = ui.schedule_after(window, .Opportunistic, 10_000_000_000)
+		_ = ui.schedule_after(window, .Opportunistic, 40_000_000_000 if app.measure.wanted else 10_000_000_000)
 	}
 }
 
@@ -470,7 +478,7 @@ stop :: proc(app: ^App) {
 		app.session = nil
 		app.transport = nil
 	}
-	if app.smoke {
+	if app.smoke && !app.measure.wanted {
 		fmt.println(
 			"punks_smoke",
 			"complete",
@@ -502,7 +510,7 @@ stop :: proc(app: ^App) {
 				"playback",
 				app.state.playback.status,
 				"position",
-				app.state.playback.position,
+				waveform_position(app),
 				"selected",
 				app.state.selected.name,
 				"backend_error",
@@ -589,6 +597,7 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 	if !app.smoke {
 		return
 	}
+	if app.measure.wanted { measure_advance(app, window); return }
 
 	switch app.smoke_stage {
 	case 0:
@@ -621,7 +630,8 @@ smoke_advance :: proc(app: ^App, window: ui.Application_Context) {
 			}
 		}
 	case 2:
-		if app.state.playback.position > 0 {
+		// Longer than it goes on without word from the device.
+		if waveform_position(app) > 0.06 {
 			send(app, Command{op="stop"})
 			app.smoke_stage = 3
 		}
@@ -648,6 +658,8 @@ wake :: proc(app: ^App, window: ui.Application_Context) {
 		if row, found := row_entry(app, rt, alicorn.focused_node(rt)); found { focused_row = strings.clone(row.id, context.temp_allocator) }
 	}
 	if read_state(app) {
+		app.time_now_ns = alicorn.runtime_monotonic_now_ns(rt)
+		app.clock_ahead_ns = punks_clock_ns()-i64(app.time_now_ns)
 		candidate_follow(app)
 		same_tab := tab == app.state.active_tab
 		if app.state.similar.listed && (!listed || app.state.listing_revision != listing) {
@@ -687,7 +699,10 @@ list_scroll_to :: proc(app: ^App, offset: f32) {
 }
 
 scheduled :: proc(app: ^App, window: ui.Application_Context, class: ui.Scheduled_Wake_Class) {
-	if class == .Frequent { frequent_due(app, window) }
+	if class == .Frequent {
+		frequent_due(app, window)
+		if app.smoke { smoke_advance(app, window) }
+	}
 	if class == .Opportunistic && app.smoke_stage == 5 {
 		// The host describes once for this timer. After that, a second quiet
 		// interval must pass without any description or publication.
@@ -777,6 +792,7 @@ keys :: proc(app: ^App, window: ui.Application_Context, key: alicorn.Application
 describe :: proc(app: ^App, ctx: ^ui.UI) {
 	rt := ui.runtime_of(ctx)
 	app.builds += 1
+	app.rt = rt
 	app.viewport_width = int(ui.viewport_bounds(ctx).w)
 	punks_styles_ensure(app, rt)
 
@@ -796,6 +812,7 @@ after_frame :: proc(app: ^App, window: ui.Application_Context) {
 	if !app.title_bar_lit { app.title_bar_lit = dark_title_bar() }
 	settings_after_frame(app, ui.runtime_of(window))
 	pin_after_frame(app, window)
+	time_schedule(app, window)
 	browse_focus(app, ui.runtime_of(window))
 	// The headings are described before the list knows whether it scrolls.
 	if results_scrollbar_update(app, ui.runtime_of(window)) {
@@ -872,6 +889,7 @@ app_destroy :: proc(app: ^App) {
 	ui.text_buffer_destroy(&app.search)
 	delete(app.menu_path)
 	delete(app.browse_row)
+	fields_destroy(app)
 	candidate_destroy(&app.candidate)
 	for index in 0..<2 {
 		arena.arena_destroy(&app.state_memory[index])
@@ -892,6 +910,11 @@ main :: proc() {
 		if arg == "--smoke-audio" {
 			app.smoke = true
 			app.smoke_audio = true
+		}
+		// Plays the first sound of the folder at no volume and reports what
+		// showing its playhead cost.
+		if arg == "--measure-playback" {
+			app.smoke, app.no_settings, app.measure.wanted = true, true, true
 		}
 		if arg == "--no-audio" {
 			app.no_audio = true
