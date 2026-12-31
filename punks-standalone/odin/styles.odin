@@ -160,10 +160,16 @@ key_button :: proc(app: ^App, ctx: ^ui.UI, name, key: string, width, height: f32
 	actions := alicorn.semantic_actions_add({}, .Press)
 	if face.disabled { states, actions = alicorn.semantic_states_add(states, .Disabled), {} }
 	if face.kind != .Action {
-		role = .Radio_Button if face.kind == .Choice else .Checkbox
-		// Checked, not Selected: Alicorn keeps a selected element in the
-		// accessibility tree after its node is gone.
-		if face.held { states = alicorn.semantic_states_add(states, .Checked) }
+		// A choice is one selected option, while a switch is an independent
+		// on/off toggle. Alicorn removes a selected control with its node, so
+		// choices can publish Selected directly and switches keep Checked.
+		if face.kind == .Choice {
+			role = .Radio_Button
+			if face.held { states = alicorn.semantic_states_add(states, .Selected) }
+		} else {
+			role = .Checkbox
+			if face.held { states = alicorn.semantic_states_add(states, .Checked) }
+		}
 	}
 	_ = alicorn.semantic_description(ctx, role, name, states=states, actions=actions)
 	// Before the children: a tooltip belongs to the node just described.

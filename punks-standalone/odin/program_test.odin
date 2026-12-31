@@ -989,6 +989,60 @@ test_program_settings_open_over_the_workspace_and_apply_at_once :: proc(t: ^test
 }
 
 @(test)
+test_program_choices_publish_selected_and_switches_publish_checked :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+
+	// A key-like switch keeps Checked for assistive technology.
+	loop := testui.find(&f.h, {name="Loop", match_name=true})
+	if testing.expect(t, loop.match == testui.Find_Match.Unique, "the Loop switch is in the deck") {
+		testing.expect_value(t, loop.element.role, alicorn.Semantic_Role.Checkbox)
+		testing.expect(t, !alicorn.semantic_states_has(loop.element.states, .Checked), "Loop starts off")
+	}
+	testui.destroy_find_result(&loop)
+	expect_click(t, &f, "Loop")
+	until(t, &f, "loop is on", proc(app: ^App) -> bool { return settings_now(app).loop_preview })
+	_ = testui.refresh(&f.h)
+	loop_on := testui.find(&f.h, {name="Loop", match_name=true})
+	defer testui.destroy_find_result(&loop_on)
+	if testing.expect(t, loop_on.match == testui.Find_Match.Unique, "the Loop switch is still in the deck") {
+		testing.expect(t, alicorn.semantic_states_has(loop_on.element.states, .Checked) &&
+			!alicorn.semantic_states_has(loop_on.element.states, .Selected),
+			"an on switch announces Checked, not Selected")
+	}
+
+	// A choice in a segmented group publishes Selected.
+	expect_click(t, &f, "Settings")
+	settle(t, &f)
+	before := testui.find(&f.h, {name="Comfortable", match_name=true})
+	defer testui.destroy_find_result(&before)
+	if testing.expect(t, before.match == testui.Find_Match.Unique, "the current row density is a choice") {
+		testing.expect_value(t, before.element.role, alicorn.Semantic_Role.Radio_Button)
+		testing.expect(t, alicorn.semantic_states_has(before.element.states, .Selected) &&
+			!alicorn.semantic_states_has(before.element.states, .Checked),
+			"the held choice announces Selected, not Checked")
+	}
+	expect_click(t, &f, "Compact")
+	until(t, &f, "rows shrink", proc(app: ^App) -> bool { return app.state.settings.density == "compact" })
+	_ = testui.refresh(&f.h)
+	compact := testui.find(&f.h, {name="Compact", match_name=true})
+	defer testui.destroy_find_result(&compact)
+	if testing.expect(t, compact.match == testui.Find_Match.Unique, "the new choice is present") {
+		testing.expect(t, alicorn.semantic_states_has(compact.element.states, .Selected) &&
+			!alicorn.semantic_states_has(compact.element.states, .Checked),
+			"the chosen option announces Selected")
+	}
+	comfortable := testui.find(&f.h, {name="Comfortable", match_name=true})
+	defer testui.destroy_find_result(&comfortable)
+	if testing.expect(t, comfortable.match == testui.Find_Match.Unique, "the previous choice remains") {
+		testing.expect(t, !alicorn.semantic_states_has(comfortable.element.states, .Selected),
+			"an unheld choice is not selected")
+	}
+}
+
+@(test)
 test_map_fits_most_sounds_and_zooms_about_the_pointer :: proc(t: ^testing.T) {
 	points: [40]Map_Point
 	for &p, i in points { p = {index=i, attack_ms=2+f64(i)*0.2, tail_ms=100+f64(i)*8} }

@@ -48,8 +48,8 @@ punks --no-audio --no-settings --smoke --folder DIR   # must print "complete tru
 - The host describes again after interactions and backend wakes. Call
   `ui.invalidate` only from drag, scroll, pointer-move or after-frame changes.
 - No file access, decoding or repeated backend commands while describing.
-- An element with semantic state `.Selected` stays in the accessibility tree after
-  its node is gone. For toggles use `.Checked` with role `.Radio_Button`.
+- A removed `.Selected` control leaves the accessibility tree with its node.
+  Use `.Selected` for choices and rows, and `.Checked` for on/off toggles.
 - Give interactive elements stable keys and accessible names.
 
 ## Design workflow
