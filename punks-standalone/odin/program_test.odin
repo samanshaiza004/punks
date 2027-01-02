@@ -1680,6 +1680,103 @@ test_program_drags_a_sound_out_from_wherever_it_is_shown :: proc(t: ^testing.T) 
 	expect_shown(t, &f, "That file could not be dragged out; it may have been moved or deleted")
 }
 
+tab_bounds :: proc(f: ^Library_Fixture, id: u64) -> alicorn.Rect {
+	node, _ := alicorn.node_by_key(f.h.runtime, alicorn.key_u64(id), .Button)
+	info, _ := alicorn.node_info(f.h.runtime, node)
+	return info.bounds
+}
+
+// tab_order is the tabs as they stand in the strip, from the left.
+tab_order :: proc(f: ^Library_Fixture) -> (ids: [3]u64) {
+	for tab, index in f.app.state.tabs { if index < 3 { ids[index] = tab.id } }
+	for i in 0..<3 { for j in i+1..<3 {
+		if tab_bounds(f, ids[j]).x < tab_bounds(f, ids[i]).x { ids[i], ids[j] = ids[j], ids[i] }
+	} }
+	return
+}
+
+// The others make room while a tab is dragged, and the order stays as it was shown
+// from the drop on. Over its own slot a tab stays where it is.
+@(test)
+test_program_tabs_make_room_for_the_one_that_is_dragged :: proc(t: ^testing.T) {
+	f: Library_Fixture
+	if !fixture_open(t, &f) { return }
+	defer fixture_close(&f)
+	if !until(t, &f, "the folder lists", browsing) { return }
+	expect_click(t, &f, "New tab")
+	if !until(t, &f, "two tabs", proc(app: ^App) -> bool { return len(app.state.tabs) == 2 }) { return }
+	expect_click(t, &f, "New tab")
+	if !until(t, &f, "three tabs", proc(app: ^App) -> bool { return len(app.state.tabs) == 3 }) { return }
+	settle(t, &f)
+	order := tab_order(&f)
+	a, b, c := order[0], order[1], order[2]
+	from, slot := tab_bounds(&f, a), tab_bounds(&f, b)
+	y, x := from.y+from.h/2, from.x+20
+	half := slot.w/2
+	Ok :: testui.Status.Ok
+
+	// To the far half of B, which goes to the first place. It slides there.
+	testing.expect_value(t, pointer(&f, .Move, x, y), Ok)
+	testing.expect_value(t, pointer(&f, .Down, x, y), Ok)
+	testing.expect_value(t, pointer(&f, .Move, slot.x+10, y), Ok)
+	testing.expect_value(t, tab_order(&f), [3]u64{a, b, c})
+	before := testui.moment(&f.h)
+	testing.expect_value(t, pointer(&f, .Move, slot.x+half+10, y), Ok)
+	testing.expect_value(t, tab_order(&f), [3]u64{b, a, c})
+	testui.expect_no_jump(t, &f.h, 1, since=&before)
+	testui.moment_destroy(&before)
+	testing.expect(t, alicorn.motion_activity(f.h.runtime).active_owners > 0, "B is on its way")
+	testui.expect_no_jump(t, &f.h, 90, during=200*time.Millisecond)
+
+	// Small movements over its own slot change nothing.
+	for dx in ([]f32{half+12, half-5, half+5, half+40}) {
+		testing.expect_value(t, pointer(&f, .Move, slot.x+dx, y), Ok)
+		testing.expect_value(t, tab_order(&f), [3]u64{b, a, c})
+	}
+	// Back to the start, and then to the end.
+	testing.expect_value(t, pointer(&f, .Move, from.x+10, y), Ok)
+	testing.expect_value(t, tab_order(&f), [3]u64{a, b, c})
+	last := tab_bounds(&f, c)
+	testing.expect_value(t, pointer(&f, .Move, last.x+last.w-10, y), Ok)
+	testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+
+	// The drop is over the slot of A itself. Nothing goes back while the backend answers.
+	testing.expect_value(t, pointer(&f, .Up, last.x+last.w-10, y), Ok)
+	testing.expect_value(t, f.app.state.tabs[0].id, a)
+	testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+	settle(t, &f)
+	testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+	until(t, &f, "the order is kept", proc(app: ^App) -> bool { return app.state.last_request_id >= app.tab_drop.request })
+	testing.expect_value(t, f.app.state.tabs[2].id, a)
+	testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+	testing.expect_value(t, alicorn.motion_activity(f.h.runtime).active_owners, 0)
+
+	// A tab that was shown elsewhere is chosen by where it is.
+	testing.expect_value(t, pointer(&f, .Down, x, y), Ok)
+	testing.expect_value(t, pointer(&f, .Up, x, y), Ok)
+	if f.app.state.active_tab != b { until(t, &f, "B is chosen", proc(app: ^App) -> bool { return app.state.active_tab == app.state.tabs[0].id }) }
+
+	// Away from the strip, or with Escape, the tabs go back and nothing is asked for.
+	for escape in ([]bool{false, true}) {
+		sent := f.app.next_diagnostic_request_id
+		testing.expect_value(t, pointer(&f, .Down, x, y), Ok)
+		testing.expect_value(t, pointer(&f, .Move, slot.x+half+10, y), Ok)
+		testing.expect_value(t, tab_order(&f), [3]u64{c, b, a})
+		if escape {
+			testing.expect_value(t, testui.press_key(&f.h, .Escape), Ok)
+			testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+			_ = pointer(&f, .Up, slot.x+half+10, y)
+		} else {
+			testing.expect_value(t, pointer(&f, .Move, slot.x+half, y+300), Ok)
+			testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+			testing.expect_value(t, pointer(&f, .Up, slot.x+half, y+300), Ok)
+		}
+		settle(t, &f)
+		testing.expect_value(t, tab_order(&f), [3]u64{b, c, a})
+		testing.expect_value(t, f.app.next_diagnostic_request_id, sent)
+	}
+}
+
 @(test)
 test_paths_leave_the_application_as_people_write_them :: proc(t: ^testing.T) {
 	testing.expect_value(t, path_plain(`\\?\C:\a\kick.wav`), `C:\a\kick.wav`)

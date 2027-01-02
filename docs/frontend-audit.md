@@ -58,17 +58,13 @@ Finding a row from a node means reading its identity key back and searching the
 window (`similar_view.odin`, `waveform.odin`). A per-row pointer or context
 callback that carries the app's own key would replace both.
 
-## 3. Tab reorder motion
+## 3. Tab reorder motion (done)
 
-`punks_tab_reorder_motion` (`tabs.odin`), five `App` fields and
-four invalidations in `application_drag` animate neighbors
-out of the way during a drag. `ui.tab_bar` in this version has
-`options.layout_continuity` (see "layout continuity" in Alicorn's
-`docs/reference.md`). Experiment for #142: pass `items` in the previewed order
-during a drag, set `layout_continuity`, and delete all of the above. Unknown: the
-drag source's own preview, and whether drop targets stay stable when slots move
-under the pointer. Hit targets move at once, so that needs hands-on testing.
-Without the preview order, continuity only animates the drop, open and close.
+Alicorn slides the tabs (`options.layout_continuity`). While one is dragged,
+`tabs_shown` (`tabs.odin`) describes them in the order a drop would give, and keeps
+that order from the drop until the backend has answered. The dragged tab's own slot
+comes under the pointer, so it is not taken as a new target: taking it makes the
+order change back and forth without end. Not judged by hand in a window yet.
 
 ## 4. One file held every view (done)
 
