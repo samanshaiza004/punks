@@ -145,7 +145,7 @@ render_lens :: proc(app: ^App, ctx: ^ui.UI) {
 	if app.lens.open { height += f32(rows)*line+key+10 }
 	if ui.column(ctx, key="lens", height=height, clip=true, label="Lens") {
 		if ui.row(ctx, key="lens-row", height=head, padding=6, gap=6, align=.Center, clip=true) {
-			space(ctx, "lens-inset", width=0)
+			_ = ui.spacer(ctx)
 			name := lens_name(lens)
 			_ = say(ctx, .Note, name if len(name) > 0 else "Closest first", "lens-name", grow=1, color=INK if len(name) > 0 else INK_2)
 			_ = alicorn.semantic_description(ctx, .Status, fmt.tprintf("Order: %s", name if len(name) > 0 else "closest first"))
@@ -169,7 +169,7 @@ render_lean :: proc(app: ^App, ctx: ^ui.UI, q: Quality, lens: ^Lens, height, sca
 	words := quality_words[q]
 	lean := lens_leans(lens)[q]
 	if ui.row(ctx, key=fmt.tprintf("lean-%d", int(q)), height=height, padding=0, gap=6, align=.Center, clip=true) {
-		space(ctx, "lean-inset", width=4)
+		_ = ui.spacer(ctx, 4)
 		_ = say(ctx, .Note, words.less, "lean-less", width=LENS_WORD_WIDTH*scale, color=INK if lean^ < 0 else INK_2)
 		width := max(40, app.workspace.list-2*LENS_WORD_WIDTH*scale-4*6-2*4)
 		if ui.row(ctx, key="lean-way", width=width, height=height, align=.Center) {
@@ -199,7 +199,7 @@ render_lean :: proc(app: ^App, ctx: ^ui.UI, q: Quality, lens: ^Lens, height, sca
 render_lens_keys :: proc(app: ^App, ctx: ^ui.UI, lens: Lens, key, scale: f32) {
 	lens := lens
 	if ui.row(ctx, key="lens-keys", height=key+10, gap=6, align=.Center, clip=true) {
-		space(ctx, "lens-keys-inset", width=4)
+		_ = ui.spacer(ctx, 4)
 		_ = say(ctx, .Note, "At most", "lens-longest-label", width=46*scale)
 		options := nf.Options{minimum=10, maximum=LENS_LONGEST_MS, step=10, per_unit=10, integer=true, unit="ms",
 			format=proc(value: f64, options: nf.Options) -> string {
@@ -215,7 +215,7 @@ render_lens_keys :: proc(app: ^App, ctx: ^ui.UI, lens: Lens, key, scale: f32) {
 			lens.longest_ms = 0 if change.value >= LENS_LONGEST_MS else change.value
 			lens_ask(app, lens)
 		}
-		space(ctx, "lens-keys-space", width=0, grow=1)
+		_ = ui.spacer(ctx, grow=1)
 		if key_button(app, ctx, "No lens", "lens-none", 44*scale, key, {label="None", disabled=lens == {}, tip="List the closest first again"}, SOFT) {
 			lens_ask(app, {})
 		}
@@ -226,7 +226,7 @@ render_lens_keys :: proc(app: ^App, ctx: ^ui.UI, lens: Lens, key, scale: f32) {
 				_ = ui.open_context_menu(ui.window_of(ctx), {info.bounds.x, info.bounds.y+info.bounds.h+2}, node)
 			}
 		}
-		space(ctx, "lens-keys-end", width=0)
+		_ = ui.spacer(ctx)
 	}
 }
 

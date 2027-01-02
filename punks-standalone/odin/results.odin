@@ -176,7 +176,7 @@ punks_entry_button :: proc(
 		if heard {
 			// Solid while it plays, hollow while paused.
 			lamp := ui.rgb(PLAY)
-			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else CLEAR, stroke=ui.border(2, lamp))
+			_ = ui.box(ctx, key="entry-lamp", size=10, radius=5, fill=lamp if status == "playing" else ui.NO_PAINT, stroke=ui.border(2, lamp))
 		} else if columns.ranked {
 			// A lens cannot place what is not measured.
 			placed := len(reason) == 0 || len(item.standing) > 0
@@ -369,7 +369,7 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 		if ui.row(ctx, key="results-heading-lead", width=columns.lead_width, height=16*text_scale(ctx.runtime), align=.Center, justify=.End) {
 			if columns.ranked { _ = say(ctx, .Heading, "#", "results-heading-index") }
 		}
-		space(ctx, "results-heading-star", width=STAR_WIDTH)
+		_ = ui.spacer(ctx, STAR_WIDTH)
 		_ = say(ctx, .Heading, "NAME", "results-heading-name", grow=1)
 		if columns.shape { heading(ctx, "WAVEFORM" if columns.shape_width >= 80 else "WAVE", "results-heading-shape", columns.shape_width) }
 		if columns.folder { heading(ctx, "FOLDER", "results-heading-folder", columns.folder_width) }
@@ -385,7 +385,7 @@ render_result_headings :: proc(app: ^App, ctx: ^ui.UI, columns: Result_Columns) 
 		}
 		// The rows give up this much to the scrollbar; the row gap is part of it.
 		if app.list_scrollbar {
-			space(ctx, "results-heading-scrollbar", width=max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP))
+			_ = ui.spacer(ctx, max(0, alicorn.SCROLLBAR_THICKNESS-ROW_GAP))
 		}
 	}
 }

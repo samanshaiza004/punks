@@ -25,10 +25,6 @@ HOVER   :: u32(0x8A8E92) // what the pointer is on, elsewhere
 FOCUS   :: u32(0xFFFFFF)
 DANGER  :: u32(0xFF8F7F)
 
-// Alicorn reads an all-zero fill as "the theme's surface", so no paint needs
-// a color that differs from it.
-CLEAR :: alicorn.Color{1, 1, 1, 0}
-
 ROW_HEIGHT        :: 34 // comfortable; see row_height
 FOLDER_ROW_HEIGHT :: 28
 TAB_BAR_HEIGHT :: 36

@@ -45,7 +45,7 @@ number_key :: proc(ctx: ^ui.UI, state: ^nf.State, label, key: string, value: f64
 	}
 	_ = say(ctx, .Figure, field.text, "number", color=INK_2 if options.disabled else INK)
 	ring := alicorn.surface_begin(ctx, .Focus, key=alicorn.key_string("number-focus"), shape=shape,
-		style=ui.layout_style(width=width, height=height), fill=CLEAR,
+		style=ui.layout_style(width=width, height=height), fill=ui.NO_PAINT,
 		stroke=alicorn.Paint_Stroke{color=ui.rgb(FOCUS), width=2}, stroke_placement=.Inside)
 	if ring != 0 {
 		alicorn.surface_end(ctx)

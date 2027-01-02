@@ -188,7 +188,7 @@ render_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 	// One row where it fits, or the location above the search.
 	if !toolbar_stacked(app, scale) {
 		if ui.row(ctx, key="toolbar", height=height+16, gap=8, align=.Center, clip=true, label="toolbar") {
-			toolbar_inset(ctx, "toolbar-start")
+			_ = ui.spacer(ctx, 2)
 			toolbar_arrows(app, ctx, height)
 			shown := 3 if width >= (1080 if exploring else 920)*scale else 1
 			place := min(breadcrumbs_width(app, shown, scale), width*0.42)
@@ -205,36 +205,32 @@ render_toolbar :: proc(app: ^App, ctx: ^ui.UI) {
 				}
 			}
 			if !exploring { toolbar_open(app, ctx, height) }
-			toolbar_inset(ctx, "toolbar-end")
+			_ = ui.spacer(ctx, 2)
 		}
 		return
 	}
 	if ui.column(ctx, key="toolbar", height=2*height+14, gap=2, justify=.Center, clip=true, label="toolbar") {
 		if ui.row(ctx, key="location-toolbar", height=height, gap=8, align=.Center, clip=true, label="location-toolbar") {
-			toolbar_inset(ctx, "toolbar-start")
+			_ = ui.spacer(ctx, 2)
 			toolbar_arrows(app, ctx, height)
 			open := 0 if exploring || len(app.state.breadcrumbs) == 0 else 108*scale
 			if ui.row(ctx, key="location-breadcrumbs", grow=1, height=height, gap=2, align=.Center, clip=true, label="location-breadcrumbs") {
 				render_breadcrumbs(app, ctx, 3 if width >= 640*scale else 1, width-TOOLBAR_ARROWS_WIDTH-open-10)
 			}
 			if !exploring { toolbar_open(app, ctx, height) }
-			toolbar_inset(ctx, "toolbar-end")
+			_ = ui.spacer(ctx, 2)
 		}
 		if ui.row(ctx, key="search-toolbar", height=height+4, gap=8, align=.Center, clip=true, label="search-toolbar") {
-			toolbar_inset(ctx, "search-start")
+			_ = ui.spacer(ctx, 2)
 			if exploring {
 				similar_choices(app, ctx, scale)
 				toolbar_count(app, ctx)
 			} else {
 				toolbar_search(app, ctx, height)
 			}
-			toolbar_inset(ctx, "search-end")
+			_ = ui.spacer(ctx, 2)
 		}
 	}
-}
-
-toolbar_inset :: proc(ctx: ^ui.UI, key: string) {
-	space(ctx, key, width=2)
 }
 
 // The arrows go through folders, or through the references of a search by sound.

@@ -179,12 +179,12 @@ render_settings :: proc(app: ^App, ctx: ^ui.UI) {
 		drawer = ui.current_container(ctx)
 		_ = ui.motion_presence(ctx, drawer, {width, 0})
 		if ui.row(ctx, key="settings-heading", height=48*scale, gap=8, align=.Center, clip=true) {
-			space(ctx, "settings-heading-inset", width=padding-8)
+			_ = ui.spacer(ctx, padding-8)
 			if app.settings_unreadable {
 				if key_button(app, ctx, "Back to settings", "settings-back", 32, 32, {glyph=.Back, tip="Back to settings"}, SOFT) { settings_report(app, false) }
 			}
 			_ = say(ctx, .Title, "Files that could not be read" if app.settings_unreadable else "Settings", "settings-title", grow=1)
-			space(ctx, "settings-heading-end", width=0)
+			_ = ui.spacer(ctx)
 		}
 		rule(ctx, "settings-heading-rule")
 		if app.settings_unreadable {
@@ -295,9 +295,9 @@ shortcuts := [?]struct{ does, keys: string }{
 @(private="file")
 settings_title :: proc(ctx: ^ui.UI, text, key: string, scale: f32, first := false) {
 	if !first {
-		space(ctx, fmt.tprintf("%s-space", key), height=12)
+		_ = ui.spacer(ctx, 12)
 		rule(ctx, fmt.tprintf("%s-rule", key))
-		space(ctx, fmt.tprintf("%s-inset", key), height=8)
+		_ = ui.spacer(ctx, 8)
 	}
 	_ = say(ctx, .Figure, text, key, height=24*scale, weight=700, color=INK)
 }
@@ -340,7 +340,7 @@ settings_shortcut :: proc(ctx: ^ui.UI, name, keys, key: string, scale: f32) {
 		for i := 0; len(rest) > 0; i += 1 {
 			cap := rest
 			if at := strings.index(rest, "  "); at >= 0 { cap, rest = rest[:at], rest[at+2:] } else { rest = "" }
-			width := max(22*scale, text_width(ctx.runtime, cap, SIZE_LABEL*scale, 400, .Monospace)+12)
+			width := max(22*scale, ui.text_width(ctx, cap, voices[.Tick])+12)
 			if ui.panel(ctx, key=fmt.tprintf("shortcut-cap-%d", i), width=width, height=20*scale, radius=3,
 				fill=ui.rgb(KEY), stroke=ui.border(1, ui.rgb(RULE)), align=.Center, justify=.Center, label="shortcut-cap") {
 				_ = say(ctx, .Tick, cap, "shortcut-key", color=SETTINGS_QUIET)

@@ -89,7 +89,7 @@ render_title_row :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 		// A narrow window keeps the room for its tabs.
 		if app.viewport_width >= 520 {
 			if ui.row(ctx, key="identity", width=104*text_scale(rt), height=height, gap=2, align=.Center, clip=true) {
-				space(ctx, "identity-inset", width=8)
+				_ = ui.spacer(ctx, 8)
 				_ = say(ctx, .Brand, "punks", "identity-name")
 				if ui.column(ctx, key="identity-dot", width=8, height=20, justify=.End) {
 					_ = ui.box(ctx, key="identity-lamp", size=7, radius=3.5, fill=ui.rgb(PLAY))
@@ -97,10 +97,10 @@ render_title_row :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 			}
 		}
 		render_tab_strip(app, rt, ctx)
-		space(ctx, "title-end", grow=1)
+		_ = ui.spacer(ctx, grow=1)
 		render_pin(app, ctx)
 		render_settings_gear(app, ctx)
-		space(ctx, "title-inset", width=0)
+		_ = ui.spacer(ctx)
 	}
 }
 

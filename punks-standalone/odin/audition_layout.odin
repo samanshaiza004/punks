@@ -17,6 +17,10 @@ Audition_Layout :: struct {
 	stacked: bool,
 	text_scale: f32,
 	header, waveform, axis, transport, transport_width, key_width, time_width, time_size, volume, volume_width, height: f32,
+	// What to show of the wave: the keys, each as wide as its word, and all of them.
+	focus_words: [Wave_Focus]string,
+	focus_widths: [Wave_Focus]f32,
+	wave_keys_width: f32,
 	// The time window's words, and whether the duration fitted.
 	time: string,
 }
@@ -25,7 +29,6 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 	scale := text_scale(ctx.runtime)
 	width := f32(app.viewport_width)-2*DECK_PADDING
 	layout := Audition_Layout{
-		stacked=width < 560*scale,
 		text_scale=scale,
 		header=max(28, 26*scale),
 		// Beside it stand two groups of keys, one over the other.
@@ -34,7 +37,6 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 		transport=max(36, 26*scale),
 		key_width=36*min(scale, 1.2),
 		volume=max(28, 20*scale+2),
-		volume_width=100,
 	}
 	position, duration := f64(0), f64(0)
 	if waveform_ready(app) { position, duration = waveform_time(app), app.state.playback.duration }
@@ -45,20 +47,24 @@ audition_layout :: proc(app: ^App, ctx: ^ui.UI) -> Audition_Layout {
 	// The keys are sized for the ordinary time, so that they stay put when a
 	// longer recording is loaded.
 	usual :: "0:00.00 / 0:00.00"
-	if keys(layout.key_width, layout.stacked)+time_window_width(ctx.runtime, usual, layout.time_size*scale) > width {
-		layout.key_width, layout.time_size = 32, 15
-	}
+	usual_width := time_window_width(ctx, usual, layout.time_size)
+	// What stands by the slider: a word of the state, the label, the figure and the gaps.
+	words := ui.text_width(ctx, "Loading", voices[.Figure])+(VOLUME_LABEL_WIDTH+VOLUME_FIELD_WIDTH)*scale+3*8
+	beside := f32(16+32+8)+words
+	layout.stacked = keys(layout.key_width, false)+usual_width+beside+VOLUME_MIN_WIDTH > width
+	// The transport has the width to itself, or shares it with the volume.
+	room := width if layout.stacked else width-beside-VOLUME_MIN_WIDTH
+	if keys(layout.key_width, layout.stacked)+usual_width > room { layout.key_width, layout.time_size = 32, 15 }
 	// The duration goes only when large text or a very long file leaves no
 	// other way.
-	layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
-	if keys(layout.key_width, layout.stacked)+layout.time_width > width {
+	layout.time_width = time_window_width(ctx, layout.time, layout.time_size)
+	if keys(layout.key_width, layout.stacked)+layout.time_width > room {
 		layout.time = format_audio_time(position)
-		layout.time_width = time_window_width(ctx.runtime, layout.time, layout.time_size*scale)
+		layout.time_width = time_window_width(ctx, layout.time, layout.time_size)
 	}
 	layout.transport_width = keys(layout.key_width, layout.stacked)+layout.time_width
-	// The status word, label, figure and gaps come before the slider.
-	if !layout.stacked { layout.volume_width = clamp(width-layout.transport_width-16-40-184*scale, 48, 100) }
-	if layout.stacked { layout.volume_width = max(80, min(220, width-184*scale)) }
+	layout.volume_width = clamp(width-words, 80, 220) if layout.stacked else clamp(width-layout.transport_width-beside, VOLUME_MIN_WIDTH, 100)
+	wave_keys_layout(ctx, &layout, width)
 	layout.height = 2*DECK_PADDING+layout.header+layout.waveform+layout.axis+layout.transport+3*DECK_GAP
 	if layout.stacked { layout.height += layout.volume+DECK_GAP }
 	return layout
@@ -72,16 +78,28 @@ waveform_ready :: proc(app: ^App) -> bool {
 TIME_PADDING :: 10
 
 // The time window is as wide as its figures.
-time_window_width :: proc(rt: ^alicorn.Runtime, text: string, size: f32) -> f32 {
-	return text_width(rt, text, size, 400, .Monospace)+2*TIME_PADDING
+time_window_width :: proc(ctx: ^ui.UI, text: string, size: f32) -> f32 {
+	return ui.text_width(ctx, text, voices[.Figure], size=size)+2*TIME_PADDING
 }
 
-text_width :: proc(rt: ^alicorn.Runtime, text: string, size, weight: f32, font := alicorn.Font_Role.UI) -> f32 {
-	run, ok := alicorn.runtime_text_run_build(rt, text, size=size, font=font, font_weight=weight, overflow=.Ellipsis)
-	if !ok { return f32(len(text))*size*0.62 }
-	defer alicorn.text_run_destroy(&run)
-	return f32(int(run.width)+2)
+// wave_keys_layout gives every key at least its word. Where that leaves the wave
+// too little, the longest word is a shorter one.
+wave_keys_layout :: proc(ctx: ^ui.UI, layout: ^Audition_Layout, width: f32) {
+	shares := [Wave_Focus]f32{.File=0.76, .Sound=0.94, .Range=1.30}
+	each := 46*min(layout.text_scale, 1.4) if layout.stacked else 58*min(layout.text_scale, 1.5)
+	layout.focus_words = {.File="File", .Sound="Sound", .Range="Selection"}
+	for {
+		total := f32(2*GROUP_PADDING)
+		for word, focus in layout.focus_words {
+			layout.focus_widths[focus] = max(shares[focus]*each, key_fit(ctx, word))
+			total += layout.focus_widths[focus]
+		}
+		layout.wave_keys_width = total
+		if width-total-8 >= WAVE_MIN_WIDTH || layout.focus_words[.Range] == "Part" { return }
+		layout.focus_words[.Range], shares = "Part", {}
+	}
 }
+WAVE_MIN_WIDTH :: 150
 
 // Audition_Deck is the one thing the deck is saying.
 Audition_Deck :: enum { Nothing_Selected, Ready, Loading, Seeking, Playing, Paused, Load_Failed }

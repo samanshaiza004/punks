@@ -54,7 +54,7 @@ render_workspace :: proc(app: ^App, rt: ^alicorn.Runtime, ctx: ^ui.UI) {
 			if listed { pane.max_width = 0 }
 			alicorn.split_first_begin(ctx, split, pane)
 			if !listed {
-				if ui.panel(ctx, key="library-sidebar", height=-1, grow=1, fill=CLEAR, label="library-sidebar") {
+				if ui.panel(ctx, key="library-sidebar", height=-1, grow=1, fill=ui.NO_PAINT, label="library-sidebar") {
 					_ = ui.motion_presence(ctx, ui.current_container(ctx), {-app.workspace.sidebar-1, 0})
 					render_sidebar(app, ctx)
 				}
@@ -117,22 +117,22 @@ render_status_line :: proc(app: ^App, ctx: ^ui.UI) {
 	scale := text_scale(ctx.runtime)
 	height := status_height(app, ctx.runtime)
 	if ui.row(ctx, key="status-row", height=height, gap=10, align=.Center, clip=true) {
-		space(ctx, "status-inset", width=0)
+		_ = ui.spacer(ctx)
 		_ = say(ctx, .Note, message, "application-status")
 		if len(offer) > 0 {
 			updates := app.state.indexing.indexed
-			width := 62*scale if updates else min(text_width(ctx.runtime, offer, SIZE_CONTROL*scale, 600)+16, f32(app.viewport_width)-24)
+			width := 62*scale if updates else min(key_word_width(ctx, offer)+16, f32(app.viewport_width)-24)
 			if key_button(app, ctx, "Update index" if updates else offer, "update-index", width, height-2, {label=offer, tip=INDEX_TIP}, SOLID if updates else SOFT) {
 				send(app, Command{op="index_sounds"})
 			}
 		}
-		space(ctx, "status-space", width=0, grow=1)
+		_ = ui.spacer(ctx, grow=1)
 		// Not an error: browsing and search work without a device.
 		if len(view.notice) > 0 {
-			_ = ui.box(ctx, key="audio-notice-lamp", size=8, radius=4, fill=CLEAR, stroke=ui.border(2, ui.rgb(DANGER)))
+			_ = ui.box(ctx, key="audio-notice-lamp", size=8, radius=4, fill=ui.NO_PAINT, stroke=ui.border(2, ui.rgb(DANGER)))
 			_ = say(ctx, .Note, "Audio output unavailable", "audio-notice")
 			_ = alicorn.tooltip(ctx, view.notice)
 		}
-		space(ctx, "status-end", width=0)
+		_ = ui.spacer(ctx)
 	}
 }

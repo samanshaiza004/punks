@@ -51,6 +51,9 @@ punks --no-audio --no-settings --smoke --folder DIR   # must print "complete tru
 - An element with semantic state `.Selected` stays in the accessibility tree after
   its node is gone. For toggles use `.Checked` with role `.Radio_Button`.
 - Give interactive elements stable keys and accessible names.
+- A width that holds words comes from the words: `key_fit`, or `ui.text_width` with the
+  voice. A number times the text scale is a guess. Rows of keys that can be too long
+  wrap (`wrap=true`); see `filters.odin`.
 
 ## Design workflow
 

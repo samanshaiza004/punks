@@ -109,7 +109,7 @@ render_deck_header :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		// next press goes, also while the last one is still being answered.
 		narrow := layout.stacked
 		// As wide as the keys beside the waveform, which are under it.
-		width := 104*layout.text_scale if narrow else max(144*layout.text_scale, wave_keys_width(layout))
+		width := 104*layout.text_scale if narrow else max(144*layout.text_scale, layout.wave_keys_width)
 		if exploring_wanted(app) {
 			if key_button(app, ctx, "Back to library", "audition-find-similar", width, layout.header, {glyph=.Back, label="Library" if narrow else "Back to library", tip="Back to where you were (S or Esc)"}) {
 				close_similar(app)
@@ -173,13 +173,15 @@ render_time_window :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 }
 
 VOLUME_FIELD_WIDTH :: 70
+VOLUME_LABEL_WIDTH :: 24
+VOLUME_MIN_WIDTH   :: 48
 
 render_volume :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	if ui.row(ctx, key="audition-volume-row", height=layout.volume, grow=1, gap=8, align=.Center, justify=.End,
 		clip=true, label="audition-volume-row") {
 		if !layout.stacked { render_loop(app, ctx, 32, max(28, layout.volume-2)) }
 		_ = say(ctx, .Figure, audition_deck_label(app_audition_view(app).deck), "waveform-status", width=0, grow=1)
-		_ = say(ctx, .Heading, "VOL", "audition-volume-label", width=24*layout.text_scale)
+		_ = say(ctx, .Heading, "VOL", "audition-volume-label", width=VOLUME_LABEL_WIDTH*layout.text_scale)
 		volume := app.state.volume
 		if ui.slider_f32(ctx, "Volume", &volume, 0, 1, step=0.01, key=alicorn.key_string("audition-volume"),
 			height=22, width=layout.volume_width) {

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import "core:testing"
 import alicorn "alicorn:runtime"
+import testui "alicorn:testui"
 import ui "alicorn:ui"
 
 layout_test_app :: proc() -> App {
@@ -703,4 +704,45 @@ test_differences_agree_with_the_lengths_beside_them :: proc(t: ^testing.T) {
 test_tabs_of_one_name_say_which_is_which :: proc(t: ^testing.T) {
 	testing.expect_value(t, tab_label({title="Kicks"}), "Kicks")
 	testing.expect_value(t, tab_label({title="Kicks", parent="Smoke"}), "Kicks · Smoke")
+}
+
+// No word on a key is cut and no group leaves the deck, at any width and size of text.
+@(test)
+test_deck_words_fit_their_keys_at_every_width_and_text_size :: proc(t: ^testing.T) {
+	render :: proc(app: ^App, ctx: ^ui.UI) {
+		app.viewport_width = int(ui.viewport_bounds(ctx).w)
+		punks_styles_ensure(app, ctx.runtime)
+		scope := alicorn.style_environment_push(ctx, {theme=app.theme})
+		render_audio_deck(app, ctx)
+		alicorn.style_environment_pop(ctx, scope)
+	}
+	for scale in ([?]f32{1, 1.5, 2}) {
+		app := layout_test_app()
+		h, status := testui.open(&app, render, width=360, height=760)
+		if !testing.expect_value(t, status, testui.Status.Ok) { return }
+		defer testui.close(&h)
+		rt := h.runtime
+		_ = testui.set_appearance(&h, {text_scale=scale, text_scale_known=true})
+		changes, was := 0, true
+		for width := 360; width <= 1300; width += 20 {
+			_ = testui.resize(&h, width, 760)
+			for key in ([?]string{"waveform-view-file", "waveform-view-sound", "waveform-view-range"}) {
+				id, found := alicorn.node_by_key(rt, alicorn.key_string(key), .Button)
+				if !testing.expect(t, found, key) { continue }
+				button := rt.nodes[id].bounds
+				word := rt.nodes[rt.nodes[rt.nodes[id].children[0]].children[0]]
+				natural, ok := alicorn.runtime_text_run_build(rt, word.text, size=SIZE_CONTROL*scale, font_weight=600)
+				defer alicorn.text_run_destroy(&natural)
+				testing.expectf(t, ok && natural.width > 0 && natural.width <= button.w && button.x+button.w <= f32(width)-DECK_PADDING+0.02,
+					"%q is %v wide on a key of %v at %d, text %v", word.text, natural.width, button, width, scale)
+			}
+			volume := layout_test_bounds(t, rt, "audition-volume-row", .Container)
+			transport := layout_test_bounds(t, rt, "audition-transport", .Container)
+			stacked := volume.y > transport.y+transport.h/2
+			testing.expectf(t, stacked || volume.x >= transport.x+transport.w, "the volume is beside the transport at %d, text %v", width, scale)
+			if stacked != was { changes += 1 }
+			was = stacked
+		}
+		testing.expectf(t, changes == 1 && !was, "it changes its arrangement once as it widens, text %v: %d", scale, changes)
+	}
 }

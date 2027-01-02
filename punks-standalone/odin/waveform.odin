@@ -251,14 +251,6 @@ format_audio_time :: proc(seconds: f64) -> string {
 
 WAVE_FADE :: 0.035
 ZOOM_KEY_WIDTH :: 30
-FOCUS_KEY_WIDTH :: 58
-focus_key_share := [Wave_Focus]f32{.File=0.76, .Sound=0.94, .Range=1.30}
-
-// wave_keys_width gives way to the waveform where the deck is narrow.
-wave_keys_width :: proc(layout: Audition_Layout) -> f32 {
-	if layout.stacked { return group_width(3, 46*min(layout.text_scale, 1.4)) }
-	return group_width(3, FOCUS_KEY_WIDTH*min(layout.text_scale, 1.5))
-}
 
 render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 	v := &app.waveform_view
@@ -317,18 +309,17 @@ render_waveform :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		views := [Wave_Focus]Segment{
 			.File = {label="File", name="View the file", key="waveform-view-file", tip="Show the whole recording", disabled=!ready},
 			.Sound = {label="Sound", name="View the sound", key="waveform-view-sound", tip="Fit the sound, without the silence around it, here and in the next files", disabled=!sounds},
-			.Range = {label="Selection", name="View the selection", key="waveform-view-range", tip="Fit the part you selected. Shift+drag selects one, or [ and ] at the playhead; \\ drops it", disabled=!ranged},
+			.Range = {label=layout.focus_words[.Range], name="View the selection", key="waveform-view-range", tip="Fit the part you selected. Shift+drag selects one, or [ and ] at the playhead; \\ drops it", disabled=!ranged},
 		}
 		choices: [3]Segment
 		for view, focus in views {
 			choices[int(focus)] = view
-			// By the length of their words.
-			choices[int(focus)].width = focus_key_share[focus]*(wave_keys_width(layout)-2*GROUP_PADDING)/3
+			choices[int(focus)].width = layout.focus_widths[focus]
 			choices[int(focus)].held = !view.disabled && wave_focused(app, focus)
 		}
 		// One choice at most: where they show the same, the one asked for.
 		if choices[int(v.focus)].held { for &k, i in choices { k.held = i == int(v.focus) } }
-		width := wave_keys_width(layout)
+		width := layout.wave_keys_width
 		if ui.column(ctx, key="waveform-keys", width=width, height=graph_height, gap=4, justify=.Center) {
 			key_width := (width-2*GROUP_PADDING)/3
 			if pressed, _, ok := segments(app, ctx, "waveform-view-group", choices[:], key_width, zoom_height, .Choice); ok {
@@ -374,7 +365,7 @@ render_time_axis :: proc(app: ^App, ctx: ^ui.UI, layout: Audition_Layout) {
 		if ui.row(ctx, key="waveform-axis-end", width=60*scale, height=layout.axis, justify=.End, clip=true) {
 			_ = say(ctx, .Tick, to, "waveform-end-time")
 		}
-		if ui.panel(ctx, key="waveform-axis-inset", width=wave_keys_width(layout), height=1, fill=CLEAR) {}
+		if ui.panel(ctx, key="waveform-axis-inset", width=layout.wave_keys_width, height=1, fill=ui.NO_PAINT) {}
 	}
 }
 
@@ -472,7 +463,7 @@ waveform_playhead :: proc(app: ^App, ctx: ^ui.UI, height: f32, ready: bool) -> a
 			}
 		}
 		alicorn.container_end(ctx)
-		space(ctx, "edge", width=edge, height=height)
+		_ = ui.box(ctx, key="edge", width=edge, height=height, fill=ui.NO_PAINT)
 		alicorn.container_end(ctx)
 		_ = alicorn.position_child(ctx, row, alicorn.positioned(edge, 0, width_mode=.Fill_Available))
 	}

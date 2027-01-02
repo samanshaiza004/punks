@@ -25,7 +25,7 @@ thumbnail_levels :: proc(text: string) -> (levels: [THUMBNAIL_BUCKETS]u8, ok: bo
 render_thumbnail :: proc(ctx: ^ui.UI, entry: Entry, width, height: f32, heard: Maybe(ui.Motion_Source), pointed: f32) {
 	levels, ok := thumbnail_levels(entry.thumbnail)
 	if !ok {
-		space(ctx, "thumbnail-none", width=width, height=height)
+		_ = ui.box(ctx, key="thumbnail-none", width=width, height=height, fill=ui.NO_PAINT)
 		return
 	}
 	stack := alicorn.container_begin(ctx, .Container, key="thumbnail-stack", style=ui.layout_style(width=width, height=height, clip=true))

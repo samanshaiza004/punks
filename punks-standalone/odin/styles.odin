@@ -21,42 +21,31 @@ Voice :: enum {
 	Heading, // printed on the face
 }
 
-Voice_Look :: struct {
-	size, weight: f32,
-	font: alicorn.Font_Role,
-	color: u32,
-	slant: alicorn.Text_Slant,
-}
-
-voices := [Voice]Voice_Look{
-	.Brand   = {SIZE_IDENTITY, 800, .UI, INK, .Italic},
-	.Title   = {SIZE_NAME, 700, .UI, INK, .Upright},
-	.Strong  = {SIZE_CONTROL, 700, .UI, INK, .Upright},
-	.Row     = {SIZE_ROW, 400, .UI, INK, .Upright},
-	.Body    = {SIZE_CONTROL, 400, .UI, INK, .Upright},
-	.Note    = {SIZE_META, 400, .UI, INK_2, .Upright},
-	.Figure  = {SIZE_META, 400, .Monospace, INK_2, .Upright},
-	.Tick    = {SIZE_LABEL, 400, .Monospace, INK_2, .Upright},
-	.Heading = {SIZE_LABEL, 700, .Monospace, INK_2, .Upright},
+voices := [Voice]ui.Text_Look{
+	.Brand   = ui.text_look("punks.brand", {size=SIZE_IDENTITY, weight=800, slant=.Italic}),
+	.Title   = ui.text_look("punks.title", {size=SIZE_NAME, weight=700}),
+	.Strong  = ui.text_look("punks.strong", {size=SIZE_CONTROL, weight=700}),
+	.Row     = ui.text_look("punks.name", {size=SIZE_ROW, weight=400}),
+	.Body    = ui.text_look("punks.body", {size=SIZE_CONTROL, weight=400}),
+	.Note    = ui.text_look("punks.note", {size=SIZE_META, weight=400, color=.Muted_Text}),
+	.Figure  = ui.text_look("punks.figure", {size=SIZE_META, weight=400, font=.Monospace, color=.Muted_Text}),
+	.Tick    = ui.text_look("punks.tick", {size=SIZE_LABEL, weight=400, font=.Monospace, color=.Muted_Text}),
+	.Heading = ui.text_look("punks.heading", {size=SIZE_LABEL, weight=700, font=.Monospace, color=.Muted_Text}),
 }
 
 // say writes a text in one of the voices, on one line that ends in an ellipsis
 // where it has no room unless it wraps. Zero color, size and weight are the voice's.
 say :: proc(ctx: ^ui.UI, voice: Voice, text, key: string, width: f32 = -1, height: f32 = -1, grow: f32 = 0,
 	color: u32 = 0, size: f32 = 0, weight: f32 = 0, wraps := false, decorative := false) -> alicorn.Node_ID {
-	look := voices[voice]
-	if color != 0 { look.color = color }
-	if size != 0 { look.size = size }
-	if weight != 0 { look.weight = weight }
-	return ui.text(ctx, text, key=key, size=look.size, font=look.font, color=ui.rgb(look.color), decorative=decorative,
+	return ui.text(ctx, text, key=key, look=voices[voice], size=size, color=ui.rgb(color) if color != 0 else ui.DEFAULT_COLOR, decorative=decorative,
 		style=ui.layout_style(width=width, height=height, grow=grow),
-		text_style=alicorn.Text_Style{overflow=.Wrap if wraps else .Ellipsis, font_weight=look.weight, slant=look.slant})
+		text_style={overflow=.Wrap if wraps else .Ellipsis, font_weight=weight})
 }
 
-// space keeps a gap that a row or column does not give by itself.
-space :: proc(ctx: ^ui.UI, key: string, width: f32 = -1, height: f32 = -1, grow: f32 = 0) {
-	_ = ui.text(ctx, "", key=key, style=ui.layout_style(width=width, height=height, grow=grow))
-}
+// The width of a word on a key, and of the key around it.
+key_word_width :: proc(ctx: ^ui.UI, word: string) -> f32 { return ui.text_width(ctx, word, voices[.Body], text_style={font_weight=600}) }
+key_fit :: proc(ctx: ^ui.UI, word: string) -> f32 { return key_word_width(ctx, word)+2*KEY_PADDING }
+KEY_PADDING :: 5
 
 // The looks of what can be pressed. Alicorn mixes the states of each: hover,
 // press, chosen, disabled and focus are here and nowhere else.
@@ -192,14 +181,16 @@ Segment :: struct {
 
 // segments is one control made of keys that share an outline. It answers with the
 // key that was pressed, but not with a choice that is held already unless again is set.
-segments :: proc(app: ^App, ctx: ^ui.UI, key: string, keys: []Segment, key_width, key_height: f32, kind: Key_Kind, fill := CLEAR,
-	again := false) -> (pressed: int, group: alicorn.Node_ID, ok: bool) {
+// One that wraps goes on below where its row has no room.
+segments :: proc(app: ^App, ctx: ^ui.UI, key: string, keys: []Segment, key_width, key_height: f32, kind: Key_Kind, fill := ui.NO_PAINT,
+	again := false, wraps := false) -> (pressed: int, group: alicorn.Node_ID, ok: bool) {
 	total := group_width(len(keys), key_width)
 	for s in keys { if s.width > 0 { total += s.width-key_width } }
-	if ui.panel(ctx, key=key, width=total, height=key_height+2*GROUP_PADDING, padding=GROUP_PADDING,
+	fit :: alicorn.LAYOUT_SIZE_FIT_CONTENT
+	if ui.panel(ctx, key=key, width=fit if wraps else total, height=fit if wraps else key_height+2*GROUP_PADDING, padding=GROUP_PADDING,
 		radius=KEY_RADIUS, stroke=ui.border(1, ui.rgb(EDGE)), fill=fill, label=key) {
 		group = ui.current_container(ctx)
-		if ui.row(ctx, key="group-keys", height=key_height, clip=true) {
+		if ui.row(ctx, key="group-keys", height=-1 if wraps else key_height, clip=!wraps, wrap=wraps) {
 			for s, i in keys {
 				name := s.name if len(s.name) > 0 else s.label
 				if key_button(app, ctx, name, s.key if len(s.key) > 0 else s.label, s.width if s.width > 0 else key_width, key_height,

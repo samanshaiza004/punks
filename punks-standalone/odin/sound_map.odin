@@ -901,7 +901,7 @@ MAP_LABEL_MAX :: 190
 // above, or below when lower is set, which keeps it off the other marker.
 map_label :: proc(ctx: ^ui.UI, text, key: string, at: [2]f32, side: Map_Side, width: f32, lower := false, reach := f32(24)) -> Map_Label {
 	size := SIZE_META*text_scale(ctx.runtime)
-	w, h := min(MAP_LABEL_MAX, text_width(ctx.runtime, text, size, 600)), size*1.3
+	w, h := min(MAP_LABEL_MAX, ui.text_width(ctx, text, voices[.Note], text_style={font_weight=600})), size*1.3
 	x, y := at.x-w/2, at.y+reach if lower else at.y-reach-h
 	switch side {
 	case .Left: if at.x-reach-w >= 6 { x, y = at.x-reach-w, at.y-h/2 }
@@ -1257,7 +1257,7 @@ map_axis_keys :: proc(app: ^App, ctx: ^ui.UI, range: Map_Range, top: string, wid
 	for axis, direction in range.axes {
 		words := map_axis_words[axis]
 		way := "across" if direction == 0 else "up"
-		key_width := text_width(ctx.runtime, words.name, SIZE_CONTROL*scale, 600)+20+OPENS_SIZE+6
+		key_width := key_word_width(ctx, words.name)+20+OPENS_SIZE+6
 		if ui.row(ctx, key=fmt.tprintf("map-axis-%d", direction), width=key_width, height=24*scale) {
 			box := ui.current_container(ctx)
 			if key_button(app, ctx, fmt.tprintf("Measure %s: %s", way, words.name), axis_keys[direction], key_width, 24*scale,
@@ -1269,7 +1269,7 @@ map_axis_keys :: proc(app: ^App, ctx: ^ui.UI, range: Map_Range, top: string, wid
 				}
 			}
 			// The one across is in the middle of its axis, the other at the top of its own.
-			at := [2]f32{(width-key_width)/2, base-6*scale} if direction == 0 else {8+text_width(ctx.runtime, top, SIZE_META*scale, 400)+10, 4}
+			at := [2]f32{(width-key_width)/2, base-6*scale} if direction == 0 else {8+ui.text_width(ctx, top, voices[.Note])+10, 4}
 			_ = alicorn.position_child(ctx, box, alicorn.positioned(at.x, at.y))
 		}
 	}
